@@ -875,7 +875,9 @@ impl App {
         };
         // El test necesita una cara de la capa de niebla: un techo sobre la
         // camara deja su columna a oscuras, como una casa del jugador.
-        if std::env::var_os("RD_SMOKE").is_some() {
+        if std::env::var_os("RD_SMOKE").is_some()
+            && std::env::var_os("RD_SMOKE_SIN_TECHO").is_none()
+        {
             let cx = (nivel.ancho / 2) as i32;
             let cy = (nivel.alto / 2) as i32;
             for dx in -2..=2 {
@@ -974,7 +976,7 @@ impl App {
             fps_t: Instant::now(),
             fps: 0,
             show_fps: false,
-            hud_visible: true,
+            hud_visible: std::env::var_os("RD_SMOKE_SIN_HUD").is_none(),
             extra_coords: std::env::var_os("RD_F3_COORDS").is_some(),
             extra_shots: std::env::var_os("RD_F2_SHOTS").is_some(),
             extra_fullscreen: std::env::var_os("RD_F11_FULLSCREEN").is_some(),
@@ -1018,7 +1020,8 @@ impl App {
         if self.modo != Modo::Clasico {
             return;
         }
-        let mut lineas = if self.hud_visible && self.mostrar_version {
+        let sin_version = std::env::var_os("RD_SMOKE_SIN_VERSION").is_some();
+        let mut lineas = if self.hud_visible && self.mostrar_version && !sin_version {
             let mut v = vec![(self.version.to_string(), 2.0, 2.0)];
             // 0.0.9a anadio el contador de fps y chunk updates; c0.0.3a es anterior.
             if self.contador {
@@ -1083,7 +1086,7 @@ impl App {
         }
         // 0.0.19a: nombre del bloque de la casilla activa, como el texto que
         // aparece encima de la barra rapida.
-        if self.hud_visible && self.mostrar_version && es_019a(self.version) {
+        if self.hud_visible && self.mostrar_version && !sin_version && es_019a(self.version) {
             lineas.push((
                 format!(
                     "[{}] {}",
@@ -1787,13 +1790,28 @@ impl ApplicationHandler for App {
         if smoke {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
         }
-        let (w, h) = if smoke { (480, 360) } else { self.tamano };
+        // Las capturas del arnes pueden pedir un tamano 16:9 y una ventana
+        // oculta, para generar imagenes sin tapar el escritorio del usuario.
+        let oculto = smoke && std::env::var_os("RD_SMOKE_OCULTO").is_some();
+        let (w, h) = if smoke {
+            std::env::var("RD_SMOKE_SIZE")
+                .ok()
+                .and_then(|v| {
+                    let (a, b) = v.split_once('x')?;
+                    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+                })
+                .filter(|(a, b)| *a >= 64 && *b >= 64)
+                .unwrap_or((480, 360))
+        } else {
+            self.tamano
+        };
         let window = Arc::new(
             event_loop
                 .create_window(
                     Window::default_attributes()
                         .with_title(format!("RubyDung RS ({})", self.version))
-                        .with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
+                        .with_inner_size(winit::dpi::PhysicalSize::new(w, h))
+                        .with_visible(!oculto),
                 )
                 .unwrap(),
         );
@@ -2662,7 +2680,8 @@ impl ApplicationHandler for App {
             // 0.0.14a base: plano de nubes a nivel.alto+2 (Level.depth+2 en el
             // original, donde depth es la altura). La extension del plano usa
             // el fondo del mundo. _08 no cambio las nubes.
-            r.nubes = es_familia_014(self.version);
+            r.nubes = es_familia_014(self.version)
+                && std::env::var_os("RD_SMOKE_SIN_NUBES").is_none();
             r.nubes_dim = [
                 self.nivel.ancho as f32,
                 self.nivel.fondo as f32,
@@ -2765,12 +2784,12 @@ impl ApplicationHandler for App {
             }
             // El original siempre enseña el bloque elegido en la esquina; desde
             // 0.0.19a ese hueco lo ocupa la barra rapida.
-            r.hud_bloque = if self.mostrar_version && !es_019a(self.version) {
+            r.hud_bloque = if self.hud_visible && self.mostrar_version && !es_019a(self.version) {
                 Some(self.pintura)
             } else {
                 None
             };
-            if es_019a(self.version) {
+            if es_019a(self.version) && std::env::var_os("RD_SMOKE_SIN_BARRA").is_none() {
                 r.set_hotbar(&self.hotbar, self.hotbar_sel);
             } else {
                 r.set_hotbar(&[], 0);

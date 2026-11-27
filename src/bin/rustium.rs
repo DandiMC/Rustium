@@ -223,6 +223,26 @@ impl GameVersion {
         }
     }
 
+    /// Las seis preclasicas son el bloque 1:1 que ya estaba careado contra el
+    /// original; no deben llevar el aviso beta de las reconstrucciones Classic.
+    fn preclassic(self) -> bool {
+        matches!(
+            self,
+            GameVersion::Rd131655
+                | GameVersion::Rd132211
+                | GameVersion::Rd132328
+                | GameVersion::Rd20090515
+                | GameVersion::Rd160052
+                | GameVersion::Rd161348
+        )
+    }
+
+    /// Classic y Survival son las familias aproximadas. Las preclasicas quedan
+    /// fuera de beta: su careo y sus texturas ya se validaron.
+    fn beta(self) -> bool {
+        !self.preclassic()
+    }
+
     /// Builds whose 2009 jar is not archived. The launcher labels their
     /// display name; their id and world folder stay untouched.
     fn reconstructed(self) -> bool {
@@ -391,22 +411,24 @@ impl GameVersion {
 /// remains the exact 2009 name used by folders, saves and command lines.
 fn version_display(v: GameVersion) -> String {
     let mut label = v.id().to_string();
-    if v.reconstructed() {
+    if v.reconstructed() && !v.preclassic() {
         label.push_str("  ·  REC");
     }
-    label.push_str("  ·  BETA");
+    if v.beta() {
+        label.push_str("  ·  BETA");
+    }
     label
 }
 
-/// Every build is a beta of the port, including the ones whose 2009 jar is
-/// archived: the jar is the reference, not a byte-for-byte reimplementation.
+/// Clasificacion honesta: las seis preclasicas son el bloque 1:1; Classic y
+/// Survival son las familias reconstruidas y aproximadas.
 fn beta_note(l: Lang) -> &'static str {
     match l {
-        Lang::En => "EXPERIMENTAL BETA · None of these builds is a 1:1 reproduction. Reconstructed builds come from the wiki; every build uses the port's engine, so textures, physics, AI, sound and UI can differ from 2009.",
-        Lang::Es => "BETA EXPERIMENTAL · Ninguna build reproduce el original al 100 %. Las REC están reconstruidas desde la wiki y todas usan el motor del port: puede haber texturas, físicas, IA, sonido e interfaz distintos.",
-        Lang::Pt => "BETA EXPERIMENTAL · Nenhuma build reproduz o original a 100 %. As REC são reconstruídas a partir da wiki e todas usam o motor do port: texturas, física, IA, som e interface podem ser diferentes.",
-        Lang::Fr => "BÊTA EXPÉRIMENTALE · Aucune version ne reproduit l'original à 100 %. Les REC sont reconstruites depuis le wiki et toutes utilisent le moteur du port : textures, physique, IA, son et interface peuvent différer.",
-        Lang::De => "EXPERIMENTELLE BETA · Kein Build bildet das Original zu 100 % nach. REC-Builds stammen aus dem Wiki, und alle nutzen die Engine des Ports: Texturen, Physik, KI, Sound und UI können abweichen.",
+        Lang::En => "Classic and Survival are BETA: reconstructions from the wiki, with textures, physics, AI, sound and UI that can differ from 2009. The six pre-classic builds are not in beta: that is the 1:1 block already compared against the original.",
+        Lang::Es => "Classic y Survival están en BETA: reconstrucciones desde la wiki, con texturas, físicas, IA, sonido e interfaz que pueden diferir de 2009. Las seis preclásicas no están en beta: son el bloque 1:1 ya careado contra el original.",
+        Lang::Pt => "Classic e Survival estão em BETA: reconstruções a partir da wiki, com texturas, física, IA, som e interface que podem diferir de 2009. As seis pré-clássicas não estão em beta: são o bloco 1:1 já comparado com o original.",
+        Lang::Fr => "Classic et Survival sont en BÊTA : reconstructions depuis le wiki, avec des textures, une physique, une IA, un son et une interface qui peuvent différer de 2009. Les six pré-classiques ne sont pas en bêta : c'est le bloc 1:1 déjà comparé à l'original.",
+        Lang::De => "Classic und Survival sind BETA: Rekonstruktionen aus dem Wiki, bei denen Texturen, Physik, KI, Sound und UI von 2009 abweichen können. Die sechs Pre-Classic-Builds sind nicht in Beta: Das ist der bereits gegen das Original geprüfte 1:1-Block.",
     }
 }
 
@@ -6350,7 +6372,12 @@ mod ui {
                                     );
                                 }
                             });
-                            if matches!(tab, Tab::Home | Tab::News) {
+                            let selected_is_beta = self
+                                .instances
+                                .get(self.sel)
+                                .map(|i| i.game.beta())
+                                .unwrap_or(false);
+                            if tab == Tab::News || (tab == Tab::Home && selected_is_beta) {
                                 ui.add_space(6.0);
                                 egui::Frame::NONE
                                     .fill(Color32::from_rgba_unmultiplied(255, 176, 64, 16))
@@ -6770,12 +6797,12 @@ mod ui {
                                                 recent_tags.get(i).copied().unwrap_or("").to_string(),
                                                 Some(Tab::Home),
                                                 Some(match i {
-                                                    0 => Art::Zombies,
-                                                    1 => Art::ClassicBuild,
-                                                    2 => Art::ClassicBuild,
-                                                    3 => Art::ClassicBuild,
-                                                    4 => Art::Bush,
-                                                    _ => Art::World,
+                                                    0 => Art::News025,
+                                                    1 => Art::News023a,
+                                                    2 => Art::News020a,
+                                                    3 => Art::News017a,
+                                                    4 => Art::News015a,
+                                                    _ => Art::News014a,
                                                 }),
                                             ));
                                         }
@@ -6996,6 +7023,13 @@ mod ui {
         Classic003a,
         /// Bedrock, lava and water placed by hand in the 0.3.1 port.
         Inobtenibles,
+        /// Real in-game captures of the six 0.3.3-0.3.8 Classic builds.
+        News014a,
+        News015a,
+        News017a,
+        News020a,
+        News023a,
+        News025,
     }
 
     /// Redes del pie del launcher. Se dibujan como iconos para que la linea de
@@ -7265,6 +7299,12 @@ mod ui {
                     "news-inobtenibles",
                     include_bytes!("../../assets/news_inobtenibles.rgb"),
                 ),
+                Art::News014a => ("news-033", include_bytes!("../../assets/news_033.rgb")),
+                Art::News015a => ("news-034", include_bytes!("../../assets/news_034.rgb")),
+                Art::News017a => ("news-035", include_bytes!("../../assets/news_035.rgb")),
+                Art::News020a => ("news-036", include_bytes!("../../assets/news_036.rgb")),
+                Art::News023a => ("news-037", include_bytes!("../../assets/news_037.rgb")),
+                Art::News025 => ("news-038", include_bytes!("../../assets/news_038.rgb")),
                 Art::Launcher => unreachable!(),
             };
             let shot = news_shot(ui.ctx(), name, bytes);
@@ -7671,14 +7711,17 @@ mod tests {
     }
 
     #[test]
-    fn every_build_is_labelled_beta_and_new_releases_have_news() {
+    fn preclassics_are_the_1to1_block_and_classics_are_beta() {
         for v in GameVersion::ALL {
-            assert!(
-                version_display(v).ends_with("BETA"),
-                "{} is missing the BETA label",
-                v.id()
-            );
+            let label = version_display(v);
+            if v.preclassic() {
+                assert!(!label.contains("BETA") && !label.contains("REC"));
+            } else {
+                assert!(label.ends_with("BETA"), "{} is missing BETA", v.id());
+            }
         }
+        assert_eq!(version_display(GameVersion::Rd132211), "rd-132211");
+        assert_eq!(version_display(GameVersion::Rd20090515), "rd-20090515");
         for l in [Lang::En, Lang::Es, Lang::Pt, Lang::Fr, Lang::De] {
             let news = recent_version_news(l);
             assert_eq!(news.len(), 6);

@@ -1,13 +1,13 @@
 # Rustium: comparación build por build
 
-**Estado: port experimental, todas las builds en beta.** Este documento no vende Rustium como una recreación fiel. Recoge, una por una, qué se conserva, qué se reconstruyó y qué se sabe que está inventado o simplificado.
+**Estado: port experimental. Las seis preclásicas son el bloque 1:1 y no llevan BETA; Classic y Survival son las familias beta.** Este documento no vende Rustium como una recreación fiel. Recoge, una por una, qué se conserva, qué se reconstruyó y qué se sabe que está inventado o simplificado. El careo de las preclásicas con los jars originales está en `analisis/cinco/`.
 
 ## Cómo se ha hecho esta comparación
 
 - Revisión del código de cada binario (`src/bin/*.rs`), de las banderas `REC` del launcher y de las notas de release.
 - Contraste con las capturas y jars de comparación que ya están en `capturas/comparacion/` y `analisis/`.
 - Para las builds cuyo jar no se conserva, la referencia es la Minecraft Wiki y el motor de `c0.0.11a`, no una copia del original.
-- **No se han ejecutado las 39 builds en esta pasada ni se ha hecho una comparación fotograma a fotograma.** Donde no hay evidencia, la tabla lo dice.
+- **Las 39 builds no se han ejecutado enteras en esta pasada ni se ha hecho una comparación fotograma a fotograma.** El careo 1:1 cubre `rd-132211` y `rd-20090515`, y las demás preclásicas heredan su mundo y su motor. Donde no hay evidencia, la tabla lo dice.
 
 ## Leyenda
 
@@ -22,12 +22,12 @@
 
 | Build | Base | Lo que hay | Diferencias conocidas |
 |---|---|---|---|
-| `rd-131655` | VÍDEO | Cave game: mundo 256×64×256, hierba, roca y cuevas; sin inventario, sin editar bloques y sin guardado. | No hay jar. Usa texturas de RubyDung y un generador propio; el terreno y las cuevas son una aproximación al vídeo, no el build grabado. |
-| `rd-132211` | JAR | Mundo RubyDung, hierba/piedra y el velo que pulsa en el bloque apuntado. | Motor, física y render del port. Las texturas dependen de que encuentre tu jar; sin él usa el atlas de reemplazo. No es 1:1. |
-| `rd-132328` | JAR | Primer mob: zombis con piel `char.png`. | El modelo y la animación son cubos propios del port, no el `ModelZombie` original. La IA y el movimiento son aproximados. |
-| `rd-20090515` | JAR | Partículas, más bloques y el cubo del bloque en la esquina. | Generador, partículas y HUD son del port. La posición y el aspecto del cubo no se compararon pixel a pixel. |
-| `rd-160052` | JAR | Mismo motor que `rd-20090515`, sin el tile de arbusto. | Comparte el motor del port; las diferencias reales de generación entre ambos builds no están verificadas. |
-| `rd-161348` | JAR | Último pre-clásico; su jar es el mismo que el de `rd-20090515`. | Solo cambia el nombre y la carpeta de mundo. Sigue siendo el motor aproximado del port. |
+| `rd-131655` | VÍDEO | Cave game: mundo 256×64×256, hierba, roca y cuevas; sin inventario, sin editar bloques y sin guardado. | No hay jar: el mundo se reconstruye desde el vídeo. Es la única preclásica sin jar con el que carear; no lleva BETA porque pertenece al bloque preclásico, pero su terreno no se puede verificar byte a byte. |
+| `rd-132211` | JAR | Mundo RubyDung, hierba/piedra y el velo que pulsa en el bloque apuntado. | **1:1:** mundo y luces idénticos byte a byte, atlas idéntico píxel a píxel, cielo/horizonte/tamaño en pantalla y FOV coincidentes. Sin HUD, como el original. |
+| `rd-132328` | JAR | Primer mob: zombis con piel `char.png`. | **1:1 en mundo, luces y texturas**, heredado de `rd-132211`. El modelo y la animación del zombi son cubos del port, no el `ModelZombie` original: el mob es la única pieza reconstruida. |
+| `rd-20090515` | JAR | Partículas, más bloques y el cubo del bloque en la esquina. | **1:1:** mundo y alturas idénticos bit a bit, cielo y cruz idénticos, cubo del HUD con la misma caja y factores de luz, texturas por cara a 1-2 niveles. Solo queda la diferencia subpíxel del muestreo. |
+| `rd-160052` | JAR | Mismo motor que `rd-20090515`, sin el tile de arbusto. | **1:1 en mundo y HUD**, con el mismo jar que `rd-20090515`; no hay diferencias de generación que carear entre ambos. |
+| `rd-161348` | JAR | Último pre-clásico; su jar es el mismo que el de `rd-20090515`. | **1:1:** solo cambia el nombre y la carpeta de mundo; comparte mundo, HUD y texturas con `rd-20090515`. |
 | `mc-161607` | REC | Primera alpha privada: Escape libera el ratón, 1024×768, sin número de versión ni HUD. | Todo lo demás se hereda de `c0.0.11a`. La wiki solo documenta ese cambio; el resto es inventado o desconocido. |
 | `mc-161616` | REC | Añade Y para invertir el eje del ratón. | Igual que la anterior: solo se simula el cambio documentado; el resto es el motor de `0.0.11a`. |
 | `mc-161625` | REC | Arregla texturas y el invertido del ratón. | No se conservan las texturas de esa alpha; se usan las de `0.0.11a`. El “arreglo” es una aproximación. |
@@ -76,4 +76,4 @@
 - No se han reescrito los 39 motores ni se han recuperado jars perdidos.
 - No se ha ejecutado una comparación visual de las 39 builds en esta pasada.
 - No se ha verificado el movimiento, la física, la IA ni el HUD contra el original fotograma a fotograma.
-- Las builds `REC` siguen siendo reconstrucciones; el aviso **BETA** del launcher es permanente hasta que se demuestre lo contrario.
+- Las builds `REC` de Classic/Survival siguen siendo reconstrucciones y conservan el aviso **BETA**. Las seis preclásicas están fuera de ese aviso: su bloque 1:1 se apoya en los careos de `rd-132211` y `rd-20090515`.

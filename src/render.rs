@@ -372,12 +372,14 @@ struct VOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @l
 "#;
 
 pub const UI_SHADER: &str = r#"
-struct UiU { color: vec4<f32>, };
-@group(0) @binding(0) var<uniform> u: UiU;
-@vertex fn vs(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
-    return vec4<f32>(p, 1.0);
+struct VOut { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f32> };
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+    var o: VOut;
+    o.clip = vec4<f32>(p, 1.0);
+    o.color = c;
+    return o;
 }
-@fragment fn fs() -> @location(0) vec4<f32> { return u.color; }
+@fragment fn fs(v: VOut) -> @location(0) vec4<f32> { return v.color; }
 "#;
 
 // Overlay con color por vertice: la tarjeta de "captura realizada" necesita
@@ -475,6 +477,7 @@ const FONT_CHARS: &[(char, [u8; 7])] = &[
 fn ui_text_quads(text: &str, width: u32, height: u32) -> Vec<f32> {
     let p = 3.0f32;
     let margin = 8.0f32;
+    const BLANCO: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
     let dx = 2.0 / width.max(1) as f32;
     let dy = 2.0 / height.max(1) as f32;
     let mut out: Vec<f32> = Vec::new();
@@ -496,8 +499,14 @@ fn ui_text_quads(text: &str, width: u32, height: u32) -> Vec<f32> {
                         let y0 = 1.0 - (margin + cy + r as f32 * p) * dy;
                         let x1 = x0 + p * dx;
                         let y1 = y0 - p * dy;
-                        out.extend_from_slice(&[x0, y0, 0.0, x1, y0, 0.0, x1, y1, 0.0]);
-                        out.extend_from_slice(&[x0, y0, 0.0, x1, y1, 0.0, x0, y1, 0.0]);
+                        let cuad = |x: f32, y: f32| [x, y, 0.0, BLANCO[0], BLANCO[1], BLANCO[2], BLANCO[3]];
+                        let (a, b, d, e) = (cuad(x0, y0), cuad(x1, y0), cuad(x1, y1), cuad(x0, y1));
+                        out.extend_from_slice(&a);
+                        out.extend_from_slice(&b);
+                        out.extend_from_slice(&d);
+                        out.extend_from_slice(&a);
+                        out.extend_from_slice(&d);
+                        out.extend_from_slice(&e);
                     }
                 }
             }
@@ -891,6 +900,7 @@ fn ui_text_gui(text: &str, width: u32, height: u32, x_gui: f32, y_gui: f32) -> V
     let sw = width as f32 * sh / height.max(1) as f32;
     let mut out: Vec<f32> = Vec::new();
     let mut cx = x_gui;
+    const BLANCO: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
     for ch in text.chars() {
         if let Some((_, rows)) = FONT_CHARS.iter().find(|(c, _)| *c == ch) {
             for (r, bits) in rows.iter().enumerate() {
@@ -900,8 +910,14 @@ fn ui_text_gui(text: &str, width: u32, height: u32, x_gui: f32, y_gui: f32) -> V
                         let x1 = 2.0 * (cx + c as f32 + 1.0) / sw - 1.0;
                         let y0 = 1.0 - 2.0 * (y_gui + r as f32) / sh;
                         let y1 = 1.0 - 2.0 * (y_gui + r as f32 + 1.0) / sh;
-                        out.extend_from_slice(&[x0, y0, 0.0, x1, y0, 0.0, x1, y1, 0.0]);
-                        out.extend_from_slice(&[x0, y0, 0.0, x1, y1, 0.0, x0, y1, 0.0]);
+                        let cuad = |x: f32, y: f32| [x, y, 0.0, BLANCO[0], BLANCO[1], BLANCO[2], BLANCO[3]];
+                        let (a, b, d, e) = (cuad(x0, y0), cuad(x1, y0), cuad(x1, y1), cuad(x0, y1));
+                        out.extend_from_slice(&a);
+                        out.extend_from_slice(&b);
+                        out.extend_from_slice(&d);
+                        out.extend_from_slice(&a);
+                        out.extend_from_slice(&d);
+                        out.extend_from_slice(&e);
                     }
                 }
             }
@@ -921,10 +937,14 @@ fn cruz_quads(width: u32, height: u32) -> Vec<f32> {
     let cy = sh / 2.0;
     let mut out: Vec<f32> = Vec::new();
     let mut quad = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        let c = |px: f32, py: f32| [2.0 * px / sw - 1.0, 1.0 - 2.0 * py / sh];
+        let c = |px: f32, py: f32| [2.0 * px / sw - 1.0, 1.0 - 2.0 * py / sh, 0.0, 1.0, 1.0, 1.0, 1.0];
         let (a, b, d, e) = (c(x0, y0), c(x1, y0), c(x1, y1), c(x0, y1));
-        out.extend_from_slice(&[a[0], a[1], 0.0, b[0], b[1], 0.0, d[0], d[1], 0.0]);
-        out.extend_from_slice(&[a[0], a[1], 0.0, d[0], d[1], 0.0, e[0], e[1], 0.0]);
+        out.extend_from_slice(&a);
+        out.extend_from_slice(&b);
+        out.extend_from_slice(&d);
+        out.extend_from_slice(&a);
+        out.extend_from_slice(&d);
+        out.extend_from_slice(&e);
     };
     // Barra vertical (1 px de ancho, de hc-4 a hc+5)
     quad(cx, cy - 4.0, cx + 1.0, cy + 5.0);
@@ -1347,6 +1367,11 @@ impl Renderer {
         // hojas en los tiles definitivos.
         let atlas_source: &str = match version_atlas.as_str() {
             "c0.0.13a" => "c0.0.13a_03",
+            // 0.0.15a-0.0.18a no conservan su terrain.png y heredan el de
+            // 0.0.14a. Sin este fallback se usaba el atlas de 0.0.11a, que
+            // solo tiene seis tiles: el resto salia magenta.
+            "c0.0.15a" | "c0.0.15a_01" | "c0.0.15a_02" | "c0.0.16a"
+            | "c0.0.16a_02" | "c0.0.17a" | "c0.0.18a" | "c0.0.18a_02" => "c0.0.14a_08",
             "c0.0.14a" => "c0.0.14a_08",
             _ => version_atlas.as_str(),
         };
@@ -1398,7 +1423,7 @@ impl Renderer {
         // Si no esta el jar de 0.0.14a_08, el atlas cae en el de 0.0.11a y los
         // tiles nuevos seguiran siendo el magenta de relleno. Se pintan los
         // colores propios del port (no son texturas de Mojang).
-        if version_atlas == "c0.0.14a" {
+        if es_familia_014a(&version_atlas) {
             let tx = 18 % TILES_PER_ROW;
             let ty = 18 / TILES_PER_ROW;
             let i = ((ty * TILE + 8) * ATLAS_SIZE + tx * TILE + 8) * 4;
@@ -2261,13 +2286,12 @@ impl Renderer {
                 entry_point: Some("vs"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 12,
+                    array_stride: 28,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[wgpu::VertexAttribute {
-                        offset: 0,
-                        shader_location: 0,
-                        format: wgpu::VertexFormat::Float32x3,
-                    }],
+                    attributes: &[
+                        wgpu::VertexAttribute { offset: 0, shader_location: 0, format: wgpu::VertexFormat::Float32x3 },
+                        wgpu::VertexAttribute { offset: 12, shader_location: 1, format: wgpu::VertexFormat::Float32x4 },
+                    ],
                 }],
             },
             fragment: Some(wgpu::FragmentState {
@@ -2381,7 +2405,7 @@ impl Renderer {
 
         let ui_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ui vbuf"),
-            size: (UI_MAX_VERTS * 12) as u64,
+            size: (UI_MAX_VERTS * 28) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2866,7 +2890,7 @@ impl Renderer {
             }
         }
         if !ui_verts.is_empty() {
-            let n = (ui_verts.len() / 3) as u32;
+            let n = (ui_verts.len() / 7) as u32;
             if (n as usize) <= UI_MAX_VERTS {
                 self.queue.write_buffer(&self.ui_vbuf, 0, unsafe {
                     std::slice::from_raw_parts(ui_verts.as_ptr() as *const u8, ui_verts.len() * 4)
@@ -3747,6 +3771,35 @@ fn es_familia_012a(version: &str) -> bool {
     matches!(
         version,
         "c0.0.12a" | "c0.0.12a_01" | "c0.0.12a_02" | "c0.0.12a_03"
+    )
+}
+
+/// Builds que usan el atlas de 0.0.14a (o el de su build de desarrollo). Si no
+/// esta el jar de 0.0.14a_08, el atlas base de 0.0.11a solo tiene seis tiles y
+/// todos los bloques nuevos salian magenta. Hay que parchearlos en todas estas
+/// versiones, no solo en c0.0.14a.
+fn es_familia_014a(version: &str) -> bool {
+    matches!(
+        version,
+        "c0.0.14a"
+            | "c0.0.14a_08"
+            | "c0.0.15a"
+            | "c0.0.15a_01"
+            | "c0.0.15a_02"
+            | "c0.0.16a"
+            | "c0.0.16a_02"
+            | "c0.0.17a"
+            | "c0.0.18a"
+            | "c0.0.18a_02"
+            | "c0.0.19a"
+            | "c0.0.19a_06"
+            | "c0.0.20a"
+            | "c0.0.20a_02"
+            | "c0.0.21a"
+            | "c0.0.22a"
+            | "c0.0.23a"
+            | "0.24_SURVIVAL_TEST"
+            | "0.25_SURVIVAL_TEST"
     )
 }
 
