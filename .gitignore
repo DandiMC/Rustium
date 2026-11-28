@@ -47,3 +47,9 @@ level.dat
 
 # Debug traces written by the games when RD_INPUT_LOG is set
 input_log*.txt
+
+# Material de trabajo de una release: scripts de subida, respuestas de la API y
+# capturas de prueba. No forma parte del launcher ni se publica.
+/tmp/
+/capturas/
+/screenshots/

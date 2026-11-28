@@ -980,7 +980,7 @@ impl App {
         }
         let hotbar = if es_019a(version) { hotbar_019() } else { [0u8; 9] };
         let inventario_ids = if es_020a(version) { paleta_020() } else { Vec::new() };
-        App {
+        let mut app = App {
             version,
             modo,
             // RD_SMOKE_PINTAR abre el arnes en modo construir para las capturas
@@ -1052,7 +1052,19 @@ impl App {
             setas_marrons: 0,
             bloques: [0; 256],
             ultimo_frame: Instant::now(),
+        };
+        // Arnés de captura: permite teclear/ejecutar un comando sin enviar
+        // entrada sintética a la ventana. Solo existe con RD_SMOKE.
+        if std::env::var_os("RD_SMOKE").is_some() {
+            if let Ok(texto) = std::env::var("RD_SMOKE_CHAT") {
+                app.chat_abierto = true;
+                app.chat_texto = texto;
+            }
+            if let Ok(comando) = std::env::var("RD_SMOKE_COMANDO") {
+                app.ejecutar_comando(&comando);
+            }
         }
+        app
     }
 
     fn actualizar_hud(&mut self) {
@@ -1200,18 +1212,17 @@ impl App {
         };
         let cmd = cmd.trim_start_matches('/').to_ascii_lowercase();
         match cmd.as_str() {
-            "help" => {
+            // /help entra con 0.0.18a; en 0.0.16a/0.0.17a el original no lo
+            // tenia. /clear no existia: era una extension del port.
+            "help" if es_018a(self.version) => {
                 self.chat("Comandos: /help, /broadcast <texto>, /kick".to_string());
                 if es_017a(self.version) {
                     self.chat("/setspawn, /spawn".to_string());
                 }
-                if es_018a(self.version) {
-                    self.chat("/teleport <x> <y> <z>  (o /tp)".to_string());
-                }
+                self.chat("/teleport <x> <y> <z>  (o /tp)".to_string());
                 if es_020a(self.version) {
                     self.chat("/solid  (bedrock irrompible)".to_string());
                 }
-                self.chat("/clear".to_string());
             }
             "broadcast" => {
                 if resto.is_empty() {
@@ -1271,11 +1282,7 @@ impl App {
                     self.chat("Modo solido desactivado.".to_string());
                 }
             }
-            "clear" => {
-                self.chat_log.clear();
-                self.chat("Chat vaciado.".to_string());
-            }
-            _ => self.chat(format!("Comando desconocido: /{cmd}. Prueba /help.")),
+            _ => self.chat(format!("Comando desconocido: /{cmd}.")),
         }
     }
 
@@ -2727,6 +2734,9 @@ impl ApplicationHandler for App {
                                 | "c0.0.19a_06"
                                 | "c0.0.20a"
                                 | "c0.0.20a_02"
+                                | "c0.0.21a"
+                                | "c0.0.22a"
+                                | "c0.0.23a"
                         );
                         r.fog_color = if indigo {
                             [0.18, 0.08, 0.42, 1.0]
@@ -2814,6 +2824,17 @@ impl ApplicationHandler for App {
             } else {
                 r.set_hotbar(&[], 0);
             }
+            // 0.24/0.25: el bloque seleccionado se ve sostenido en primera
+            // persona. La original limpia empieza sin bloque: solo aparece
+            // cuando la barra tiene algo en la casilla seleccionada.
+            r.mano_bloque = if es_supervivencia(self.version) {
+                self.hotbar
+                    .get(self.hotbar_sel)
+                    .copied()
+                    .filter(|id| *id != 0)
+            } else {
+                None
+            };
             if es_020a(self.version) {
                 r.inventario_gris = es_021a(self.version);
                 r.set_inventario(

@@ -55,9 +55,9 @@
 | `c0.0.13a_03` | JAR | 854×480, sin lagos de lava sobre el nivel del mar y sin mobs naturales. | Motor compartido; el agua/lava se importan del jar, pero el HUD, la física y el render son del port. |
 | `c0.0.14a` | REC | Arena, grava, tres menas, árboles, bloques que caen, nubes, niebla lineal azul y paleta de nueve bloques. | Los tiles nuevos salen de `0.0.14a_08`. El generador, las vetas y los árboles son aproximaciones; la copa cuadrada se eligió por la wiki, no por un jar. |
 | `c0.0.14a_08` | DEV | Copa en cruz, niebla blanca y sombras en agua/lava. | El atlas es el del jar, pero las sombras y la niebla son del render del port. No hay comparación visual completa. |
-| `c0.0.15a` | REC | Grava solo bajo el agua, roble pequeño y lava más lenta/brillante. | Era un test multijugador y aquí no hay multijugador. **Las texturas de 0.0.15a no se conservan: se usa el atlas de 0.0.14a**, así que los colores no son los originales. |
+| `c0.0.15a` | REC | Grava solo bajo el agua, roble pequeño y lava más lenta/brillante. | Era un test multijugador y aquí no hay multijugador. **Si el jar de 0.0.15a está instalado, se usan su `terrain.png` y su `char.png` originales; si no, el respaldo es el atlas de 0.0.14a.** |
 | `c0.0.15a_01` | REC | Reupload con interpolación de cliente. | No hay cliente/servidor; la interpolación no se simula. Es `0.0.15a` con otro nombre. |
-| `c0.0.15a_02` | REC | Reupload con animaciones corregidas. | Sin otros jugadores, el cambio queda reducido a la animación local. Texturas de respaldo de `0.0.14a`. |
+| `c0.0.15a_02` | REC | Reupload con animaciones corregidas. | Sin otros jugadores, el cambio queda reducido a la animación local. Usa el jar de `0.0.15a` si está instalado; si no, el respaldo de `0.0.14a`. |
 | `c0.0.16a` | REC | Chat con T, `/broadcast` y `/kick`. | Los comandos de servidor se adaptaron a un jugador; no hay servidor ni otros jugadores. Es una reconstrucción, no el multijugador original. |
 | `c0.0.16a_02` | REC | Niebla índigo bajo el agua. | Solo se añade la niebla; el resto es `0.0.16a` adaptado. |
 | `c0.0.17a` | REC | `/setspawn`, `/spawn`, Tab y registro de chat. | La lista de jugadores muestra solo al jugador local. El comportamiento de servidor no existe. |

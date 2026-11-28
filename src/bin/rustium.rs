@@ -1593,9 +1593,15 @@ fn version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &'static
 /// Novedades de las ultimas tandas del launcher. Van aparte de `version_news`
 /// para no romper los indices de tipos, etiquetas e ilustraciones de las
 /// tarjetas antiguas. Todas dicen BETA: son aproximaciones, no el original.
-fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &'static str); 10] {
+fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &'static str); 11] {
     match l {
         Lang::En => [
+            (
+                "Sorry: 0.3.14 is here",
+                "28 Nov 2026",
+                "A fidelity pass, an apology and instance deletion. The 0.24/0.25 hand, commands, fog and original 0.0.15a–0.0.18a textures.",
+                "I should have checked the code and the jars before sending you to reinstall versions. 0.3.14 fixes the held block in 0.24/0.25, gates /help to 0.0.18a, removes /clear, extends the indigo underwater fog to 0.0.21a–0.0.23a, and lets you delete instances, including the last one; its world folder stays. If you have the 0.0.15a–0.0.18a jars, their terrain.png and char.png are used again. Classic and Survival are still beta reconstructions, not the original jars.",
+            ),
             (
                 "Every Classic title, without the c",
                 "28 Nov 2026",
@@ -1659,6 +1665,12 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
         ],
         Lang::Es => [
             (
+                "Perdón: llega la 0.3.14",
+                "28 nov 2026",
+                "Una pasada de fidelidad, una disculpa y borrado de instancias. El bloque en la mano de 0.24/0.25, los comandos, la niebla y las texturas originales de 0.0.15a–0.0.18a.",
+                "Debí comprobar el código y los jars antes de hacerte reinstalar versiones. La 0.3.14 corrige el bloque en la mano de 0.24/0.25, limita /help a 0.0.18a, quita /clear, extiende la niebla índigo bajo el agua a 0.0.21a–0.0.23a y permite borrar instancias, también la última; su carpeta de mundo se conserva. Si tienes los jars de 0.0.15a–0.0.18a, vuelven a usarse sus terrain.png y char.png. Classic y Survival siguen siendo reconstrucciones beta, no los jars originales.",
+            ),
+            (
                 "Todos los títulos Classic, sin la c",
                 "28 nov 2026",
                 "0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04 y las demás ya muestran el texto del jar.",
@@ -1720,6 +1732,12 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
             ),
         ],
         Lang::Pt => [
+            (
+                "Desculpa: chegou a 0.3.14",
+                "28 nov 2026",
+                "Uma passagem de fidelidade, um pedido de desculpa e o apagamento de instâncias. O bloco na mão de 0.24/0.25, os comandos, a névoa e as texturas originais de 0.0.15a–0.0.18a.",
+                "Devia ter verificado o código e os jars antes de te mandar reinstalar versões. A 0.3.14 corrige o bloco na mão de 0.24/0.25, limita o /help a 0.0.18a, remove o /clear, estende a névoa índigo debaixo de água a 0.0.21a–0.0.23a e permite apagar instâncias, incluindo a última; a pasta do mundo fica no disco. Se tiveres os jars de 0.0.15a–0.0.18a, voltam a ser usados os seus terrain.png e char.png. Classic e Survival continuam a ser reconstruções beta, não os jars originais.",
+            ),
             (
                 "Todos os títulos Classic, sem o c",
                 "28 nov 2026",
@@ -1783,6 +1801,12 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
         ],
         Lang::Fr => [
             (
+                "Pardon : la 0.3.14 arrive",
+                "28 nov. 2026",
+                "Une passe de fidélité, des excuses et la suppression des instances. Le bloc en main de 0.24/0.25, les commandes, le brouillard et les textures originales de 0.0.15a–0.0.18a.",
+                "J'aurais dû vérifier le code et les jars avant de te faire réinstaller des versions. La 0.3.14 corrige le bloc en main de 0.24/0.25, réserve /help à 0.0.18a, retire /clear, étend le brouillard indigo sous l'eau à 0.0.21a–0.0.23a et permet de supprimer des instances, y compris la dernière ; son dossier de monde reste sur le disque. Si tu as les jars de 0.0.15a–0.0.18a, leurs terrain.png et char.png sont de nouveau utilisés. Classic et Survival restent des reconstructions bêta, pas les jars originaux.",
+            ),
+            (
                 "Tous les titres Classic, sans le c",
                 "28 nov. 2026",
                 "0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04 et les autres affichent enfin le texte du jar.",
@@ -1844,6 +1868,12 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
             ),
         ],
         Lang::De => [
+            (
+                "Entschuldigung: 0.3.14 ist da",
+                "28. Nov. 2026",
+                "Ein Fidelity-Durchgang, eine Entschuldigung und das Löschen von Instanzen. Der Block in der Hand von 0.24/0.25, die Befehle, der Nebel und die Originaltexturen von 0.0.15a–0.0.18a.",
+                "Ich hätte den Code und die Jars prüfen sollen, bevor ich dich Versionen neu installieren ließ. 0.3.14 korrigiert den gehaltenen Block in 0.24/0.25, beschränkt /help auf 0.0.18a, entfernt /clear, erweitert den indigo Unterwassernebel auf 0.0.21a–0.0.23a und erlaubt das Löschen von Instanzen, auch der letzten; ihr Weltordner bleibt erhalten. Wenn du die Jars von 0.0.15a–0.0.18a hast, werden ihre terrain.png und char.png wieder verwendet. Classic und Survival bleiben Beta-Rekonstruktionen, nicht die Original-Jars.",
+            ),
             (
                 "Alle Classic-Titel, ohne das c",
                 "28. Nov. 2026",
@@ -3429,6 +3459,21 @@ fn version_file_ids(game: GameVersion) -> Vec<&'static str> {
     match game {
         GameVersion::C0024 => ids.push("c0.24_st_03"),
         GameVersion::C0025 => ids.push("c0.25_05_st"),
+        // Reuploads instalados por el launcher de Mojang. El juego ya usaba
+        // estos jars, pero el punto de "textura original" solo miraba el id
+        // canonico y decia "reemplazo" aunque el PNG fuese el de 2009.
+        GameVersion::C0015a | GameVersion::C0015a01 | GameVersion::C0015a02 => {
+            ids.push("c0.0.15a-05311904")
+        }
+        GameVersion::C0016a | GameVersion::C0016a02 => ids.push("c0.0.16a_02-081047"),
+        GameVersion::C0017a => ids.push("c0.0.17a-2014"),
+        GameVersion::C0018a | GameVersion::C0018a02 => ids.push("c0.0.18a_02"),
+        GameVersion::C0019a => ids.push("c0.0.19a_04"),
+        GameVersion::C0019a06 => ids.push("c0.0.19a_06-0137"),
+        GameVersion::C0020a => ids.push("c0.0.20a_01"),
+        GameVersion::C0021a => ids.push("c0.0.21a_01"),
+        GameVersion::C0022a => ids.push("c0.0.22a_05"),
+        GameVersion::C0023a => ids.push("c0.0.23a_01"),
         _ => {}
     }
     ids
@@ -5171,14 +5216,24 @@ mod ui {
         }
 
         fn delete_instance(&mut self) {
-            if self.instances.len() <= 1 || self.sel >= self.instances.len() {
+            if self.sel >= self.instances.len() {
                 return;
             }
             self.instances.remove(self.sel);
+            save_instances(&self.instances);
+            if self.instances.is_empty() {
+                // The last instance can be deleted too. Its world folder stays
+                // on disk, as the dialog says; the launcher just goes back to
+                // the create screen instead of forcing a dummy instance.
+                self.sel = 0;
+                self.show_instance = false;
+                self.open_new_instance();
+                self.refresh_worlds();
+                return;
+            }
             if self.sel >= self.instances.len() {
                 self.sel = self.instances.len() - 1;
             }
-            save_instances(&self.instances);
             self.select_instance(self.sel);
             self.refresh_worlds();
             self.show_instance = false;
@@ -5518,9 +5573,7 @@ mod ui {
                         if plain_button(ui, u.instance_duplicate, 120.0, true).clicked() {
                             duplicate = true;
                         }
-                        if plain_button(ui, u.instance_delete, 140.0, self.instances.len() > 1)
-                            .clicked()
-                        {
+                        if plain_button(ui, u.instance_delete, 140.0, true).clicked() {
                             delete = true;
                         }
                         if plain_button(ui, u.close, 90.0, true).clicked() {
@@ -5585,6 +5638,10 @@ mod ui {
 
         fn play(&mut self) {
             if self.busy {
+                return;
+            }
+            if self.instances.is_empty() {
+                self.open_new_instance();
                 return;
             }
             let t = texts(self.lang);
@@ -5912,11 +5969,11 @@ mod ui {
             });
             if elegido != self.lang {
                 self.lang = elegido;
-                save_config(
-                    elegido,
-                    self.opts.game,
-                    &self.instances[self.sel].id,
-                );
+                if let Some(inst) = self.instances.get(self.sel) {
+                    save_config(elegido, self.opts.game, &inst.id);
+                } else {
+                    save_config(elegido, self.opts.game, "");
+                }
                 let t2 = texts(elegido);
                 // Old messages were written in the old language: drop them.
                 self.log.clear();
@@ -6911,6 +6968,7 @@ mod ui {
                                         // para no tocar los índices de las 15
                                         // tarjetas anteriores.
                                         let recent_tags = [
+                                            "Rustium 0.3.14 · FIDELIDAD",
                                             "Rustium 0.3.13 · HUD",
                                             "Rustium 0.3.12 · SURVIVAL",
                                             "Rustium 0.3.12 · SURVIVAL",
@@ -6933,15 +6991,16 @@ mod ui {
                                                 recent_tags.get(i).copied().unwrap_or("").to_string(),
                                                 Some(Tab::Home),
                                                 Some(match i {
-                                                    0 => Art::NewsClassicTitles,
-                                                    1 => Art::News025Hud,
-                                                    2 => Art::NewsFlowers,
-                                                    3 => Art::NewsTitles,
-                                                    4 => Art::News025,
-                                                    5 => Art::News023a,
-                                                    6 => Art::News020a,
-                                                    7 => Art::News017a,
-                                                    8 => Art::News015a,
+                                                    0 => Art::LauncherShot,
+                                                    1 => Art::NewsClassicTitles,
+                                                    2 => Art::News025Hud,
+                                                    3 => Art::NewsFlowers,
+                                                    4 => Art::NewsTitles,
+                                                    5 => Art::News025,
+                                                    6 => Art::News023a,
+                                                    7 => Art::News020a,
+                                                    8 => Art::News017a,
+                                                    9 => Art::News015a,
                                                     _ => Art::News014a,
                                                 }),
                                             ));
@@ -7896,7 +7955,7 @@ mod tests {
         assert_eq!(version_display(GameVersion::Rd20090515), "rd-20090515");
         for l in [Lang::En, Lang::Es, Lang::Pt, Lang::Fr, Lang::De] {
             let news = recent_version_news(l);
-            assert_eq!(news.len(), 6);
+            assert_eq!(news.len(), 11);
             assert!(news.iter().all(|n| !n.0.is_empty() && !n.3.is_empty()));
             assert!(!beta_note(l).is_empty());
         }

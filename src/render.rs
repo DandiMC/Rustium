@@ -1331,6 +1331,10 @@ pub struct Renderer {
     pub hud_uniform: wgpu::Buffer,
     pub hud_bg: wgpu::BindGroup,
     pub hud_vbuf: wgpu::Buffer,
+    /// 0.24/0.25: bloque sostenido en primera persona (el cubo grande del
+    /// original). Se dibuja antes de corazones y hotbar.
+    pub mano_bloque: Option<u8>,
+    pub mano_vbuf: wgpu::Buffer,
     // Caras de la capa 1 (con bloque encima): el original las dibuja aparte con
     // niebla exponencial densa y casi negra.
     pub chunks_fog: Vec<Option<Chunk>>,
@@ -1428,14 +1432,25 @@ impl Renderer {
         // hojas en los tiles definitivos.
         let atlas_source: &str = match version_atlas.as_str() {
             "c0.0.13a" => "c0.0.13a_03",
-            // 0.0.15a-0.0.18a no conservan su terrain.png y heredan el de
-            // 0.0.14a. Sin este fallback se usaba el atlas de 0.0.11a, que
-            // solo tiene seis tiles: el resto salia magenta.
-            "c0.0.15a" | "c0.0.15a_01" | "c0.0.15a_02" | "c0.0.16a"
-            | "c0.0.16a_02" | "c0.0.17a" | "c0.0.18a" | "c0.0.18a_02" => "c0.0.14a_08",
             "c0.0.14a" => "c0.0.14a_08",
             _ => version_atlas.as_str(),
         };
+        // 0.0.15a-0.0.18a tienen su propio terrain.png en el jar (a menudo
+        // bajo el id del reupload, que resuelve id_de_jar). Si esa copia no
+        // esta instalada, se conserva el respaldo de 0.0.14a_08 para no dejar
+        // los tiles nuevos en magenta.
+        let atlas_fallback = matches!(
+            version_atlas.as_str(),
+            "c0.0.15a"
+                | "c0.0.15a_01"
+                | "c0.0.15a_02"
+                | "c0.0.16a"
+                | "c0.0.16a_02"
+                | "c0.0.17a"
+                | "c0.0.18a"
+                | "c0.0.18a_02"
+        )
+        .then_some("c0.0.14a_08");
         // Prioridad: RD_ATLAS (ruta elegida a mano o detectada por el launcher) ->
         // jar de la version en %APPDATA% -> terrain.png del jar de rd-132211 ->
         // textura de reemplazo propia.
@@ -1445,6 +1460,12 @@ impl Renderer {
             .map(|(_, _, px)| px)
             .or_else(|| {
                 cargar_png_del_jar(atlas_source, "terrain.png")
+                    .filter(|(w, h, _)| *w == ATLAS_SIZE as u32 && *h == ATLAS_SIZE as u32)
+                    .map(|(_, _, px)| px)
+            })
+            .or_else(|| {
+                atlas_fallback
+                    .and_then(|v| cargar_png_del_jar(v, "terrain.png"))
                     .filter(|(w, h, _)| *w == ATLAS_SIZE as u32 && *h == ATLAS_SIZE as u32)
                     .map(|(_, _, px)| px)
             })
@@ -1944,6 +1965,12 @@ impl Renderer {
             // Cubo de la esquina + nueve iconos de la barra rapida + 36 del
         // inventario de 0.0.20a.
         size: (HUD_VERTS * 48 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mano_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mano vbuf"),
+            size: (HUD_VERTS * 2 * std::mem::size_of::<Vertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2544,6 +2571,8 @@ impl Renderer {
             hud_uniform,
             hud_bg,
             hud_vbuf,
+            mano_bloque: None,
+            mano_vbuf,
             chunks_fog: Vec::new(),
             fog_uniform,
             fog_bg,
@@ -3013,6 +3042,31 @@ impl Renderer {
                 }
             }
         }
+        // 0.24/0.25: bloque sostenido en primera persona. Va antes de los
+        // corazones y de la barra rapida para que el HUD quede por encima.
+        let mut mano_verts = Vec::new();
+        if let Some(id) = self.mano_bloque {
+            let sw = self.config.width as f32 * 240.0 / self.config.height.max(1) as f32;
+            mano_verts = hud_cubo_vertices_en(
+                id,
+                self.config.width,
+                self.config.height,
+                sw - 72.0,
+                195.0,
+                3.5,
+            );
+        }
+        let mano_count = if !mano_verts.is_empty() && mano_verts.len() <= HUD_VERTS * 2 {
+            self.queue.write_buffer(&self.mano_vbuf, 0, unsafe {
+                std::slice::from_raw_parts(
+                    mano_verts.as_ptr() as *const u8,
+                    mano_verts.len() * std::mem::size_of::<Vertex>(),
+                )
+            });
+            mano_verts.len() as u32
+        } else {
+            0
+        };
         // HUD: cubo del bloque elegido (el drawGui del original) y, desde
         // 0.0.19a, los nueve iconos de la barra rapida.
         let mut hud_verts = Vec::new();
@@ -3255,6 +3309,14 @@ impl Renderer {
                 pass.set_bind_group(0, &self.hit_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.hit_face_vbuf.slice(..));
                 pass.draw(0..verts.len() as u32, 0..1);
+            }
+            // Bloque sostenido: mismo pipeline y atlas que la GUI, con la
+            // matriz identidad del HUD. Va antes de corazones/hotbar.
+            if mano_count > 0 {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &self.hud_bg, &[]);
+                pass.set_vertex_buffer(0, self.mano_vbuf.slice(..));
+                pass.draw(0..mano_count, 0..1);
             }
             if ui_count > 0 {
                 pass.set_pipeline(&self.ui_pipeline);
@@ -3816,11 +3878,23 @@ pub fn decode_gif(data: &[u8]) -> Option<Gif> {
 }
 
 /// Las dos Survival Test se publicaron con otro id en el launcher de Mojang;
-/// el resto de builds conservan el nombre canonico que usa el port.
+/// las builds que solo tienen un reupload instalado usan la carpeta de ese
+/// reupload. Son los mismos PNG del jar original, no una reconstruccion.
 fn id_de_jar(version: &str) -> &str {
     match version {
         "0.24_SURVIVAL_TEST" => "c0.24_st_03",
         "0.25_SURVIVAL_TEST" => "c0.25_05_st",
+        "c0.0.15a" | "c0.0.15a_01" | "c0.0.15a_02" => "c0.0.15a-05311904",
+        "c0.0.16a" | "c0.0.16a_02" => "c0.0.16a_02-081047",
+        "c0.0.17a" => "c0.0.17a-2014",
+        "c0.0.18a" | "c0.0.18a_02" => "c0.0.18a_02",
+        "c0.0.19a" => "c0.0.19a_04",
+        "c0.0.19a_06" => "c0.0.19a_06-0137",
+        "c0.0.20a" => "c0.0.20a_01",
+        "c0.0.20a_02" => "c0.0.20a_02",
+        "c0.0.21a" => "c0.0.21a_01",
+        "c0.0.22a" => "c0.0.22a_05",
+        "c0.0.23a" => "c0.0.23a_01",
         v => v,
     }
 }
@@ -4413,10 +4487,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn las_survival_test_usan_el_id_del_jar_de_mojang() {
+    fn las_builds_usan_el_id_del_jar_de_mojang() {
         assert_eq!(id_de_jar("0.24_SURVIVAL_TEST"), "c0.24_st_03");
         assert_eq!(id_de_jar("0.25_SURVIVAL_TEST"), "c0.25_05_st");
-        assert_eq!(id_de_jar("c0.0.20a"), "c0.0.20a");
+        assert_eq!(id_de_jar("c0.0.15a"), "c0.0.15a-05311904");
+        assert_eq!(id_de_jar("c0.0.20a"), "c0.0.20a_01");
+        assert_eq!(id_de_jar("c0.0.20a_02"), "c0.0.20a_02");
     }
 
     #[test]
