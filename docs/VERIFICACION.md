@@ -95,8 +95,10 @@ Las capturas nuevas se hicieron con `RD_POS=128,128,64 RD_ROT=0,-25 RD_FIJA=1`, 
 | `c0.0.21a` | REC | Inventario gris, andar con él abierto, auto-clic, alcance 5 | Alcance 5 | Parcial; UI propia |
 | `c0.0.22a` | REC | Sonidos Ogg, música de C418, lava más lenta | Sonidos sintetizados; sin música | Parcial |
 | `c0.0.23a` | REC | Opciones, controles, menú de pausa | Menú propio; sin flores naturales | Parcial |
-| `0.24_SURVIVAL_TEST` | REC | Salud, flechas, mobs, drops, cuevas, flores/setas naturales | Siembra plantas y no decaen a oscuras | Parcial; familia simplificada |
-| `0.25_SURVIVAL_TEST` | REC | Guardado, puntuación arriba a la derecha, flechas tras 1 s | Implementado | Parcial |
+| `0.24_SURVIVAL_TEST` | REC | Salud, flechas, mobs, drops, cuevas, flores/setas naturales | Siembra plantas y no decaen a oscuras | Parcial; familia simplificada; texturas de `c0.24_st_03` |
+| `0.25_SURVIVAL_TEST` | REC | Guardado, puntuación arriba a la derecha, flechas tras 1 s | Implementado | Parcial; texturas de `c0.25_05_st` |
+
+Las dos Survival Test se publicaron en el launcher de Mojang con otro id: `c0.24_st_03` y `c0.25_05_st`. El launcher reconoce ambos ids para el punto verde y el juego carga su `terrain.png`; comprobado con el jar real de 0.25 (256×256, solo se recolocan los tiles de flores, setas y flechas a los índices del port).
 
 ## 5. Lo que no se puede verificar
 
@@ -115,7 +117,7 @@ python tmp/wiki/fetch_versions.py
 # Tests del binario que comparte level/tiles/juego
 cargo +stable-x86_64-pc-windows-gnu test --profile pequeno \
   --target x86_64-pc-windows-gnu --bin classic020a
-# 48 passed
+# 49 passed
 
 # Captura de 0.0.20a tras el arreglo (sin flores naturales)
 cd tmp/ver/020aw

@@ -3302,6 +3302,18 @@ fn detect_atlas(opts: &Options) -> Detection {
     Detection { path: None, origin: String::new() }
 }
 
+/// Ids con los que Mojang publico las dos Survival Test. La UI usa el nombre
+/// canonico del port, pero los jars originales viven en estas carpetas.
+fn version_file_ids(game: GameVersion) -> Vec<&'static str> {
+    let mut ids = vec![game.id()];
+    match game {
+        GameVersion::C0024 => ids.push("c0.24_st_03"),
+        GameVersion::C0025 => ids.push("c0.25_05_st"),
+        _ => {}
+    }
+    ids
+}
+
 /// True when this computer has the textures of that build (its own jar, or a
 /// loose terrain.png). The rail uses it for the ready/replacement dot without
 /// decoding the jar every frame; `Window::new` fills the cache once.
@@ -3331,10 +3343,10 @@ fn version_textures(base: &Path, game: GameVersion) -> bool {
         GameVersion::C0013a => GameVersion::C0013a03,
         g => g,
     };
-    if !installed_copies(base, game.id()).is_empty() {
-        return true;
-    }
-    atlas_ok(&base.join("versions").join(game.id()).join("terrain.png"))
+    version_file_ids(game).into_iter().any(|id| {
+        !installed_copies(base, id).is_empty()
+            || atlas_ok(&base.join("versions").join(id).join("terrain.png"))
+    })
 }
 
 // ---------------------------------------------------------------------- worlds
@@ -7622,6 +7634,26 @@ mod ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn las_survival_test_reconocen_su_id_de_mojang() {
+        let ids = version_file_ids(GameVersion::C0024);
+        assert!(ids.contains(&"0.24_SURVIVAL_TEST"));
+        assert!(ids.contains(&"c0.24_st_03"));
+        let ids = version_file_ids(GameVersion::C0025);
+        assert!(ids.contains(&"0.25_SURVIVAL_TEST"));
+        assert!(ids.contains(&"c0.25_05_st"));
+    }
+
+    #[test]
+    fn version_textures_acepta_el_terrain_de_c025_05_st() {
+        let base = std::env::temp_dir().join(format!("rustium-alias-{}", std::process::id()));
+        let dir = base.join("versions").join("c0.25_05_st");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("terrain.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(version_textures(&base, GameVersion::C0025));
+        std::fs::remove_dir_all(&base).ok();
+    }
 
     fn hash(data: &[u8]) -> String {
         let mut h = sha256::Sha256::new();

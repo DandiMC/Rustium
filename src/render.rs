@@ -3724,9 +3724,20 @@ pub fn decode_gif(data: &[u8]) -> Option<Gif> {
     }
 }
 
+/// Las dos Survival Test se publicaron con otro id en el launcher de Mojang;
+/// el resto de builds conservan el nombre canonico que usa el port.
+fn id_de_jar(version: &str) -> &str {
+    match version {
+        "0.24_SURVIVAL_TEST" => "c0.24_st_03",
+        "0.25_SURVIVAL_TEST" => "c0.25_05_st",
+        v => v,
+    }
+}
+
 pub fn cargar_gif_del_jar(version: &str, nombre: &str) -> Option<Gif> {
     let appdata = std::env::var("APPDATA").ok()?;
-    let jar = format!("{}/.minecraft/versions/{v}/{v}.jar", appdata, v = version);
+    let v = id_de_jar(version);
+    let jar = format!("{}/.minecraft/versions/{v}/{v}.jar", appdata);
     let data = std::fs::read(&jar).ok()?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
     let mut entry = archive.by_name(nombre).ok()?;
@@ -3737,7 +3748,8 @@ pub fn cargar_gif_del_jar(version: &str, nombre: &str) -> Option<Gif> {
 
 pub fn cargar_png_del_jar(version: &str, nombre: &str) -> Option<(u32, u32, Vec<u8>)> {
     let appdata = std::env::var("APPDATA").ok()?;
-    let jar = format!("{}/.minecraft/versions/{v}/{v}.jar", appdata, v = version);
+    let v = id_de_jar(version);
+    let jar = format!("{}/.minecraft/versions/{v}/{v}.jar", appdata);
     let data = std::fs::read(&jar).ok()?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
     let mut entry = archive.by_name(nombre).ok()?;
@@ -4308,6 +4320,13 @@ pub fn build_chunk_mesh(level: &Level, cx: usize, cy: usize, capa: u8) -> (Vec<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn las_survival_test_usan_el_id_del_jar_de_mojang() {
+        assert_eq!(id_de_jar("0.24_SURVIVAL_TEST"), "c0.24_st_03");
+        assert_eq!(id_de_jar("0.25_SURVIVAL_TEST"), "c0.25_05_st");
+        assert_eq!(id_de_jar("c0.0.20a"), "c0.0.20a");
+    }
 
     #[test]
     fn importa_agua_lava_y_bedrock_del_atlas_de_013a() {
