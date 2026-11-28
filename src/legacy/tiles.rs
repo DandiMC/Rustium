@@ -283,18 +283,21 @@ pub fn tick(nivel: &mut crate::legacy::level::Nivel, id: u8, x: i32, y: i32, z: 
                 nivel.set(x, y, z, AIRE);
             }
         }
-        // 0.0.20a: flores y setas necesitan suelo; a oscuras se marchitan.
-        // En 0.0.24 esa ultima regla desaparece (plantas_no_decauen).
-        DENTELEON | ROSA | CHAMPINON_MARRON | CHAMPINON_ROJO => {
+        // 0.0.20a: las flores solo se marchitan a oscuras y pueden quedarse
+        // flotando si se rompe el bloque de abajo, como en el original.
+        DENTELEON | ROSA => {
+            if !nivel.plantas_no_decauen && !nivel.is_lit(x, y, z) {
+                nivel.set(x, y, z, AIRE);
+            }
+        }
+        // Las setas, hasta 0.0.24, exigen tierra o hierba. Desde 0.0.24
+        // exigen piedra, adoquin o grava y dejan de marchitarse a oscuras.
+        CHAMPINON_MARRON | CHAMPINON_ROJO => {
             let abajo = nivel.get(x, y, z - 1);
-            let soporte = match id {
-                DENTELEON | ROSA => abajo == CESPED || abajo == TIERRA,
-                _ => {
-                    abajo == TIERRA
-                        || abajo == CESPED
-                        || abajo == PIEDRA
-                        || abajo == GRAVA
-                }
+            let soporte = if nivel.plantas_no_decauen {
+                matches!(abajo, PIEDRA | LADRILLO | GRAVA)
+            } else {
+                matches!(abajo, TIERRA | CESPED)
             };
             if !soporte || (!nivel.plantas_no_decauen && !nivel.is_lit(x, y, z)) {
                 nivel.set(x, y, z, AIRE);
@@ -307,6 +310,7 @@ pub fn tick(nivel: &mut crate::legacy::level::Nivel, id: u8, x: i32, y: i32, z: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::legacy::level::Nivel;
 
     #[test]
     fn el_cesped_suelta_particulas_con_su_textura_lateral() {
@@ -371,5 +375,53 @@ mod tests {
         assert_eq!(textura_con(HOJAS, 1, true), 22);
         assert!(cae(ARENA) && cae(GRAVA) && !cae(PIEDRA));
         assert!(pintable_014(TRONCO) && !pintable_014(AGUA));
+    }
+
+    #[test]
+    fn las_flores_flotan_y_decauen_a_oscuras_solo_hasta_024() {
+        let mut n = Nivel::nuevo_vacio(1, 8, 8, 8);
+        // Flor en el aire, sin apoyo, a plena luz.
+        n.set(3, 3, 4, DENTELEON);
+        n.light[3 + 3 * 8] = 0;
+        tick(&mut n, DENTELEON, 3, 3, 4);
+        assert_eq!(n.get(3, 3, 4), DENTELEON, "la flor no debe necesitar apoyo");
+
+        // Hasta 0.0.23a se marchita a oscuras.
+        n.light[3 + 3 * 8] = 8;
+        tick(&mut n, DENTELEON, 3, 3, 4);
+        assert_eq!(n.get(3, 3, 4), AIRE, "0.0.20a decae a oscuras");
+
+        // 0.0.24 ya no decae.
+        n.set(3, 3, 4, DENTELEON);
+        n.plantas_no_decauen = true;
+        tick(&mut n, DENTELEON, 3, 3, 4);
+        assert_eq!(n.get(3, 3, 4), DENTELEON, "0.0.24 ya no decae");
+    }
+
+    #[test]
+    fn las_setas_cambian_de_apoyo_en_024() {
+        let mut n = Nivel::nuevo_vacio(1, 8, 8, 8);
+        n.light[3 + 3 * 8] = 0;
+
+        // 0.0.20a: solo tierra o hierba.
+        n.set(3, 3, 3, PIEDRA);
+        n.set(3, 3, 4, CHAMPINON_MARRON);
+        tick(&mut n, CHAMPINON_MARRON, 3, 3, 4);
+        assert_eq!(n.get(3, 3, 4), AIRE, "0.0.20a no admite setas en piedra");
+
+        n.set(3, 3, 3, TIERRA);
+        n.set(3, 3, 4, CHAMPINON_MARRON);
+        tick(&mut n, CHAMPINON_MARRON, 3, 3, 4);
+        assert_eq!(n.get(3, 3, 4), CHAMPINON_MARRON, "en tierra si");
+
+        // 0.0.24: piedra, adoquin o grava.
+        n.plantas_no_decauen = true;
+        tick(&mut n, CHAMPINON_MARRON, 3, 3, 4);
+        assert_eq!(n.get(3, 3, 4), AIRE, "0.0.24 la quiere en piedra");
+
+        n.set(3, 3, 3, PIEDRA);
+        n.set(3, 3, 4, CHAMPINON_MARRON);
+        tick(&mut n, CHAMPINON_MARRON, 3, 3, 4);
+        assert_eq!(n.get(3, 3, 4), CHAMPINON_MARRON, "0.0.24 la admite en piedra");
     }
 }

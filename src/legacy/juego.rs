@@ -217,7 +217,7 @@ fn es_familia_014(version: &str) -> bool {
 }
 
 /// 0.0.21a: inventario gris, se puede andar y cambiar de casilla con el
-/// inventario abierto, y el alcance de construccion crece.
+/// inventario abierto, y el alcance de construccion sube a 5 bloques.
 fn es_021a(version: &str) -> bool {
     matches!(version, "c0.0.21a" | "c0.0.22a" | "c0.0.23a")
 }
@@ -242,6 +242,18 @@ fn es_023a(version: &str) -> bool {
 /// 0.24 y 0.25 Survival Test: salud, flechas, mobs hostiles, muerte y puntos.
 fn es_supervivencia(version: &str) -> bool {
     matches!(version, "0.24_SURVIVAL_TEST" | "0.25_SURVIVAL_TEST")
+}
+
+/// 0.0.21a sube el alcance de construccion a 5 bloques; 0.24 lo baja a 4.
+/// Antes de 0.21a se conserva la caja de 3 del pick original.
+fn alcance_construccion(version: &str) -> f32 {
+    if es_supervivencia(version) {
+        4.0
+    } else if es_021a(version) {
+        5.0
+    } else {
+        3.0
+    }
 }
 
 fn es_024(version: &str) -> bool {
@@ -852,6 +864,7 @@ impl App {
                 .unwrap_or(SPAWN_SEED)
         };
         let mut nivel = match modo {
+            Modo::Clasico if es_supervivencia(version) => Nivel::new_clasico_024(seed),
             Modo::Clasico if es_023a(version) => Nivel::new_clasico_023(seed),
             Modo::Clasico if es_022a(version) => Nivel::new_clasico_022(seed),
             Modo::Clasico if es_021a(version) => Nivel::new_clasico_021(seed),
@@ -1369,12 +1382,13 @@ impl App {
         // La camara del original va 0.3 detras del ojo y pick() solo prueba
         // player.bb.grow(3).
         let mut pos = [ex - d[0] * 0.3, ey - d[1] * 0.3, ez - d[2] * 0.3];
-        let limit = self.jugador.bbox().grown(3.0, 3.0, 3.0);
+        // 0.0.21a sube el alcance a 5 bloques; 0.24 lo baja a 4. La caja es
+        // el limite real del pick: antes de 0.21a son los 3 del original.
+        let alcance = alcance_construccion(self.version);
+        let limit = self.jugador.bbox().grown(alcance, alcance, alcance);
         let mut normal = [0i32, 0, 0];
         let mut t = 0.0f32;
-        // 0.0.21a aumento el alcance de construccion.
-        let alcance = if es_021a(self.version) { 256.0 } else { 200.0 };
-        while t < alcance {
+        while t < 32.0 {
             if pos[0] < limit.x0 || pos[0] > limit.x1
                 || pos[1] < limit.y0 || pos[1] > limit.y1
                 || pos[2] < limit.z0 || pos[2] > limit.z1
@@ -2882,6 +2896,44 @@ mod tests {
         assert!(app.mob_apuntado().is_none());
         app.nivel.set(100, 98, 60, tiles::AIRE);
         assert_eq!(app.mob_apuntado(), Some(0));
+    }
+
+    #[test]
+    fn el_alcance_de_construccion_coincide_con_la_version() {
+        assert_eq!(alcance_construccion("c0.0.20a"), 3.0);
+        assert_eq!(alcance_construccion("c0.0.21a"), 5.0);
+        assert_eq!(alcance_construccion("c0.0.23a"), 5.0);
+        assert_eq!(alcance_construccion("0.24_SURVIVAL_TEST"), 4.0);
+        assert_eq!(alcance_construccion("0.25_SURVIVAL_TEST"), 4.0);
+    }
+
+    #[test]
+    fn el_raycast_no_pasa_del_alcance_de_su_version() {
+        let mut app = App::new("c0.0.21a", Modo::Clasico);
+        app.jugador.set_pos(100.5, 100.5, 60.0);
+        app.jugador.y_rot = 0.0;
+        app.jugador.x_rot = 0.0;
+        for y in 93..=101 {
+            app.nivel.set(100, y, 60, tiles::AIRE);
+        }
+        // A 4 bloques del ojo: dentro de los 5 de 0.0.21a.
+        app.nivel.set(100, 96, 60, tiles::PIEDRA);
+        assert!(app.raycast(app.jugador.camara(1.0)).is_some());
+        // A 5,5: fuera.
+        app.nivel.set(100, 96, 60, tiles::AIRE);
+        app.nivel.set(100, 94, 60, tiles::PIEDRA);
+        assert!(app.raycast(app.jugador.camara(1.0)).is_none());
+
+        // La misma distancia no llega en 0.0.20a, con alcance 3.
+        let mut viejo = App::new("c0.0.20a", Modo::Clasico);
+        viejo.jugador.set_pos(100.5, 100.5, 60.0);
+        viejo.jugador.y_rot = 0.0;
+        viejo.jugador.x_rot = 0.0;
+        for y in 93..=101 {
+            viejo.nivel.set(100, y, 60, tiles::AIRE);
+        }
+        viejo.nivel.set(100, 96, 60, tiles::PIEDRA);
+        assert!(viejo.raycast(viejo.jugador.camara(1.0)).is_none());
     }
 
     #[test]

@@ -71,7 +71,7 @@ pub struct Nivel {
     /// 0.0.22a_05 bajo la lava a un tick de cada tres. Las builds anteriores
     /// conservan el dos de 0.0.15a.
     pub lava_cada: u64,
-    /// 0.0.20a: las flores y setas se marchitan a oscuras. 0.0.24 lo quita.
+    /// 0.0.20a-0.0.23a: las flores y setas se marchitan a oscuras. 0.0.24 lo quita.
     pub plantas_no_decauen: bool,
     /// Ticks transcurridos, para el flujo lento de la lava.
     pub ticks: u64,
@@ -184,9 +184,8 @@ impl Nivel {
         Self::new_clasico_015(seed)
     }
 
-    /// 0.0.20a: sobre el mundo de 0.0.15a crecen dienteleones y rosas en la
-    /// hierba y setas en las cuevas. Las plantas se marchitan a oscuras hasta
-    /// 0.0.24.
+    /// 0.0.20a: sobre el mundo de 0.0.15a se pueden colocar flores y setas,
+    /// pero no generan de forma natural hasta 0.0.24 (ver `new_clasico_024`).
     /// 0.0.21a: mismo mundo y bloques que 0.0.20a; cambian la interfaz del
     /// inventario y el alcance de construccion.
     pub fn new_clasico_021(seed: i64) -> Self {
@@ -209,16 +208,23 @@ impl Nivel {
         n
     }
 
-    pub fn new_clasico_020(seed: i64) -> Self {
-        // Si ya hay un level.dat no se vuelven a sembrar flores y setas: si no,
-        // cada arranque anadiria plantas nuevas al mismo mundo.
+    /// 0.0.24_SURVIVAL_TEST: el mundo de 0.0.23a con flores y setas naturales.
+    /// Las flores salen en la hierba y las setas en cuevas; desde esta build
+    /// las plantas ya no se marchitan a oscuras.
+    pub fn new_clasico_024(seed: i64) -> Self {
         let existente = Path::new("level.dat").exists();
-        let mut n = Self::new_clasico_015(seed);
-        n.plantas_no_decauen = false;
+        let mut n = Self::new_clasico_023(seed);
+        n.plantas_no_decauen = true;
         if !existente {
             n.sembrar_plantas(seed);
             n.volcar_si_toca();
         }
+        n
+    }
+
+    pub fn new_clasico_020(seed: i64) -> Self {
+        let mut n = Self::new_clasico_015(seed);
+        n.plantas_no_decauen = false;
         n
     }
 
@@ -347,10 +353,10 @@ impl Nivel {
         self.sembrar_arboles(seed, copa);
     }
 
-    /// Flores y setas de 0.0.20a. Las flores buscan una columna de hierba con
-    /// aire encima; las setas prefieren cuevas y zonas sin cielo, que es donde
-    /// el original las deja crecer. Usa un Random propio para no alterar el
-    /// orden de las menas ni de los arboles.
+    /// Flores y setas naturales desde 0.0.24. Las flores buscan una columna de
+    /// hierba con aire encima; las setas prefieren cuevas y zonas sin cielo.
+    /// Usa un Random propio para no alterar el orden de las menas ni de los
+    /// arboles.
     fn sembrar_plantas(&mut self, seed: i64) {
         let mut random = perlin::JavaRandom::new(seed ^ 0x5EED_2020);
         let (w, h, d) = (self.ancho as i32, self.alto as i32, self.fondo as i32);
@@ -1286,7 +1292,7 @@ mod tests_012 {
     }
 
     #[test]
-    fn la_020_siembra_flores_y_la_esponja_absorbe_agua() {
+    fn la_024_siembra_flores_y_la_esponja_absorbe_agua() {
         // Flores sobre una pradera plana de hierba.
         let mut n = Nivel::nuevo_vacio(7, 64, 64, 32);
         for x in 0..64 {
@@ -1300,7 +1306,7 @@ mod tests_012 {
             .iter()
             .filter(|id| matches!(**id, tiles::DENTELEON | tiles::ROSA))
             .count();
-        assert!(flores > 0, "la 0.0.20a no sembro ninguna flor");
+        assert!(flores > 0, "la 0.0.24 no sembro ninguna flor");
 
         // Esponja: un cubo de agua de 5x5x5 desaparece con ella.
         let mut n = Nivel::nuevo_vacio(1, 16, 16, 16);

@@ -54,12 +54,12 @@
 | `c0.0.18a_02` | REC | La fuente acepta `\`, `|`, `@` y `$`. | Solo se amplía la fuente/consola; el resto es `0.0.18a`. |
 | `c0.0.19a` | REC | Cristal, esponja, oro, barra rápida de nueve, agua/lava animadas y límite de 100 fps. | Los tiles nuevos los dibuja el port; la animación y la esponja son aproximaciones. No son texturas de Mojang. |
 | `c0.0.19a_06` | REC | Corrección del temporizador de `0.0.19a`. | Mismo contenido y mismos tiles procedurales; solo cambia el recorte de ticks. |
-| `c0.0.20a` | REC | Inventario con B, dieciséis telas, flores, setas, `/solid` y bedrock irrompible. | La UI del inventario es propia; el crecimiento de plantas y la disposición no son los del original. |
+| `c0.0.20a` | REC | Inventario con B, dieciséis telas, flores, setas, `/solid` y bedrock irrompible. | La UI del inventario es propia; el crecimiento de plantas y la disposición no son los del original. **Flores y setas existieron y se colocan desde el inventario, pero no generan de forma natural hasta `0.24`; el port ya no las siembra antes. Sus sprites siguen siendo pixel art del port.** Ver `docs/VERIFICACION.md`. |
 | `c0.0.20a_02` | REC | Arreglo de transparencia del agua. | Solo cambia el alfa del agua; el resto es `0.0.20a`. |
-| `c0.0.21a` | REC | Inventario gris, andar con él abierto, auto-clic y alcance 256. | Interfaz y alcance son del port; no se compararon con el jar original. |
+| `c0.0.21a` | REC | Inventario gris, andar con él abierto y auto-clic; la wiki sube el alcance de construcción a 5 bloques. | Alcance corregido a 5 bloques desde `0.21a` (3 antes, 4 en `0.24`). Interfaz propia. Ver `docs/VERIFICACION.md`. |
 | `c0.0.22a` | REC | Sonidos sintetizados al poner/romper, M silencia y lava más lenta. | Los sonidos se generan en memoria, no son los samples originales. La lava y el mezclador son aproximados. |
 | `c0.0.23a` | REC | Escape abre opciones: fps, invertir ratón, distancia y sonido. | El menú es propio. La distancia y la niebla no tienen por qué coincidir con las opciones de 2009. |
-| `0.24_SURVIVAL_TEST` | REC | Salud 20, flechas con Tab, creepers, cerdos, esqueletos, zombis, drops, puntuación y muerte. | La familia más simplificada: modelos, drops, IA, daño, flechas y puntuación son del port. Hay texturas y comportamientos inventados; no es una referencia. |
+| `0.24_SURVIVAL_TEST` | REC | Salud 20, flechas con Tab, creepers, cerdos, esqueletos, zombis, drops, puntuación, muerte, flores y setas naturales. | La familia más simplificada: modelos, drops, IA, daño, flechas y puntuación son del port. Desde `0.24` sí genera flores y setas y dejan de decaer a oscuras. No es una referencia. |
 | `0.25_SURVIVAL_TEST` | REC | Guardado, mobs más rápidos, reaparición, peleas entre monstruos, flechas moradas, setas y puntuación siempre visible. | Todo lo anterior sigue siendo aproximado. La puntuación a la derecha y el no golpear a través de paredes se añadieron, pero el conjunto no es fiel al original. |
 
 ## Los errores que se ven en las capturas
