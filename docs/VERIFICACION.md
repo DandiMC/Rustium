@@ -144,3 +144,9 @@ Código corregido:
 - `src/legacy/tiles.rs`: rosa 12, diente de león 13, seta roja 28 y seta marrón 29 desde el `terrain.png` de 0.24/0.25.
 - Capturas nuevas: `assets/news_039.rgb` (HUD de 0.25), `news_040.rgb` (flores en 0.24) y `news_041.rgb` (título de 0.23a).
 - Tests: 51 pasan. La mano en primera persona de 0.24/0.25 sigue sin dibujarse y queda documentada en `COMPARACION.md`.
+
+## 8. Pasada 0.3.13
+
+- `src/legacy/juego.rs`: `titulo_hud` quita el prefijo `c` de todas las Classic y resuelve los sufijos de los reuploads (`0.0.19a_04`, `0.0.20a_01`, `0.0.20a_02`, `0.0.21a_01`, `0.0.22a_05`, `0.0.23a_01`).
+- Comprobado en captura: 0.0.17a muestra `0.0.17a`, no `c0.0.17a`; 0.0.19a muestra `0.0.19a_04`, no `c0.0.19a`.
+- `assets/news_042.rgb`: captura de la tarjeta 0.3.13.

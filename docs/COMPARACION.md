@@ -9,6 +9,10 @@
 - **Flores:** el generador de 0.24 usa centros `w*h/3000` con diez ramas de cinco pasos, no flores sueltas. Los tiles de rosa, diente de león y setas salen del `terrain.png` del jar en 0.24/0.25.
 - **Barra rápida:** el panel y los iconos se colocan dentro de las casillas, como en el original. Sigue sin dibujarse la mano en primera persona de 0.24/0.25: es la diferencia visible que queda en ese HUD.
 
+## Lo que corrigió la 0.3.13
+
+- **Títulos de todas las Classic:** el HUD ya no arrastra el prefijo `c0.0` de las carpetas del port. Cada build muestra el texto de su jar: `0.0.11a`, `0.0.16a_02`, `0.0.17a`, `0.0.18a_02`, `0.0.19a_04`, `0.0.20a_01`, `0.0.21a_01`, `0.0.22a_05` y `0.0.23a_01`, además de los `0.0.3a`/`0.0.9a`/`0.0.10a`/`0.0.12a`/`0.0.13a`/`0.0.14a`/`0.0.15a` sin prefijo.
+
 ## Cómo se ha hecho esta comparación
 
 - Revisión del código de cada binario (`src/bin/*.rs`), de las banderas `REC` del launcher y de las notas de release.

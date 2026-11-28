@@ -268,12 +268,18 @@ fn es_025(version: &str) -> bool {
 /// el texto del jar original (0.24 lleva el sufijo _03 y 0.25 el _05).
 fn titulo_hud(version: &'static str) -> &'static str {
     match version {
+        // El jar de 0.0.19a_04 se llama 0.0.19a en la carpeta del port.
+        "c0.0.19a" => "0.0.19a_04",
         "c0.0.20a" => "0.0.20a_01",
         "c0.0.21a" => "0.0.21a_01",
+        // 0.0.22a se conserva como 0.0.22a_05.
+        "c0.0.22a" => "0.0.22a_05",
         "c0.0.23a" => "0.0.23a_01",
         "0.24_SURVIVAL_TEST" => "0.24_SURVIVAL_TEST_03",
         "0.25_SURVIVAL_TEST" => "0.25_05   SURVIVAL TEST",
-        _ => version,
+        // Las Classic se llaman c0.0.x en las carpetas del port, pero el jar
+        // imprime 0.0.x. Los reuploads conservan su sufijo _01/_02/_03/_06.
+        _ => version.strip_prefix('c').unwrap_or(version),
     }
 }
 
@@ -2849,15 +2855,23 @@ mod tests {
 
     #[test]
     fn los_titulos_del_hud_coinciden_con_el_jar_original() {
+        assert_eq!(titulo_hud("c0.0.19a"), "0.0.19a_04");
         assert_eq!(titulo_hud("c0.0.20a"), "0.0.20a_01");
         assert_eq!(titulo_hud("c0.0.21a"), "0.0.21a_01");
+        assert_eq!(titulo_hud("c0.0.22a"), "0.0.22a_05");
         assert_eq!(titulo_hud("c0.0.23a"), "0.0.23a_01");
+        assert_eq!(titulo_hud("c0.0.11a"), "0.0.11a");
+        assert_eq!(titulo_hud("c0.0.16a_02"), "0.0.16a_02");
+        assert_eq!(titulo_hud("c0.0.17a"), "0.0.17a");
+        assert_eq!(titulo_hud("c0.0.18a_02"), "0.0.18a_02");
+        assert_eq!(titulo_hud("c0.0.19a_06"), "0.0.19a_06");
+        assert_eq!(titulo_hud("c0.0.20a_02"), "0.0.20a_02");
         assert_eq!(titulo_hud("0.24_SURVIVAL_TEST"), "0.24_SURVIVAL_TEST_03");
         assert_eq!(
             titulo_hud("0.25_SURVIVAL_TEST"),
             "0.25_05   SURVIVAL TEST"
         );
-        assert_eq!(titulo_hud("c0.0.12a_03"), "c0.0.12a_03");
+        assert_eq!(titulo_hud("c0.0.12a_03"), "0.0.12a_03");
     }
 
     #[test]

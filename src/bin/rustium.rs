@@ -1593,9 +1593,15 @@ fn version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &'static
 /// Novedades de las ultimas tandas del launcher. Van aparte de `version_news`
 /// para no romper los indices de tipos, etiquetas e ilustraciones de las
 /// tarjetas antiguas. Todas dicen BETA: son aproximaciones, no el original.
-fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &'static str); 9] {
+fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &'static str); 10] {
     match l {
         Lang::En => [
+            (
+                "Every Classic title, without the c",
+                "28 Nov 2026",
+                "0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04 and the rest now show the jar's text.",
+                "The HUD was printing the c0.0 prefix from the port's folder names. Now every Classic shows the title from its jar, with the right suffix: 0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04, 0.0.20a_01, 0.0.21a_01, 0.0.22a_05 and 0.0.23a_01. The prefix is gone from 0.0.3a, 0.0.9a, 0.0.10a, 0.0.12a, 0.0.13a, 0.0.14a and 0.0.15a too.",
+            ),
             (
                 "The Survival HUD is back",
                 "28 Nov 2026",
@@ -1653,6 +1659,12 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
         ],
         Lang::Es => [
             (
+                "Todos los títulos Classic, sin la c",
+                "28 nov 2026",
+                "0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04 y las demás ya muestran el texto del jar.",
+                "El HUD arrastraba el prefijo c0.0 con el que el port nombra sus carpetas. Ahora cada Classic muestra el título de su jar, con el sufijo que toca: 0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04, 0.0.20a_01, 0.0.21a_01, 0.0.22a_05 y 0.0.23a_01. El prefijo también desaparece de 0.0.3a, 0.0.9a, 0.0.10a, 0.0.12a, 0.0.13a, 0.0.14a y 0.0.15a.",
+            ),
+            (
                 "La Survival Test ya enseña su HUD",
                 "28 nov 2026",
                 "Corazones, barra rápida, flechas y puntuación, colocados como en el jar original.",
@@ -1708,6 +1720,12 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
             ),
         ],
         Lang::Pt => [
+            (
+                "Todos os títulos Classic, sem o c",
+                "28 nov 2026",
+                "0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04 e as restantes já mostram o texto do jar.",
+                "O HUD arrastava o prefixo c0.0 com que o port nomeia as pastas. Agora cada Classic mostra o título do seu jar, com o sufixo certo: 0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04, 0.0.20a_01, 0.0.21a_01, 0.0.22a_05 e 0.0.23a_01. O prefixo também desaparece de 0.0.3a, 0.0.9a, 0.0.10a, 0.0.12a, 0.0.13a, 0.0.14a e 0.0.15a.",
+            ),
             (
                 "O HUD da Survival está de volta",
                 "28 nov 2026",
@@ -1765,6 +1783,12 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
         ],
         Lang::Fr => [
             (
+                "Tous les titres Classic, sans le c",
+                "28 nov. 2026",
+                "0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04 et les autres affichent enfin le texte du jar.",
+                "Le HUD traînait le préfixe c0.0 des dossiers du port. Chaque Classic affiche maintenant le titre de son jar, avec le bon suffixe : 0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04, 0.0.20a_01, 0.0.21a_01, 0.0.22a_05 et 0.0.23a_01. Le préfixe disparaît aussi de 0.0.3a, 0.0.9a, 0.0.10a, 0.0.12a, 0.0.13a, 0.0.14a et 0.0.15a.",
+            ),
+            (
                 "Le HUD de Survival est de retour",
                 "28 nov. 2026",
                 "Dix cœurs, la barre olive, les flèches et le score, aux places du jar original.",
@@ -1820,6 +1844,12 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
             ),
         ],
         Lang::De => [
+            (
+                "Alle Classic-Titel, ohne das c",
+                "28. Nov. 2026",
+                "0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04 und die übrigen zeigen jetzt den Text aus dem Jar.",
+                "Das HUD schleppte das c0.0-Präfix der Port-Ordner mit. Jetzt zeigt jede Classic den Titel ihres Jars mit dem richtigen Suffix: 0.0.11a, 0.0.16a_02, 0.0.17a, 0.0.18a_02, 0.0.19a_04, 0.0.20a_01, 0.0.21a_01, 0.0.22a_05 und 0.0.23a_01. Das Präfix verschwindet auch aus 0.0.3a, 0.0.9a, 0.0.10a, 0.0.12a, 0.0.13a, 0.0.14a und 0.0.15a.",
+            ),
             (
                 "Das Survival-HUD ist zurück",
                 "28. Nov. 2026",
@@ -6881,6 +6911,7 @@ mod ui {
                                         // para no tocar los índices de las 15
                                         // tarjetas anteriores.
                                         let recent_tags = [
+                                            "Rustium 0.3.13 · HUD",
                                             "Rustium 0.3.12 · SURVIVAL",
                                             "Rustium 0.3.12 · SURVIVAL",
                                             "Rustium 0.3.12 · HUD",
@@ -6902,14 +6933,15 @@ mod ui {
                                                 recent_tags.get(i).copied().unwrap_or("").to_string(),
                                                 Some(Tab::Home),
                                                 Some(match i {
-                                                    0 => Art::News025Hud,
-                                                    1 => Art::NewsFlowers,
-                                                    2 => Art::NewsTitles,
-                                                    3 => Art::News025,
-                                                    4 => Art::News023a,
-                                                    5 => Art::News020a,
-                                                    6 => Art::News017a,
-                                                    7 => Art::News015a,
+                                                    0 => Art::NewsClassicTitles,
+                                                    1 => Art::News025Hud,
+                                                    2 => Art::NewsFlowers,
+                                                    3 => Art::NewsTitles,
+                                                    4 => Art::News025,
+                                                    5 => Art::News023a,
+                                                    6 => Art::News020a,
+                                                    7 => Art::News017a,
+                                                    8 => Art::News015a,
                                                     _ => Art::News014a,
                                                 }),
                                             ));
@@ -7144,6 +7176,8 @@ mod ui {
         NewsFlowers,
         /// The exact 0.0.23a_01 title, captured in game.
         NewsTitles,
+        /// The exact 0.0.17a title, without the port's c prefix.
+        NewsClassicTitles,
     }
 
     /// Redes del pie del launcher. Se dibujan como iconos para que la linea de
@@ -7422,6 +7456,7 @@ mod ui {
                 Art::News025Hud => ("news-039", include_bytes!("../../assets/news_039.rgb")),
                 Art::NewsFlowers => ("news-040", include_bytes!("../../assets/news_040.rgb")),
                 Art::NewsTitles => ("news-041", include_bytes!("../../assets/news_041.rgb")),
+                Art::NewsClassicTitles => ("news-042", include_bytes!("../../assets/news_042.rgb")),
                 Art::Launcher => unreachable!(),
             };
             let shot = news_shot(ui.ctx(), name, bytes);
