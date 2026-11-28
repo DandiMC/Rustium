@@ -353,6 +353,17 @@ impl Nivel {
         self.sembrar_arboles(seed, copa);
     }
 
+    /// Apoyo que acepta una seta segun la version: tierra o hierba hasta
+    /// 0.0.24; piedra, adoquin o grava desde 0.0.24. Lo usan tanto el tick como
+    /// la siembra para que no se contradigan.
+    pub(crate) fn soporte_seta(&self, abajo: u8) -> bool {
+        if self.plantas_no_decauen {
+            matches!(abajo, tiles::PIEDRA | tiles::LADRILLO | tiles::GRAVA)
+        } else {
+            matches!(abajo, tiles::TIERRA | tiles::CESPED)
+        }
+    }
+
     /// Flores y setas naturales desde 0.0.24. Las flores buscan una columna de
     /// hierba con aire encima; las setas prefieren cuevas y zonas sin cielo.
     /// Usa un Random propio para no alterar el orden de las menas ni de los
@@ -384,10 +395,7 @@ impl Nivel {
             let y = random.next_int(h);
             let z = 1 + random.next_int((d - 2).max(1));
             let abajo = self.get(x, y, z - 1);
-            let suelo = matches!(
-                abajo,
-                tiles::TIERRA | tiles::CESPED | tiles::PIEDRA | tiles::GRAVA
-            );
+            let suelo = self.soporte_seta(abajo);
             if suelo && self.get(x, y, z) == tiles::AIRE && !self.is_lit(x, y, z) {
                 let seta = if random.next_int(4) == 0 {
                     tiles::CHAMPINON_ROJO
@@ -1322,6 +1330,51 @@ mod tests_012 {
         assert!(absorbidos > 0);
         assert_eq!(n.get(7, 7, 7), tiles::AIRE);
         assert_eq!(n.get(5, 5, 5), tiles::AIRE);
+    }
+
+    #[test]
+    fn la_siembra_024_solo_deja_setas_sobre_apoyos_validos() {
+        // Pisos alternos de piedra y tierra, a oscuras: la siembra debe usar
+        // la misma regla que el tick y no dejar setas sobre tierra.
+        let mut n = Nivel::nuevo_vacio(11, 64, 64, 32);
+        n.plantas_no_decauen = true;
+        for l in n.light.iter_mut() {
+            *l = 0;
+        }
+        for x in 0..64 {
+            for y in 0..64 {
+                for z in [10, 15, 20, 25] {
+                    let suelo = if (x + y) % 2 == 0 {
+                        tiles::PIEDRA
+                    } else {
+                        tiles::TIERRA
+                    };
+                    n.set(x, y, z, suelo);
+                }
+            }
+        }
+        n.sembrar_plantas(11);
+        let mut setas = 0;
+        for x in 0..64 {
+            for y in 0..64 {
+                for z in 1..32 {
+                    if matches!(
+                        n.get(x, y, z),
+                        tiles::CHAMPINON_MARRON | tiles::CHAMPINON_ROJO
+                    ) {
+                        setas += 1;
+                        assert!(
+                            matches!(
+                                n.get(x, y, z - 1),
+                                tiles::PIEDRA | tiles::LADRILLO | tiles::GRAVA
+                            ),
+                            "seta en 0.24 sobre un apoyo que el tick no acepta"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(setas > 0, "la siembra de 0.24 no dejo ninguna seta");
     }
 
     #[test]

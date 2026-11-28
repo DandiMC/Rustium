@@ -294,11 +294,7 @@ pub fn tick(nivel: &mut crate::legacy::level::Nivel, id: u8, x: i32, y: i32, z: 
         // exigen piedra, adoquin o grava y dejan de marchitarse a oscuras.
         CHAMPINON_MARRON | CHAMPINON_ROJO => {
             let abajo = nivel.get(x, y, z - 1);
-            let soporte = if nivel.plantas_no_decauen {
-                matches!(abajo, PIEDRA | LADRILLO | GRAVA)
-            } else {
-                matches!(abajo, TIERRA | CESPED)
-            };
+            let soporte = nivel.soporte_seta(abajo);
             if !soporte || (!nivel.plantas_no_decauen && !nivel.is_lit(x, y, z)) {
                 nivel.set(x, y, z, AIRE);
             }

@@ -22,7 +22,7 @@ La wiki documenta además que las flores **decayeran a oscuras**, que se llamaba
 
 3. **Las reglas de apoyo: corregido.** La wiki dice que las flores se podían poner sobre cualquier bloque, incluso lava, encima de otra flor, y que flotaban al romper el bloque de abajo. El port las destruía si no tenían hierba o tierra. Ahora las flores no exigen apoyo: solo se marchitan a oscuras hasta `0.0.24`.
 
-4. **Las setas: corregido.** Antes de `0.0.24` exigen tierra o hierba; desde `0.0.24` exigen piedra, adoquín o grava y dejan de marchitarse a oscuras. La siembra en cuevas también empieza en `0.0.24`.
+4. **Las setas: corregido.** Antes de `0.0.24` exigen tierra o hierba; desde `0.0.24` exigen piedra, adoquín o grava y dejan de marchitarse a oscuras. La siembra en cuevas también empieza en `0.0.24`, y usa la misma regla de apoyo (`soporte_seta`) que el tick: no deja setas sobre tierra que el tick vaya a borrar.
 
 ## 2. El alcance de construcción: corregido
 
@@ -115,7 +115,7 @@ python tmp/wiki/fetch_versions.py
 # Tests del binario que comparte level/tiles/juego
 cargo +stable-x86_64-pc-windows-gnu test --profile pequeno \
   --target x86_64-pc-windows-gnu --bin classic020a
-# 47 passed
+# 48 passed
 
 # Captura de 0.0.20a tras el arreglo (sin flores naturales)
 cd tmp/ver/020aw
@@ -129,7 +129,7 @@ RD_SMOKE_SIN_ZOMBIS=1 RD_POS=128,128,64 RD_ROT=0,-25 RD_FIJA=1 \
 
 Código corregido:
 
-- `src/legacy/level.rs`, `new_clasico_020` (sin siembra) y `new_clasico_024` (siembra desde 0.24).
+- `src/legacy/level.rs`, `new_clasico_020` (sin siembra), `new_clasico_024` (siembra desde 0.24) y `soporte_seta` (regla compartida con el tick).
 - `src/legacy/tiles.rs`, `tick`: flores sin apoyo; setas con tierra/hierba hasta 0.24 y piedra/adoquín/grava desde 0.24.
 - `src/legacy/juego.rs`, `alcance_construccion` y `raycast`: 3 / 5 / 4 bloques.
 - `assets/news_036.rgb` y `assets/news_037.rgb`: capturas nuevas sin flores naturales.
