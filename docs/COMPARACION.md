@@ -2,6 +2,13 @@
 
 **Estado: port experimental. Las seis preclásicas son el bloque 1:1 y no llevan BETA; Classic y Survival son las familias beta.** Este documento no vende Rustium como una recreación fiel. Recoge, una por una, qué se conserva, qué se reconstruyó y qué se sabe que está inventado o simplificado. El careo de las preclásicas con los jars originales está en `analisis/cinco/`.
 
+## Lo que corrigió la 0.3.12
+
+- **Títulos del HUD:** `0.0.20a_01`, `0.0.21a_01`, `0.0.23a_01`, `0.24_SURVIVAL_TEST_03` y `0.25_05   SURVIVAL TEST`, tomados del jar y no del id de la carpeta.
+- **HUD de 0.24/0.25:** diez corazones de 9×9, barra rápida de 182×22, fondo oliva de `gui.png`, puntuación de 0.25 arriba a la derecha y flechas en `centro+8`; fuera el contador de fps/chunks y las líneas de texto del port.
+- **Flores:** el generador de 0.24 usa centros `w*h/3000` con diez ramas de cinco pasos, no flores sueltas. Los tiles de rosa, diente de león y setas salen del `terrain.png` del jar en 0.24/0.25.
+- **Barra rápida:** el panel y los iconos se colocan dentro de las casillas, como en el original. Sigue sin dibujarse la mano en primera persona de 0.24/0.25: es la diferencia visible que queda en ese HUD.
+
 ## Cómo se ha hecho esta comparación
 
 - Revisión del código de cada binario (`src/bin/*.rs`), de las banderas `REC` del launcher y de las notas de release.
@@ -54,13 +61,13 @@
 | `c0.0.18a_02` | REC | La fuente acepta `\`, `|`, `@` y `$`. | Solo se amplía la fuente/consola; el resto es `0.0.18a`. |
 | `c0.0.19a` | REC | Cristal, esponja, oro, barra rápida de nueve, agua/lava animadas y límite de 100 fps. | Los tiles nuevos los dibuja el port; la animación y la esponja son aproximaciones. No son texturas de Mojang. |
 | `c0.0.19a_06` | REC | Corrección del temporizador de `0.0.19a`. | Mismo contenido y mismos tiles procedurales; solo cambia el recorte de ticks. |
-| `c0.0.20a` | REC | Inventario con B, dieciséis telas, flores, setas, `/solid` y bedrock irrompible. | La UI del inventario es propia; el crecimiento de plantas y la disposición no son los del original. **Flores y setas existieron y se colocan desde el inventario, pero no generan de forma natural hasta `0.24`; el port ya no las siembra antes. Sus sprites siguen siendo pixel art del port.** Ver `docs/VERIFICACION.md`. |
+| `c0.0.20a` | REC | Inventario con B, dieciséis telas, flores, setas, `/solid` y bedrock irrompible. | La UI del inventario es propia; el crecimiento de plantas y la disposición no son los del original. **Flores y setas existieron y se colocan desde el inventario, pero no generan de forma natural hasta `0.24`; el port ya no las siembra antes. Sus sprites siguen siendo pixel art del port.** El título del HUD ya es `0.0.20a_01`. Ver `docs/VERIFICACION.md`. |
 | `c0.0.20a_02` | REC | Arreglo de transparencia del agua. | Solo cambia el alfa del agua; el resto es `0.0.20a`. |
-| `c0.0.21a` | REC | Inventario gris, andar con él abierto y auto-clic; la wiki sube el alcance de construcción a 5 bloques. | Alcance corregido a 5 bloques desde `0.21a` (3 antes, 4 en `0.24`). Interfaz propia. Ver `docs/VERIFICACION.md`. |
+| `c0.0.21a` | REC | Inventario gris, andar con él abierto y auto-clic; la wiki sube el alcance de construcción a 5 bloques. | Alcance corregido a 5 bloques desde `0.21a` (3 antes, 4 en `0.24`). Interfaz propia; el título del HUD ya es `0.0.21a_01`. Ver `docs/VERIFICACION.md`. |
 | `c0.0.22a` | REC | Sonidos sintetizados al poner/romper, M silencia y lava más lenta. | Los sonidos se generan en memoria, no son los samples originales. La lava y el mezclador son aproximados. |
-| `c0.0.23a` | REC | Escape abre opciones: fps, invertir ratón, distancia y sonido. | El menú es propio. La distancia y la niebla no tienen por qué coincidir con las opciones de 2009. |
-| `0.24_SURVIVAL_TEST` | REC | Salud 20, flechas con Tab, creepers, cerdos, esqueletos, zombis, drops, puntuación, muerte, flores y setas naturales. | La familia más simplificada: modelos, drops, IA, daño, flechas y puntuación son del port. Desde `0.24` sí genera flores y setas y dejan de decaer a oscuras. No es una referencia. |
-| `0.25_SURVIVAL_TEST` | REC | Guardado, mobs más rápidos, reaparición, peleas entre monstruos, flechas moradas, setas y puntuación siempre visible. | Todo lo anterior sigue siendo aproximado. La puntuación a la derecha y el no golpear a través de paredes se añadieron, pero el conjunto no es fiel al original. |
+| `c0.0.23a` | REC | Escape abre opciones: fps, invertir ratón, distancia y sonido. | El menú es propio. La distancia y la niebla no tienen por qué coincidir con las opciones de 2009. El HUD ya muestra `0.0.23a_01`, sin fps/chunks, y la barra rápida usa el panel oliva del jar. |
+| `0.24_SURVIVAL_TEST` | REC | Salud 20, flechas con Tab, creepers, cerdos, esqueletos, zombis, drops, puntuación, muerte, flores y setas en manchas. | La familia más simplificada: modelos, drops, IA, daño, flechas y puntuación son del port. El HUD ya coloca diez corazones, la barra oliva y el título `0.24_SURVIVAL_TEST_03`; la puntuación solo aparece al morir. **Falta la mano/bloque en primera persona del original.** No es una referencia. |
+| `0.25_SURVIVAL_TEST` | REC | Guardado, mobs más rápidos, reaparición, peleas entre monstruos, flechas moradas, setas y puntuación siempre visible. | Todo lo anterior sigue siendo aproximado. El HUD ya usa el título `0.25_05   SURVIVAL TEST`, la puntuación a la derecha, `Arrows:` en `centro+8` y el panel oliva; el no golpear a través de paredes se añadió. **Falta la mano/bloque en primera persona del original.** El conjunto no es fiel al original. |
 
 ## Los errores que se ven en las capturas
 

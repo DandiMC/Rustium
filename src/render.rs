@@ -1137,14 +1137,71 @@ fn hud_cubo_vertices_en(
 /// Barra rapida de 0.0.19a: nueve cubos pequenos en la parte de abajo. La
 /// geometria va por el mismo pase que el cubo de la esquina, con la matriz
 /// identidad y la profundidad limpia.
+fn hud_hotbar_x0_gui(width: u32, height: u32) -> f32 {
+    let sw = width as f32 * 240.0 / height.max(1) as f32;
+    (sw - 182.0) / 2.0
+}
+
 fn hud_hotbar_vertices(ids: &[u8], width: u32, height: u32) -> Vec<Vertex> {
     let sh = 240.0f32;
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     let mut out = Vec::with_capacity(ids.len().min(9) * HUD_VERTS);
     for (i, id) in ids.iter().take(9).enumerate() {
-        let tx = sw / 2.0 + (i as f32 - 4.0) * 20.0 - 8.0;
-        let ty = sh - 31.0;
-        out.extend(hud_cubo_vertices_en(*id, width, height, tx, ty, 0.78));
+        // En 0.24/0.25 la barra empieza vacia: solo se pinta el fondo.
+        if *id == 0 {
+            continue;
+        }
+        let tx = sw / 2.0 + (i as f32 - 4.0) * 20.0;
+        let ty = sh - 12.0;
+        out.extend(hud_cubo_vertices_en(*id, width, height, tx, ty, 0.66));
+    }
+    out
+}
+
+/// Corazones de la GUI de 0.24/0.25. La mascara es 9x9 con contorno oscuro,
+/// como el sprite del jar, y la fila va alineada con la barra rapida.
+fn hud_corazones_vertices(salud: i32, width: u32, height: u32) -> Vec<f32> {
+    const MASCARA: [&str; 9] = [
+        ".ooooooo.",
+        "o#w#####o",
+        "o#######o",
+        "o#######o",
+        "o#######o",
+        ".o#####o.",
+        "..o###o..",
+        "...o#o...",
+        "....o....",
+    ];
+    let esc = height as f32 / 240.0;
+    let x0 = hud_hotbar_x0_gui(width, height);
+    let mut out = Vec::with_capacity(10 * 81 * 6 * 7);
+    for i in 0..10 {
+        let x = x0 + i as f32 * 8.0;
+        let y = 208.0;
+        let lleno = salud >= (i as i32 + 1) * 2;
+        let medio = salud == i as i32 * 2 + 1;
+        for (py, fila) in MASCARA.iter().enumerate() {
+            for (px, celda) in fila.chars().enumerate() {
+                let color = match celda {
+                    'o' => [0.0, 0.0, 0.0, 0.95],
+                    'w' if lleno || medio => [1.0, 1.0, 1.0, 1.0],
+                    'w' => [0.20, 0.20, 0.20, 0.95],
+                    '#' if lleno || (medio && px <= 4) => [1.0, 0.0, 0.0, 1.0],
+                    '#' => [0.20, 0.20, 0.20, 0.95],
+                    _ => continue,
+                };
+                ui_rect(
+                    &mut out,
+                    (x + px as f32) * esc,
+                    (y + py as f32) * esc,
+                    esc,
+                    esc,
+                    color,
+                    width,
+                    height,
+                );
+            }
+        }
     }
     out
 }
@@ -1247,6 +1304,10 @@ pub struct Renderer {
     pub hud_lineas: Vec<(String, f32, f32)>,
     /// 0.25: puntuacion alineada al borde derecho de la GUI.
     pub hud_derecha: Vec<String>,
+    /// 0.24/0.25: flechas alineadas abajo a la derecha.
+    pub hud_abajo_derecha: Vec<String>,
+    /// 0.24/0.25: salud para los corazones; -1 los desactiva.
+    pub hud_corazones: i32,
     /// Coordenadas del extra F3 en las versiones sin HUD propio.
     pub coords: Option<String>,
     /// F2: copia el frame actual a PNG al terminar de dibujarlo.
@@ -2465,6 +2526,8 @@ impl Renderer {
             mostrar_cruz: false,
             hud_lineas: Vec::new(),
             hud_derecha: Vec::new(),
+            hud_abajo_derecha: Vec::new(),
+            hud_corazones: -1,
             coords: None,
             pedir_captura: false,
             toast_inicio: None,
@@ -2797,7 +2860,10 @@ impl Renderer {
         // HUD de Classic: con la fuente del jar, sombra incluida. Si el jar no
         // tiene default.gif se cae a la fuente 5x7 del contador.
         self.text_verts = 0;
-        if !self.hud_lineas.is_empty() {
+        if !self.hud_lineas.is_empty()
+            || !self.hud_derecha.is_empty()
+            || !self.hud_abajo_derecha.is_empty()
+        {
             let mut con_fuente = false;
             if let (Some((anchos, fw, fh)), true) = (&self.hud_fuente, self.text_font_bg.is_some()) {
                 let (w, h) = (self.config.width, self.config.height);
@@ -2814,6 +2880,12 @@ impl Renderer {
                             .sum();
                         let x = (sw - tw - 2.0).max(2.0);
                         fuente_quads(texto, x, 2.0, w, h, *fw, *fh, anchos, sombra, &mut tv);
+                    }
+                    for texto in &self.hud_abajo_derecha {
+                        // Como el original: el contador empieza a la derecha del
+                        // centro de la pantalla, no pegado al borde derecho.
+                        let x = (sw / 2.0 + 8.0).max(2.0);
+                        fuente_quads(texto, x, 207.0, w, h, *fw, *fh, anchos, sombra, &mut tv);
                     }
                 }
                 if tv.len() <= 20000 {
@@ -2835,26 +2907,37 @@ impl Renderer {
                 for (texto, x, y) in &self.hud_lineas {
                     ui_verts.extend(ui_text_gui(texto, self.config.width, self.config.height, *x, *y));
                 }
+                let sw = self.config.width as f32 * 240.0 / self.config.height.max(1) as f32;
+                for texto in &self.hud_abajo_derecha {
+                    ui_verts.extend(ui_text_gui(
+                        texto,
+                        self.config.width,
+                        self.config.height,
+                        (sw / 2.0 + 8.0).max(2.0),
+                        207.0,
+                    ));
+                }
             }
         }
         // Barra rapida de 0.0.19a: fondo y casillas. Los iconos son cubos 3D y
         // van en el pase del HUD, encima de este fondo.
         if !self.hotbar.is_empty() {
             let esc = self.config.height as f32 / 240.0;
-            let sw_gui = self.config.width as f32 / esc;
-            let bw = 9.0 * 20.0;
-            let x0 = (sw_gui - bw) / 2.0;
-            let y0 = 216.0;
-            ui_rect(&mut ui_verts, x0 * esc, y0 * esc, bw * esc, 20.0 * esc, [0.0, 0.0, 0.0, 0.45], self.config.width, self.config.height);
+            let x0 = hud_hotbar_x0_gui(self.config.width, self.config.height);
+            let y0 = 218.0;
+            // 0.19a-0.25 usan la misma barra de gui.png: marco gris y casillas
+            // de oliva con alfa 186/255, no el panel oscuro que puso el port.
+            let fondo = [0.13, 0.125, 0.02, 0.73];
+            ui_rect(&mut ui_verts, x0 * esc, y0 * esc, 182.0 * esc, 22.0 * esc, fondo, self.config.width, self.config.height);
             for i in 0..9usize {
                 let sx = x0 + 1.0 + i as f32 * 20.0;
                 let borde = if i == self.hotbar_sel {
-                    [1.0, 1.0, 1.0, 0.95]
+                    [0.95, 0.95, 0.95, 0.95]
                 } else {
-                    [0.35, 0.35, 0.35, 0.85]
+                    [0.36, 0.36, 0.36, 0.95]
                 };
                 ui_rect(&mut ui_verts, sx * esc, (y0 + 1.0) * esc, 18.0 * esc, 18.0 * esc, borde, self.config.width, self.config.height);
-                ui_rect(&mut ui_verts, (sx + 1.0) * esc, (y0 + 2.0) * esc, 16.0 * esc, 16.0 * esc, [0.08, 0.08, 0.08, 0.80], self.config.width, self.config.height);
+                ui_rect(&mut ui_verts, (sx + 1.0) * esc, (y0 + 2.0) * esc, 16.0 * esc, 16.0 * esc, fondo, self.config.width, self.config.height);
             }
         }
         // Inventario de 0.0.20a: velo oscuro y rejilla de 9x4. Los iconos son
@@ -2888,6 +2971,14 @@ impl Renderer {
                 ui_rect(&mut ui_verts, sx * esc, sy * esc, 22.0 * esc, 22.0 * esc, borde, self.config.width, self.config.height);
                 ui_rect(&mut ui_verts, (sx + 1.0) * esc, (sy + 1.0) * esc, 20.0 * esc, 20.0 * esc, casilla, self.config.width, self.config.height);
             }
+        }
+        // Corazones de 0.24/0.25: se dibujan encima del fondo de la barra.
+        if self.hud_corazones >= 0 {
+            ui_verts.extend(hud_corazones_vertices(
+                self.hud_corazones,
+                self.config.width,
+                self.config.height,
+            ));
         }
         if !ui_verts.is_empty() {
             let n = (ui_verts.len() / 7) as u32;

@@ -264,6 +264,19 @@ fn es_025(version: &str) -> bool {
     version == "0.25_SURVIVAL_TEST"
 }
 
+/// Titulo que enseña el HUD. El id interno del port no siempre coincide con
+/// el texto del jar original (0.24 lleva el sufijo _03 y 0.25 el _05).
+fn titulo_hud(version: &'static str) -> &'static str {
+    match version {
+        "c0.0.20a" => "0.0.20a_01",
+        "c0.0.21a" => "0.0.21a_01",
+        "c0.0.23a" => "0.0.23a_01",
+        "0.24_SURVIVAL_TEST" => "0.24_SURVIVAL_TEST_03",
+        "0.25_SURVIVAL_TEST" => "0.25_05   SURVIVAL TEST",
+        _ => version,
+    }
+}
+
 /// 0.0.19a: cristal, esponja, barra rapida y animacion de liquidos.
 fn es_019a(version: &str) -> bool {
     matches!(
@@ -840,6 +853,8 @@ struct App {
 
 impl App {
     fn new(version: &'static str, modo: Modo) -> Self {
+        // 0.24/0.25 usan las flores y setas originales de su terrain.png.
+        tiles::usar_atlas_survival(es_supervivencia(version));
         if es_familia_014(version) {
             tiles::usar_atlas_014();
             mesh::usar_sombras_liquidos(version != "c0.0.14a");
@@ -931,7 +946,7 @@ impl App {
         let (ancho_mundo, alto_mundo, fondo_mundo) = (nivel.ancho, nivel.alto, nivel.fondo);
         let jugador = Jugador::new(ancho_mundo, alto_mundo, fondo_mundo);
         let spawn = (jugador.x, jugador.y, jugador.z);
-        if supervivencia {
+        if supervivencia && !sin_zombis {
             let tipos = [
                 TipoMob::Zombi,
                 TipoMob::Esqueleto,
@@ -968,7 +983,12 @@ impl App {
             chunk_updates: 0,
             tamano: tamano_inicial((1024, 768)),
             escape_libera: true,
-            contador: true,
+            // 0.23a y las Survival Test ya no enseñan el contador de fps/chunks
+            // en su HUD; 0.20a/0.21a/0.22a si lo hacian.
+            contador: !matches!(
+                version,
+                "c0.0.23a" | "0.24_SURVIVAL_TEST" | "0.25_SURVIVAL_TEST"
+            ),
             modo_edicion: true,
             mostrar_version: true,
             eje_y: false,
@@ -1035,7 +1055,7 @@ impl App {
         }
         let sin_version = std::env::var_os("RD_SMOKE_SIN_VERSION").is_some();
         let mut lineas = if self.hud_visible && self.mostrar_version && !sin_version {
-            let mut v = vec![(self.version.to_string(), 2.0, 2.0)];
+            let mut v = vec![(titulo_hud(self.version).to_string(), 2.0, 2.0)];
             // 0.0.9a anadio el contador de fps y chunk updates; c0.0.3a es anterior.
             if self.contador {
                 v.push((
@@ -1059,56 +1079,18 @@ impl App {
                 22.0,
             ));
         }
-        if es_supervivencia(self.version) {
-            let corazones = (self.salud + 1) / 2;
-            let barra: String = (0..10)
-                .map(|i| if i < corazones { '#' } else { '.' })
-                .collect();
-            lineas.push((
-                format!("Salud [{barra}] {}/20", self.salud),
-                2.0,
-                42.0,
-            ));
-            lineas.push((
-                format!("Flechas: {}  Setas: {}", self.flechas, self.setas_marrons),
-                2.0,
-                52.0,
-            ));
-            let total_bloques: u32 = self.bloques.iter().sum();
-            lineas.push((
-                format!(
-                    "Bloques: {} ({})",
-                    total_bloques,
-                    tiles::nombre(self.pintura)
-                ),
-                2.0,
-                62.0,
-            ));
-            // 0.24 solo enseñaba los puntos al morir; 0.25 los fija arriba a la
-            // derecha con `hud_derecha`.
-            if es_024(self.version) && self.muerto {
-                lineas.push((format!("Puntos: {}", self.puntuacion), 2.0, 74.0));
-            }
-            if self.muerto {
-                lineas.push(("Has muerto. R para reiniciar.".to_string(), 2.0, 84.0));
-            }
+        // 0.24 solo enseñaba los puntos al morir; 0.25 los fija arriba a la
+        // derecha con `hud_derecha`. La salud, las flechas y la barra rapida
+        // van dibujadas como iconos, no como estas lineas de texto.
+        if es_024(self.version) && self.muerto {
+            lineas.push((format!("Score: {}", self.puntuacion), 2.0, 42.0));
+        }
+        if self.muerto {
+            lineas.push(("Has muerto. R para reiniciar.".to_string(), 2.0, 52.0));
         }
         // 0.0.17a: la lista de jugadores aparece mientras se mantiene Tab.
         if self.tab_lista && es_lista_jugadores(self.version) {
             lineas.push(("Jugadores (1): Jugador".to_string(), 2.0, 32.0));
-        }
-        // 0.0.19a: nombre del bloque de la casilla activa, como el texto que
-        // aparece encima de la barra rapida.
-        if self.hud_visible && self.mostrar_version && !sin_version && es_019a(self.version) {
-            lineas.push((
-                format!(
-                    "[{}] {}",
-                    self.hotbar_sel + 1,
-                    tiles::nombre(self.pintura)
-                ),
-                2.0,
-                32.0,
-            ));
         }
         if self.inventario_abierto {
             lineas.push(("INVENTARIO: flechas + Enter, B cierra".to_string(), 2.0, 42.0));
@@ -1171,9 +1153,21 @@ impl App {
         if let Some(r) = &mut self.renderer {
             r.hud_lineas = lineas;
             r.hud_derecha = if es_025(self.version) && self.hud_visible {
-                vec![format!("Puntos: {}", self.puntuacion)]
+                vec![format!("Score: {}", self.puntuacion)]
             } else {
                 Vec::new()
+            };
+            // El contador de flechas aparece en 0.25; 0.24 solo tenia flechas,
+            // sin ese texto en el HUD.
+            r.hud_abajo_derecha = if es_025(self.version) && self.hud_visible {
+                vec![format!("Arrows: {}", self.flechas)]
+            } else {
+                Vec::new()
+            };
+            r.hud_corazones = if es_supervivencia(self.version) && self.hud_visible {
+                self.salud
+            } else {
+                -1
             };
         }
     }
@@ -2798,12 +2792,18 @@ impl ApplicationHandler for App {
             }
             // El original siempre enseña el bloque elegido en la esquina; desde
             // 0.0.19a ese hueco lo ocupa la barra rapida.
-            r.hud_bloque = if self.hud_visible && self.mostrar_version && !es_019a(self.version) {
+            r.hud_bloque = if self.hud_visible
+                && self.mostrar_version
+                && !es_019a(self.version)
+                && !es_supervivencia(self.version)
+            {
                 Some(self.pintura)
             } else {
                 None
             };
-            if es_019a(self.version) && std::env::var_os("RD_SMOKE_SIN_BARRA").is_none() {
+            if (es_019a(self.version) || es_supervivencia(self.version))
+                && std::env::var_os("RD_SMOKE_SIN_BARRA").is_none()
+            {
                 r.set_hotbar(&self.hotbar, self.hotbar_sel);
             } else {
                 r.set_hotbar(&[], 0);
@@ -2845,6 +2845,19 @@ mod tests {
         assert_eq!(chunks_tocados(256, 256, 8, 8, 8, 8), (0, 0, 0, 0));
         // Fuera del mundo se recorta al ultimo chunk.
         assert_eq!(chunks_tocados(256, 256, 300, 300, 300, 300), (15, 15, 15, 15));
+    }
+
+    #[test]
+    fn los_titulos_del_hud_coinciden_con_el_jar_original() {
+        assert_eq!(titulo_hud("c0.0.20a"), "0.0.20a_01");
+        assert_eq!(titulo_hud("c0.0.21a"), "0.0.21a_01");
+        assert_eq!(titulo_hud("c0.0.23a"), "0.0.23a_01");
+        assert_eq!(titulo_hud("0.24_SURVIVAL_TEST"), "0.24_SURVIVAL_TEST_03");
+        assert_eq!(
+            titulo_hud("0.25_SURVIVAL_TEST"),
+            "0.25_05   SURVIVAL TEST"
+        );
+        assert_eq!(titulo_hud("c0.0.12a_03"), "c0.0.12a_03");
     }
 
     #[test]

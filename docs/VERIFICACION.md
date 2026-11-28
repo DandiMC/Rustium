@@ -115,9 +115,9 @@ Las dos Survival Test se publicaron en el launcher de Mojang con otro id: `c0.24
 python tmp/wiki/fetch_versions.py
 
 # Tests del binario que comparte level/tiles/juego
-cargo +stable-x86_64-pc-windows-gnu test --profile pequeno \
-  --target x86_64-pc-windows-gnu --bin classic020a
-# 49 passed
+cargo +stable-x86_64-pc-windows-gnu test \
+  --target x86_64-pc-windows-gnu --bin classic025
+# 51 passed
 
 # Captura de 0.0.20a tras el arreglo (sin flores naturales)
 cd tmp/ver/020aw
@@ -135,3 +135,12 @@ Código corregido:
 - `src/legacy/tiles.rs`, `tick`: flores sin apoyo; setas con tierra/hierba hasta 0.24 y piedra/adoquín/grava desde 0.24.
 - `src/legacy/juego.rs`, `alcance_construccion` y `raycast`: 3 / 5 / 4 bloques.
 - `assets/news_036.rgb` y `assets/news_037.rgb`: capturas nuevas sin flores naturales.
+
+## 7. Pasada 0.3.12
+
+- `src/render.rs`: corazones de 9×9 en `y=208`, barra de 182×22 en `y=218`, iconos dentro de las casillas, panel oliva de `gui.png` y `Arrows:` en `centro+8`.
+- `src/legacy/juego.rs`: títulos exactos del jar (`0.0.20a_01`, `0.0.21a_01`, `0.0.23a_01`, `0.24_SURVIVAL_TEST_03`, `0.25_05   SURVIVAL TEST`), sin fps/chunks en 0.23a/0.24/0.25.
+- `src/legacy/level.rs`: flores en manchas `w*h/3000` con 10 ramas de 5 pasos.
+- `src/legacy/tiles.rs`: rosa 12, diente de león 13, seta roja 28 y seta marrón 29 desde el `terrain.png` de 0.24/0.25.
+- Capturas nuevas: `assets/news_039.rgb` (HUD de 0.25), `news_040.rgb` (flores en 0.24) y `news_041.rgb` (título de 0.23a).
+- Tests: 51 pasan. La mano en primera persona de 0.24/0.25 sigue sin dibujarse y queda documentada en `COMPARACION.md`.

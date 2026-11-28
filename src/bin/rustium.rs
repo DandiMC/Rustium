@@ -1593,9 +1593,27 @@ fn version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &'static
 /// Novedades de las ultimas tandas del launcher. Van aparte de `version_news`
 /// para no romper los indices de tipos, etiquetas e ilustraciones de las
 /// tarjetas antiguas. Todas dicen BETA: son aproximaciones, no el original.
-fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &'static str); 6] {
+fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &'static str); 9] {
     match l {
         Lang::En => [
+            (
+                "The Survival HUD is back",
+                "28 Nov 2026",
+                "Ten hearts, the olive hotbar, arrows and score, placed where the original jar puts them.",
+                "In 0.24 and 0.25 the health bar is ten 9×9 hearts again, aligned with a 182×22 hotbar and its olive gui.png panel. The 0.25 score sits at the top right and the arrow count starts right of the centre. The fps/chunk counter and the port's debug lines no longer leak into either Survival Test.",
+            ),
+            (
+                "Flowers now grow in patches",
+                "28 Nov 2026",
+                "Like the 0.24 generator: w×h/3000 centres, ten branches and five steps per branch.",
+                "Instead of single flowers scattered everywhere, each patch picks one type and spreads it over ten branches of five steps, using the original random order. 0.24 and 0.25 also use the jar's own tiles now: rose 12, dandelion 13, red mushroom 28 and brown mushroom 29. Earlier Classic builds keep their pixel art.",
+            ),
+            (
+                "The 2009 titles are back",
+                "28 Nov 2026",
+                "0.0.20a_01, 0.0.21a_01, 0.0.23a_01, 0.24_SURVIVAL_TEST_03 and 0.25_05   SURVIVAL TEST.",
+                "The HUD used the internal folder id instead of the text printed by the jar. It now shows the exact title of each build, including the _01/_03 suffixes and the three spaces in 0.25. 0.23a and both Survival Tests also lose the fps/chunk counter and the extra debug lines they never had.",
+            ),
             (
                 "0.24 and 0.25: Survival Test, in beta",
                 "27 Nov 2026",
@@ -1635,6 +1653,24 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
         ],
         Lang::Es => [
             (
+                "La Survival Test ya enseña su HUD",
+                "28 nov 2026",
+                "Corazones, barra rápida, flechas y puntuación, colocados como en el jar original.",
+                "En 0.24 y 0.25 los corazones vuelven a ser diez, de 9×9, alineados con una barra rápida de 182×22 y con el fondo oliva de gui.png. La puntuación queda arriba a la derecha en 0.25 y las flechas a la derecha del centro. Ya no se cuelan el contador de fps, los chunks ni las líneas de texto del port.",
+            ),
+            (
+                "Las flores crecen en manchas",
+                "28 nov 2026",
+                "Como el generador de 0.24: centros de w×h/3000, diez ramas y cinco pasos por rama.",
+                "Antes salían flores sueltas por todo el mapa. Ahora el mundo elige un tipo por mancha y la extiende en diez ramas de cinco pasos, con el mismo random que el original. En 0.24 y 0.25 también se usan por fin los tiles del jar: rosa 12, diente de león 13, seta roja 28 y seta marrón 29. Las Classic anteriores conservan su pixel art.",
+            ),
+            (
+                "Los títulos vuelven a ser los de 2009",
+                "28 nov 2026",
+                "0.0.20a_01, 0.0.21a_01, 0.0.23a_01, 0.24_SURVIVAL_TEST_03 y 0.25_05   SURVIVAL TEST.",
+                "El port enseñaba el id interno de la carpeta, no el texto del jar. Ahora el HUD escribe el título exacto de cada build, con los sufijos _01/_03 y los tres espacios de 0.25. En 0.23a y en las dos Survival también desaparecen el contador de fps/chunks y las líneas de depuración que no estaban en el original.",
+            ),
+            (
                 "0.24 y 0.25: Survival Test, en beta",
                 "27 nov 2026",
                 "Salud, flechas, creepers, cerdos, esqueletos y puntuación. Aproximación del port, no el original.",
@@ -1672,6 +1708,24 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
             ),
         ],
         Lang::Pt => [
+            (
+                "O HUD da Survival está de volta",
+                "28 nov 2026",
+                "Dez corações, a barra oliva, flechas e pontuação, nos sítios do jar original.",
+                "Em 0.24 e 0.25 a barra de vida volta a ter dez corações de 9×9, alinhados com uma barra rápida de 182×22 e o painel oliva do gui.png. A pontuação de 0.25 fica no canto superior direito e as flechas começam à direita do centro. O contador de fps/chunks e as linhas de debug do port já não aparecem nestas duas Survival.",
+            ),
+            (
+                "As flores crescem em manchas",
+                "28 nov 2026",
+                "Como o gerador de 0.24: centros de w×h/3000, dez ramos e cinco passos por ramo.",
+                "Em vez de flores soltas pelo mapa, cada mancha escolhe um tipo e espalha-o em dez ramos de cinco passos, com a ordem do random original. 0.24 e 0.25 também usam finalmente os tiles do jar: rosa 12, dente-de-leão 13, cogumelo vermelho 28 e castanho 29. As Classic anteriores mantêm o pixel art.",
+            ),
+            (
+                "Os títulos de 2009 estão de volta",
+                "28 nov 2026",
+                "0.0.20a_01, 0.0.21a_01, 0.0.23a_01, 0.24_SURVIVAL_TEST_03 e 0.25_05   SURVIVAL TEST.",
+                "O HUD usava o id interno da pasta em vez do texto do jar. Agora mostra o título exato de cada build, com os sufixos _01/_03 e os três espaços de 0.25. 0.23a e as duas Survival também perdem o contador de fps/chunks e as linhas de debug que nunca tiveram.",
+            ),
             (
                 "0.24 e 0.25: Survival Test, em beta",
                 "27 nov 2026",
@@ -1711,6 +1765,24 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
         ],
         Lang::Fr => [
             (
+                "Le HUD de Survival est de retour",
+                "28 nov. 2026",
+                "Dix cœurs, la barre olive, les flèches et le score, aux places du jar original.",
+                "En 0.24 et 0.25, la vie affiche de nouveau dix cœurs de 9×9, alignés sur une barre rapide de 182×22 et son panneau olive de gui.png. Le score de 0.25 est en haut à droite et les flèches commencent à droite du centre. Le compteur fps/chunks et les lignes de debug du port ne débordent plus dans ces deux Survival.",
+            ),
+            (
+                "Les fleurs poussent par taches",
+                "28 nov. 2026",
+                "Comme le générateur de 0.24 : centres w×h/3000, dix branches et cinq pas par branche.",
+                "Au lieu de fleurs isolées partout, chaque tache choisit un type et l'étale sur dix branches de cinq pas, avec l'ordre du random original. 0.24 et 0.25 utilisent enfin les tiles du jar : rose 12, pissenlit 13, champignon rouge 28 et marron 29. Les Classic précédentes gardent leur pixel art.",
+            ),
+            (
+                "Les titres de 2009 sont de retour",
+                "28 nov. 2026",
+                "0.0.20a_01, 0.0.21a_01, 0.0.23a_01, 0.24_SURVIVAL_TEST_03 et 0.25_05   SURVIVAL TEST.",
+                "Le HUD utilisait l'id interne du dossier au lieu du texte du jar. Il affiche maintenant le titre exact de chaque build, avec les suffixes _01/_03 et les trois espaces de 0.25. 0.23a et les deux Survival perdent aussi le compteur fps/chunks et les lignes de debug qu'elles n'ont jamais eues.",
+            ),
+            (
                 "0.24 et 0.25 : Survival Test, en bêta",
                 "27 nov. 2026",
                 "Santé, flèches, creepers, cochons, squelettes et score. Une approximation du port, pas l'original.",
@@ -1748,6 +1820,24 @@ fn recent_version_news(l: Lang) -> [(&'static str, &'static str, &'static str, &
             ),
         ],
         Lang::De => [
+            (
+                "Das Survival-HUD ist zurück",
+                "28. Nov. 2026",
+                "Zehn Herzen, olivfarbene Schnellleiste, Pfeile und Punkte, an den Stellen des Original-Jars.",
+                "In 0.24 und 0.25 zeigt die Gesundheit wieder zehn 9×9-Herzen, ausgerichtet an einer 182×22-Schnellleiste mit ihrem olivfarbenen gui.png-Panel. Der Punktestand von 0.25 steht oben rechts, die Pfeile beginnen rechts der Mitte. FPS/Chunk-Zähler und die Debug-Zeilen des Ports tauchen dort nicht mehr auf.",
+            ),
+            (
+                "Blumen wachsen jetzt in Flecken",
+                "28. Nov. 2026",
+                "Wie der Generator von 0.24: Zentren w×h/3000, zehn Zweige und fünf Schritte pro Zweig.",
+                "Statt einzelner Blumen überall wählt jeder Fleck eine Sorte und verteilt sie über zehn Zweige mit je fünf Schritten, in der Reihenfolge des Original-Randoms. 0.24 und 0.25 nutzen endlich die Tiles aus dem Jar: Rose 12, Löwenzahn 13, roter Pilz 28 und brauner Pilz 29. Frühere Classic-Builds behalten ihr Pixel-Art.",
+            ),
+            (
+                "Die Titel von 2009 sind zurück",
+                "28. Nov. 2026",
+                "0.0.20a_01, 0.0.21a_01, 0.0.23a_01, 0.24_SURVIVAL_TEST_03 und 0.25_05   SURVIVAL TEST.",
+                "Das HUD zeigte die interne Ordner-ID statt des Texts aus dem Jar. Jetzt steht dort der exakte Titel jeder Build, mit den Suffixen _01/_03 und den drei Leerzeichen in 0.25. 0.23a und beide Survival Tests verlieren außerdem den FPS/Chunk-Zähler und die Debug-Zeilen, die sie nie hatten.",
+            ),
             (
                 "0.24 und 0.25: Survival Test, als Beta",
                 "27. Nov. 2026",
@@ -6791,6 +6881,9 @@ mod ui {
                                         // para no tocar los índices de las 15
                                         // tarjetas anteriores.
                                         let recent_tags = [
+                                            "Rustium 0.3.12 · SURVIVAL",
+                                            "Rustium 0.3.12 · SURVIVAL",
+                                            "Rustium 0.3.12 · HUD",
                                             "Rustium 0.3.8 · BETA",
                                             "Rustium 0.3.7 · BETA",
                                             "Rustium 0.3.6 · BETA",
@@ -6809,11 +6902,14 @@ mod ui {
                                                 recent_tags.get(i).copied().unwrap_or("").to_string(),
                                                 Some(Tab::Home),
                                                 Some(match i {
-                                                    0 => Art::News025,
-                                                    1 => Art::News023a,
-                                                    2 => Art::News020a,
-                                                    3 => Art::News017a,
-                                                    4 => Art::News015a,
+                                                    0 => Art::News025Hud,
+                                                    1 => Art::NewsFlowers,
+                                                    2 => Art::NewsTitles,
+                                                    3 => Art::News025,
+                                                    4 => Art::News023a,
+                                                    5 => Art::News020a,
+                                                    6 => Art::News017a,
+                                                    7 => Art::News015a,
                                                     _ => Art::News014a,
                                                 }),
                                             ));
@@ -7042,6 +7138,12 @@ mod ui {
         News020a,
         News023a,
         News025,
+        /// The corrected 0.25 HUD: hearts, olive hotbar and arrows.
+        News025Hud,
+        /// Flowers growing in patches in 0.25.
+        NewsFlowers,
+        /// The exact 0.0.23a_01 title, captured in game.
+        NewsTitles,
     }
 
     /// Redes del pie del launcher. Se dibujan como iconos para que la linea de
@@ -7317,6 +7419,9 @@ mod ui {
                 Art::News020a => ("news-036", include_bytes!("../../assets/news_036.rgb")),
                 Art::News023a => ("news-037", include_bytes!("../../assets/news_037.rgb")),
                 Art::News025 => ("news-038", include_bytes!("../../assets/news_038.rgb")),
+                Art::News025Hud => ("news-039", include_bytes!("../../assets/news_039.rgb")),
+                Art::NewsFlowers => ("news-040", include_bytes!("../../assets/news_040.rgb")),
+                Art::NewsTitles => ("news-041", include_bytes!("../../assets/news_041.rgb")),
                 Art::Launcher => unreachable!(),
             };
             let shot = news_shot(ui.ctx(), name, bytes);

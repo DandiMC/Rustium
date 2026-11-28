@@ -371,22 +371,36 @@ impl Nivel {
     fn sembrar_plantas(&mut self, seed: i64) {
         let mut random = perlin::JavaRandom::new(seed ^ 0x5EED_2020);
         let (w, h, d) = (self.ancho as i32, self.alto as i32, self.fondo as i32);
-        // Dienteleones y rosas: una de cada seis columnas de hierba con aire.
-        for _ in 0..(w * h / 6).max(1) {
-            let x = random.next_int(w);
-            let y = random.next_int(h);
-            let Some(superficie) = self.altura_superficie(x, y) else {
-                continue;
-            };
-            if self.get(x, y, superficie) == tiles::CESPED
-                && self.get(x, y, superficie + 1) == tiles::AIRE
-            {
-                let flor = if random.next_int(2) == 0 {
-                    tiles::DENTELEON
-                } else {
-                    tiles::ROSA
-                };
-                self.set(x, y, superficie + 1, flor);
+        // Dienteleones y rosas: el generador original crea manchas. Por cada
+        // centro (w*h/3000) elige un tipo y hace 10 ramas de 5 pasos; no
+        // columnas sueltas por todo el mapa como hacia el port.
+        for _ in 0..(w * h / 3000).max(1) {
+            let tipo = random.next_int(2);
+            let centro_x = random.next_int(w);
+            let centro_y = random.next_int(h);
+            for _ in 0..10 {
+                let mut x = centro_x;
+                let mut y = centro_y;
+                for _ in 0..5 {
+                    x += random.next_int(6) - random.next_int(6);
+                    y += random.next_int(6) - random.next_int(6);
+                    if x < 0 || y < 0 || x >= w || y >= h {
+                        continue;
+                    }
+                    let Some(superficie) = self.altura_superficie(x, y) else {
+                        continue;
+                    };
+                    if self.get(x, y, superficie) == tiles::CESPED
+                        && self.get(x, y, superficie + 1) == tiles::AIRE
+                    {
+                        let flor = if tipo == 0 {
+                            tiles::DENTELEON
+                        } else {
+                            tiles::ROSA
+                        };
+                        self.set(x, y, superficie + 1, flor);
+                    }
+                }
             }
         }
         // Setas: buscan un hueco a oscuras con suelo solido debajo.

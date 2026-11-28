@@ -59,13 +59,24 @@ pub const CHAMPINON_ROJO: u8 = 39;
 /// y pasaron a 17, 13 y 30. El resto de bloques que ya existian conservan su
 /// tile (cesped 0/2/3, piedra 1, tierra 2, adoquin 16, tablones 4, arbusto 15).
 static ATLAS_014: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ATLAS_SURVIVAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn usar_atlas_014() {
     ATLAS_014.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 0.24/0.25 traen en su propio terrain.png las flores y setas originales;
+/// no hay que sustituirlas por el pixel art que usan las Classic anteriores.
+pub fn usar_atlas_survival(activo: bool) {
+    ATLAS_SURVIVAL.store(activo, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn atlas_014() -> bool {
     ATLAS_014.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn atlas_survival() -> bool {
+    ATLAS_SURVIVAL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn es_liquido(id: u8) -> bool {
@@ -77,12 +88,18 @@ pub fn es_liquido(id: u8) -> bool {
 /// (En nuestro motor: 0 = abajo, 1 = arriba, 2/3 = los dos lados del eje y,
 /// 4/5 = los dos lados del eje x.)
 pub fn textura(id: u8, cara: usize) -> u32 {
-    textura_con(id, cara, atlas_014())
+    textura_en_atlas(id, cara, atlas_014(), atlas_survival())
 }
 
-/// Igual que `textura`, pero con el atlas elegido por el llamante. Existe para
-/// poder probar las dos disposiciones sin depender del estado global.
+/// Igual que `textura`, pero con el atlas viejo y sin el de 0.24/0.25. Existe
+/// para poder probar las disposiciones sin depender del estado global.
 pub fn textura_con(id: u8, cara: usize, atlas014: bool) -> u32 {
+    textura_en_atlas(id, cara, atlas014, false)
+}
+
+/// Textura con todos los atlas elegidos por el llamante. Las tests la usan
+/// para comprobar tanto las Classic como la supervivencia de forma aislada.
+pub fn textura_en_atlas(id: u8, cara: usize, atlas014: bool, survival: bool) -> u32 {
     match id {
         PIEDRA => 1,
         CESPED => match cara {
@@ -114,10 +131,13 @@ pub fn textura_con(id: u8, cara: usize, atlas014: bool) -> u32 {
         ESPONJA => 65,
         ORO => 66,
         TELA_BLANCA..=TELA_ROSA => 67 + (id - TELA_BLANCA) as u32,
-        DENTELEON => 83,
-        ROSA => 84,
-        CHAMPINON_MARRON => 85,
-        CHAMPINON_ROJO => 86,
+        // En 0.24/0.25 el jar trae rosa (12), diente de leon (13), seta roja
+        // (28) y seta marron (29). Las Classic de 0.0.19a-0.0.23a no las
+        // tienen, asi que siguen usando los tiles propios 83-86.
+        DENTELEON => if survival { 13 } else { 83 },
+        ROSA => if survival { 12 } else { 84 },
+        CHAMPINON_MARRON => if survival { 29 } else { 85 },
+        CHAMPINON_ROJO => if survival { 28 } else { 86 },
         _ => 0,
     }
 }
@@ -349,6 +369,17 @@ mod tests {
         assert!(!solido(DENTELEON));
         assert!(!bloquea_luz(ROSA));
         assert!(pintable(CRISTAL) && pintable(TELA_ROSA) && pintable(CHAMPINON_ROJO));
+    }
+
+    #[test]
+    fn la_supervivencia_usa_los_tiles_de_flores_del_jar_024() {
+        assert_eq!(textura_en_atlas(ROSA, 1, true, true), 12);
+        assert_eq!(textura_en_atlas(DENTELEON, 1, true, true), 13);
+        assert_eq!(textura_en_atlas(CHAMPINON_ROJO, 1, true, true), 28);
+        assert_eq!(textura_en_atlas(CHAMPINON_MARRON, 1, true, true), 29);
+        // Las Classic anteriores conservan su pixel art propio.
+        assert_eq!(textura_en_atlas(ROSA, 1, true, false), 84);
+        assert_eq!(textura_en_atlas(DENTELEON, 1, true, false), 83);
     }
 
     #[test]
