@@ -16,13 +16,25 @@ La wiki documenta además que las flores **decayeran a oscuras**, que se llamaba
 
 ### Qué era inventado y qué se ha corregido
 
-1. **El dibujo de las flores sigue siendo del port.** El `terrain.png` de `0.0.20a` no se conserva (el jar está perdido), así que el port pinta sus tiles de 16×16. Está declarado en el código: `parchear_atlas_019` dice literalmente *"No son texturas de Mojang: son pixel art del port"*. El volcado del atlas lo confirma: la rosa y el diente de león ocupan 45 y 48 píxeles opacos, con formas de cuadrado y rombo, frente al modelo JE1 real. **Esto no se puede recuperar sin el jar**; queda como diferencia conocida.
+1. **El dibujo de las flores: corregido.** El jar `c0.0.20a_01` sí se conserva y su `terrain.png` trae la rosa (tile 12), el diente de león (13), la seta roja (28) y la marrón (29) con píxeles reales de Mojang. El port **los pintaba a mano encima** del atlas importado: `parchear_atlas_019` se ejecutaba siempre para 0.0.19a–0.25 y sobrescribía cristal, esponja, oro, las dieciséis telas, las cuatro plantas y las flechas con su propio pixel art. Se ha borrado esa función y de paso el atlas `survival` paralelo: ahora esos tiles salen tal cual del `terrain.png` del jar (oro 40, esponja 48, cristal 49, telas 64–79, rosa 12, diente de león 13, setas 28/29) y el mapeo de ids es el índice real del atlas. Careo píxel a píxel de los 42 tiles que usa cada versión: idénticos al jar en `c0.0.19a_04`, `c0.0.19a_06`, `c0.0.20a_01`, `c0.0.21a_01`, `c0.0.23a_01`, `c0.24_st_03` y `c0.25_05_st`.
+
+   La única textura que no vive en el `terrain.png` es la flecha: 0.24/0.25 la traen en `item/arrows.png` y ahora se copia de ahí la silueta de 16×5 px (filas 0–4 la del jugador, 10–14 la del esqueleto, tal como las dibuja `Arrow.render$2a8c5a`) a los tiles 87/88 del atlas. El quad de la partícula usa solo esas cinco filas y mide 0.9 × 0.281 bloques, la misma proporción que el arma del original (`glScalef(0.05625)` sobre 16 unidades).
 
 2. **La generación natural: corregido.** El port sembraba flores y setas al crear el mundo desde `0.0.20a`, y lo heredaba en `0.0.21a`–`0.0.23a`. La wiki sitúa la generación natural en **`0.24`**. Ahora `new_clasico_020` no siembra y `new_clasico_024` es quien siembra, con `plantas_no_decauen = true`. En `0.0.20a`–`0.0.23a` las flores se colocan desde el inventario, no aparecen solas.
 
 3. **Las reglas de apoyo: corregido.** La wiki dice que las flores se podían poner sobre cualquier bloque, incluso lava, encima de otra flor, y que flotaban al romper el bloque de abajo. El port las destruía si no tenían hierba o tierra. Ahora las flores no exigen apoyo: solo se marchitan a oscuras hasta `0.0.24`.
 
 4. **Las setas: corregido.** Antes de `0.0.24` exigen tierra o hierba; desde `0.0.24` exigen piedra, adoquín o grava y dejan de marchitarse a oscuras. La siembra en cuevas también empieza en `0.0.24`, y usa la misma regla de apoyo (`soporte_seta`) que el tick: no deja setas sobre tierra que el tick vaya a borrar.
+
+5. **Las pieles de los mobs: corregido.** Los jars `c0.24_st_03` y `c0.25_05_st` traen `mob/zombie.png`, `mob/skeleton.png`, `mob/creeper.png` y `mob/pig.png`, todas de 64×32, pero el port cargaba **solo** `char.png` y se la ponía a los cuatro tipos: zombi, esqueleto, creeper y cerdo salían con la cara y la camiseta de Steve. Ahora `legacy/juego.rs` empaqueta las cinco pieles en una tira horizontal de 320×32 (`char.png`, `mob/zombie.png`, `mob/skeleton.png`, `mob/creeper.png`, `mob/pig.png`) y cada tipo suma su trozo de 64 px a la `u` del modelo (`Zombie::piel`, con `entity::fijar_ancho_piel`), así que las UV siguen siendo las del original y la textura se muestrea con `GL_NEAREST`, sin repintar nada. Si el jar no trae la de un mob, ese tipo repite a Steve. El cuerpo del cerdo además usaba el trozo (16,16), que en `pig.png` es de otro modelo: ahora es la caja 10×16×8 en (28,8) girada 90° sobre x, como en el original, y se ve el lomo rosado con las patas. Captura de careo con los seis mobs en fila (0.25): zombi verde, esqueleto, creeper y cerdo, cada uno con su piel del jar.
+
+6. **El movimiento de los mobs: corregido a medias.** El port aplicaba a `0.24`/`0.25` un "25 % más rápidos" multiplicando `xd` y `zd`, pero en esta entrega `zd` es la **vertical** (la `yd` del original): el ×1.25 reponía justo lo que la gravedad quitaba, así que los mobs se quedaban suspendidos y subían al saltar, y se los veía volar dando vueltas. Ahora el refuerzo solo toca `xd`/`yd` (horizontal) y solo con `e.on_ground`. Además los mobs aparecían a la altura del jugador (`z + 2.0`) y se los veía caer del cielo girando durante los primeros segundos: ahora se crean sobre la superficie de su columna (`altura_superficie`), tanto al empezar como al reaparecer. Medido con el arnés (900 fotogramas, semilla fija) antes y después: antes tres de seis mobs iban con `zd` positivo y hasta 2,7 bloques sobre el suelo; después el máximo es ~1,2 bloques, que es el vértice del salto vanilla, y ninguno gana altura.
+
+   **Lo que sigue sin ser del original:** `Fisica::ZOMBI_LEGACY` (salto 0,5 al 8 %, gravedad 0,08,
+   roce 0,7, giro con ruido 0,08) y el ×1,25 de velocidad son números del port. En el jar de 0.25 el
+   salto es `yd = 0.42` con probabilidad 0,01, el roce de suelo es 0,6, el giro es
+   `yRotA = (rand-0.5)*60` al 4 % con decaimiento 0,9 y no existe ningún refuerzo de velocidad
+   (`BasicAI.java:63-69,86-90`). El careo completo está en `docs/ANALISIS_0.25.md`, apartado 2.
 
 ## 2. El alcance de construcción: corregido
 
@@ -98,13 +110,13 @@ Las capturas nuevas se hicieron con `RD_POS=128,128,64 RD_ROT=0,-25 RD_FIJA=1`, 
 | `0.24_SURVIVAL_TEST` | REC | Salud, flechas, mobs, drops, cuevas, flores/setas naturales | Siembra plantas y no decaen a oscuras | Parcial; familia simplificada; texturas de `c0.24_st_03` |
 | `0.25_SURVIVAL_TEST` | REC | Guardado, puntuación arriba a la derecha, flechas tras 1 s | Implementado | Parcial; texturas de `c0.25_05_st` |
 
-Las dos Survival Test se publicaron en el launcher de Mojang con otro id: `c0.24_st_03` y `c0.25_05_st`. El launcher reconoce ambos ids para el punto verde y el juego carga su `terrain.png`; comprobado con el jar real de 0.25 (256×256, solo se recolocan los tiles de flores, setas y flechas a los índices del port).
+Las dos Survival Test se publicaron en el launcher de Mojang con otro id: `c0.24_st_03` y `c0.25_05_st`. El launcher reconoce ambos ids para el punto verde y el juego carga su `terrain.png` sin recolocar nada: los índices del port para flores, setas, telas y flechas son los del atlas real, y comprobado con el jar de 0.25 (256×256) coinciden píxel a píxel.
 
 ## 5. Lo que no se puede verificar
 
 - **28 builds no tienen jar.** Su referencia es la wiki y, como mucho, una captura o un vídeo. Decir que "se ven igual" sería mentir: se puede decir que implementan lo documentado, no que coincidan píxel a píxel.
 - **`rd-131655` no tiene jar.** Su mundo se reconstruyó desde el vídeo.
-- **Las texturas de `0.0.15a`, `0.0.20a` y varias alpha no se conservan.** Los colores de esas builds son del port o de un atlas prestado. Los sprites de flores y setas siguen siendo pixel art del port.
+- **Las builds sin jar no tienen textura original.** `0.0.15a`–`0.0.18a` usan su propio `terrain.png` cuando el jar está instalado y, si no, el de `c0.0.14a_08` prestado; las reconstruidas sin jar alguno caen en `generate_atlas`, que sí es una textura de reemplazo del port (declarada como tal en el código).
 - **La comparación visual de las 39 no se ha hecho.** Esta pasada es documental + código + capturas puntuales; no es un A/B de 39 fotogramas.
 - No se ha ejecutado el jar original de las Classic: el motor que corre es el del port.
 

@@ -1137,6 +1137,123 @@ fn hud_cubo_vertices_en(
 /// Barra rapida de 0.0.19a: nueve cubos pequenos en la parte de abajo. La
 /// geometria va por el mismo pase que el cubo de la esquina, con la matriz
 /// identidad y la profundidad limpia.
+// ---------------------------------------------- GUI real de 0.24/0.25
+// El jar pinta la barra rapida, los corazones y la cruz con blits de
+// /gui/gui.png y /gui/icons.png. Se dibujan en el mismo espacio de la GUI que
+// el original (240 de alto) y con la UV de esos sprites, sin rectangulos
+// pintados a mano.
+fn hud_tex_quad(
+    out: &mut Vec<Vertex>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    u: f32,
+    v: f32,
+    tw: f32,
+    th: f32,
+    sw: f32,
+) {
+    let x0 = 2.0 * x / sw - 1.0;
+    let x1 = 2.0 * (x + w) / sw - 1.0;
+    let y0 = 1.0 - 2.0 * y / 240.0;
+    let y1 = 1.0 - 2.0 * (y + h) / 240.0;
+    let (u0, v0, u1, v1) = (u / tw, v / th, (u + w) / tw, (v + h) / th);
+    let vert = |px: f32, py: f32, tu: f32, tv: f32| Vertex {
+        pos: [px, py, 0.0],
+        uv: [tu, tv],
+        shade: 1.0,
+    };
+    let (a, b, c, d) = (
+        vert(x0, y0, u0, v0),
+        vert(x1, y0, u1, v0),
+        vert(x1, y1, u1, v1),
+        vert(x0, y1, u0, v1),
+    );
+    out.extend_from_slice(&[a, b, c, a, c, d]);
+}
+
+// java.util.Random, que el HUD del jar usa con setSeed(c * 312871) para el
+// temblor de los corazones cuando queda poca vida (nextInt(2)).
+struct JavaRnd {
+    seed: i64,
+}
+
+impl JavaRnd {
+    fn new(seed: i64) -> Self {
+        JavaRnd { seed: (seed ^ 0x5DEECE66D) & ((1i64 << 48) - 1) }
+    }
+
+    fn next(&mut self, bits: u32) -> i32 {
+        self.seed = self
+            .seed
+            .wrapping_mul(0x5DEECE66D)
+            .wrapping_add(0xB)
+            & ((1i64 << 48) - 1);
+        (self.seed >> (48 - bits)) as i32
+    }
+
+    fn next_int(&mut self, n: i32) -> i32 {
+        if (n & -n) == n {
+            return ((n as i64 * self.next(31) as i64) >> 31) as i32;
+        }
+        loop {
+            let bits = self.next(31);
+            let val = bits % n;
+            if bits - val + (n - 1) >= 0 {
+                return val;
+            }
+        }
+    }
+}
+
+// Corazones de Hud.a: diez sprites de 9x9, dos por corazon. La UV sale de
+// icons.png: (16,0) corazon vacio, (25,0) el mismo parpadeando con
+// invulnerableTime, (52,0) lleno, (61,0) medio, y (70,0)/(79,0) para la vida
+// que se acaba de perder (lastHealth).
+#[allow(clippy::too_many_arguments)]
+fn hud_corazones_tex(
+    out: &mut Vec<Vertex>,
+    salud: i32,
+    previa: i32,
+    invulnerable: i32,
+    tick: i32,
+    width: u32,
+    height: u32,
+    tw: f32,
+    th: f32,
+) {
+    let sw = width as f32 * 240.0 / height.max(1) as f32;
+    let x0 = hud_hotbar_x0_gui(width, height);
+    let mut rnd = JavaRnd::new(tick as i64 * 312871);
+    let mut parpadeo = 0;
+    if invulnerable / 3 % 2 == 1 && invulnerable >= 10 {
+        parpadeo = 1;
+    }
+    for i in 0..10i32 {
+        let x = x0 + i as f32 * 8.0;
+        let mut y = 208.0;
+        if salud <= 4 {
+            y += rnd.next_int(2) as f32;
+        }
+        hud_tex_quad(out, x, y, 9.0, 9.0, (16 + parpadeo * 9) as f32, 0.0, tw, th, sw);
+        if parpadeo != 0 {
+            if i * 2 + 1 < previa {
+                hud_tex_quad(out, x, y, 9.0, 9.0, 70.0, 0.0, tw, th, sw);
+            }
+            if i * 2 + 1 == previa {
+                hud_tex_quad(out, x, y, 9.0, 9.0, 79.0, 0.0, tw, th, sw);
+            }
+        }
+        if i * 2 + 1 < salud {
+            hud_tex_quad(out, x, y, 9.0, 9.0, 52.0, 0.0, tw, th, sw);
+        }
+        if i * 2 + 1 == salud {
+            hud_tex_quad(out, x, y, 9.0, 9.0, 61.0, 0.0, tw, th, sw);
+        }
+    }
+}
+
 fn hud_hotbar_x0_gui(width: u32, height: u32) -> f32 {
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     (sw - 182.0) / 2.0
@@ -1331,6 +1448,22 @@ pub struct Renderer {
     pub hud_uniform: wgpu::Buffer,
     pub hud_bg: wgpu::BindGroup,
     pub hud_vbuf: wgpu::Buffer,
+    /// 0.24/0.25: la GUI se pinta con /gui/gui.png y /gui/icons.png del jar.
+    pub hud_jar: bool,
+    pub hud_gui_bg: Option<wgpu::BindGroup>,
+    pub hud_gui_tam: [f32; 2],
+    pub hud_icons_bg: Option<wgpu::BindGroup>,
+    pub hud_icons_tam: [f32; 2],
+    pub hud_tex_vbuf: wgpu::Buffer,
+    pub hud_gui_n: u32,
+    pub hud_icons_n: u32,
+    /// lastHealth del jugador: los corazones blancos de la vida perdida.
+    pub hud_salud_previa: i32,
+    /// invulnerableTime del jugador, que hace parpadear los corazones.
+    pub hud_invulnerable: i32,
+    pub hud_tick: i32,
+    /// Color de cielo (Level.skyColor del jar: 0x99CCFF en 0.24/0.25).
+    pub cielo: [f32; 3],
     /// 0.24/0.25: bloque sostenido en primera persona (el cubo grande del
     /// original). Se dibuja antes de corazones y hotbar.
     pub mano_bloque: Option<u8>,
@@ -1514,21 +1647,20 @@ impl Renderer {
                 parchear_atlas_014(&mut atlas_data);
             }
         }
-        // 0.0.19a y 0.0.20a anaden bloques que ningun terrain.png de 2009 trae:
-        // se pintan siempre, aunque el jar de la version este instalado.
+        // Los bloques de 0.0.19a y 0.0.20a (esponja, cristal, oro, telas,
+        // flores y setas) estan en el terrain.png del jar, asi que se usan tal
+        // cual. Lo unico que no vive ahi es la flecha: 0.24/0.25 la traen en
+        // item/arrows.png y se copia al atlas desde el jar.
         if matches!(
             version_atlas.as_str(),
-            "c0.0.19a"
-                | "c0.0.19a_06"
-                | "c0.0.20a"
-                | "c0.0.20a_02"
-                | "c0.0.21a"
-                | "c0.0.22a"
-                | "c0.0.23a"
-                | "0.24_SURVIVAL_TEST"
-                | "0.25_SURVIVAL_TEST"
+            "0.24_SURVIVAL_TEST" | "0.25_SURVIVAL_TEST"
         ) {
-            parchear_atlas_019(&mut atlas_data);
+            let flechas = std::env::var("RD_ARROWS").ok()
+                .and_then(|r| cargar_atlas_de_ruta(&r))
+                .or_else(|| cargar_png_del_jar(&version_atlas, "item/arrows.png"));
+            if let Some((w, h, px)) = flechas {
+                importar_flechas_del_jar(&mut atlas_data, w as usize, h as usize, &px);
+            }
         }
         // RD_ATLAS_DUMP=1 escribe el atlas que se esta usando, para comprobarlo
         // contra el terrain.png del jar (careo de texturas).
@@ -2362,6 +2494,29 @@ impl Renderer {
                 ],
             })
         });
+        // 0.24/0.25: barra rapida, corazones y cruz salen de los PNG del jar.
+        let hud_gui_img = cargar_png_del_jar(&version_atlas, "gui/gui.png");
+        let hud_icons_img = cargar_png_del_jar(&version_atlas, "gui/icons.png");
+        let hud_gui_tam = hud_gui_img
+            .as_ref()
+            .map(|(w, h, _)| [*w as f32, *h as f32])
+            .unwrap_or([256.0, 256.0]);
+        let hud_icons_tam = hud_icons_img
+            .as_ref()
+            .map(|(w, h, _)| [*w as f32, *h as f32])
+            .unwrap_or([256.0, 256.0]);
+        let hud_gui_bg = hud_gui_img.as_ref().map(|(w, h, rgba)| {
+            textura_hud(&device, &queue, &hit_tex_bgl, &sampler, *w, *h, rgba, "gui")
+        });
+        let hud_icons_bg = hud_icons_img.as_ref().map(|(w, h, rgba)| {
+            textura_hud(&device, &queue, &hit_tex_bgl, &sampler, *w, *h, rgba, "icons")
+        });
+        let hud_tex_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hud texturas vbuf"),
+            size: (4096 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let ui_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ui pipeline"),
             layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2571,6 +2726,18 @@ impl Renderer {
             hud_uniform,
             hud_bg,
             hud_vbuf,
+            hud_jar: false,
+            hud_gui_bg,
+            hud_gui_tam,
+            hud_icons_bg,
+            hud_icons_tam,
+            hud_tex_vbuf,
+            hud_gui_n: 0,
+            hud_icons_n: 0,
+            hud_salud_previa: 20,
+            hud_invulnerable: 0,
+            hud_tick: 0,
+            cielo: [0.5, 0.8, 1.0],
             mano_bloque: None,
             mano_vbuf,
             chunks_fog: Vec::new(),
@@ -2596,7 +2763,8 @@ impl Renderer {
         }
     }
 
-    // Sube la piel (char.png) que usan los modelos de personaje.
+    // Sube la textura que usan los modelos de personaje: char.png sola o la
+    // tira de pieles que empaqueta legacy/juego.rs (char + mob/*.png).
     pub fn pon_piel(&mut self, w: u32, h: u32, rgba: &[u8]) {
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("piel"),
@@ -2883,8 +3051,30 @@ impl Renderer {
             }
             ui_verts.extend(ui_text_quads(&text, self.config.width, self.config.height));
         }
+        // Sprites del jar (0.24/0.25): primero los de gui.png (barra rapida) y
+        // luego los de icons.png (cruz y corazones), en ese orden de dibujo.
+        let mut tex_gui: Vec<Vertex> = Vec::new();
+        let mut tex_icons: Vec<Vertex> = Vec::new();
+        let hud_sw = self.config.width as f32 * 240.0 / self.config.height.max(1) as f32;
+        let con_iconos = self.hud_jar && self.hud_icons_bg.is_some();
         if self.mostrar_cruz {
-            ui_verts.extend(cruz_quads(self.config.width, self.config.height));
+            if con_iconos {
+                // icons.png (0,0): la cruz de 16x16 del original.
+                hud_tex_quad(
+                    &mut tex_icons,
+                    hud_sw / 2.0 - 7.0,
+                    120.0 - 7.0,
+                    16.0,
+                    16.0,
+                    0.0,
+                    0.0,
+                    self.hud_icons_tam[0],
+                    self.hud_icons_tam[1],
+                    hud_sw,
+                );
+            } else {
+                ui_verts.extend(cruz_quads(self.config.width, self.config.height));
+            }
         }
         // HUD de Classic: con la fuente del jar, sombra incluida. Si el jar no
         // tiene default.gif se cae a la fuente 5x7 del contador.
@@ -2954,19 +3144,38 @@ impl Renderer {
             let esc = self.config.height as f32 / 240.0;
             let x0 = hud_hotbar_x0_gui(self.config.width, self.config.height);
             let y0 = 218.0;
-            // 0.19a-0.25 usan la misma barra de gui.png: marco gris y casillas
-            // de oliva con alfa 186/255, no el panel oscuro que puso el port.
-            let fondo = [0.13, 0.125, 0.02, 0.73];
-            ui_rect(&mut ui_verts, x0 * esc, y0 * esc, 182.0 * esc, 22.0 * esc, fondo, self.config.width, self.config.height);
-            for i in 0..9usize {
-                let sx = x0 + 1.0 + i as f32 * 20.0;
-                let borde = if i == self.hotbar_sel {
-                    [0.95, 0.95, 0.95, 0.95]
-                } else {
-                    [0.36, 0.36, 0.36, 0.95]
-                };
-                ui_rect(&mut ui_verts, sx * esc, (y0 + 1.0) * esc, 18.0 * esc, 18.0 * esc, borde, self.config.width, self.config.height);
-                ui_rect(&mut ui_verts, (sx + 1.0) * esc, (y0 + 2.0) * esc, 16.0 * esc, 16.0 * esc, fondo, self.config.width, self.config.height);
+            if self.hud_jar && self.hud_gui_bg.is_some() {
+                // Hud.a del 0.25: gui.png (0,0) 182x22 para la barra y
+                // gui.png (0,22) 24x22 para la casilla elegida, un pixel por
+                // encima de la barra.
+                let (tw, th) = (self.hud_gui_tam[0], self.hud_gui_tam[1]);
+                hud_tex_quad(&mut tex_gui, x0, y0, 182.0, 22.0, 0.0, 0.0, tw, th, hud_sw);
+                hud_tex_quad(
+                    &mut tex_gui,
+                    x0 - 1.0 + self.hotbar_sel as f32 * 20.0,
+                    y0 - 1.0,
+                    24.0,
+                    22.0,
+                    0.0,
+                    22.0,
+                    tw,
+                    th,
+                    hud_sw,
+                );
+            } else {
+                // 0.19a-0.23a sin gui.png a mano: el panel plano que ya habia.
+                let fondo = [0.13, 0.125, 0.02, 0.73];
+                ui_rect(&mut ui_verts, x0 * esc, y0 * esc, 182.0 * esc, 22.0 * esc, fondo, self.config.width, self.config.height);
+                for i in 0..9usize {
+                    let sx = x0 + 1.0 + i as f32 * 20.0;
+                    let borde = if i == self.hotbar_sel {
+                        [0.95, 0.95, 0.95, 0.95]
+                    } else {
+                        [0.36, 0.36, 0.36, 0.95]
+                    };
+                    ui_rect(&mut ui_verts, sx * esc, (y0 + 1.0) * esc, 18.0 * esc, 18.0 * esc, borde, self.config.width, self.config.height);
+                    ui_rect(&mut ui_verts, (sx + 1.0) * esc, (y0 + 2.0) * esc, 16.0 * esc, 16.0 * esc, fondo, self.config.width, self.config.height);
+                }
             }
         }
         // Inventario de 0.0.20a: velo oscuro y rejilla de 9x4. Los iconos son
@@ -3003,11 +3212,49 @@ impl Renderer {
         }
         // Corazones de 0.24/0.25: se dibujan encima del fondo de la barra.
         if self.hud_corazones >= 0 {
-            ui_verts.extend(hud_corazones_vertices(
-                self.hud_corazones,
-                self.config.width,
-                self.config.height,
-            ));
+            if con_iconos {
+                hud_corazones_tex(
+                    &mut tex_icons,
+                    self.hud_corazones,
+                    self.hud_salud_previa,
+                    self.hud_invulnerable,
+                    self.hud_tick,
+                    self.config.width,
+                    self.config.height,
+                    self.hud_icons_tam[0],
+                    self.hud_icons_tam[1],
+                );
+            } else {
+                ui_verts.extend(hud_corazones_vertices(
+                    self.hud_corazones,
+                    self.config.width,
+                    self.config.height,
+                ));
+            }
+        }
+        // Sube los dos grupos seguidos: primero gui.png y despues icons.png.
+        self.hud_gui_n = 0;
+        self.hud_icons_n = 0;
+        if !tex_gui.is_empty() || !tex_icons.is_empty() {
+            let mut todos = tex_gui;
+            self.hud_gui_n = todos.len() as u32;
+            self.hud_icons_n = tex_icons.len() as u32;
+            todos.extend_from_slice(&tex_icons);
+            if todos.len() <= 4096 {
+                self.queue.write_buffer(&self.hud_tex_vbuf, 0, unsafe {
+                    std::slice::from_raw_parts(
+                        todos.as_ptr() as *const u8,
+                        todos.len() * std::mem::size_of::<Vertex>(),
+                    )
+                });
+                let blanco = [1.0f32, 1.0, 1.0, 1.0];
+                self.queue.write_buffer(&self.text_uniform, 0, unsafe {
+                    std::slice::from_raw_parts(blanco.as_ptr() as *const u8, 16)
+                });
+            } else {
+                self.hud_gui_n = 0;
+                self.hud_icons_n = 0;
+            }
         }
         if !ui_verts.is_empty() {
             let n = (ui_verts.len() / 7) as u32;
@@ -3109,7 +3356,7 @@ impl Renderer {
             }
             let mu = Uniforms {
                 view_proj,
-                fog_color: [0.5, 0.8, 1.0, 1.0],
+                fog_color: [self.cielo[0], self.cielo[1], self.cielo[2], 1.0],
                 camera_pos: [eye[0], eye[1], eye[2], 1.0],
                 fog_density: 0.0,
                 fog_exp: 0.0,
@@ -3151,7 +3398,12 @@ impl Renderer {
                     view: &view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.5, g: 0.8, b: 1.0, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: self.cielo[0] as f64,
+                            g: self.cielo[1] as f64,
+                            b: self.cielo[2] as f64,
+                            a: 1.0,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -3372,6 +3624,28 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
+            // Sprites del jar: gui.png y luego icons.png, ambos con el pipeline
+            // de texto y el uniform blanco (asi el color del PNG sale intacto).
+            if self.hud_gui_n > 0 || self.hud_icons_n > 0 {
+                pass.set_pipeline(&self.text_pipeline);
+                pass.set_bind_group(0, &self.text_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.hud_tex_vbuf.slice(..));
+                if self.hud_gui_n > 0 {
+                    if let Some(bg) = &self.hud_gui_bg {
+                        pass.set_bind_group(1, bg, &[]);
+                        pass.draw(0..self.hud_gui_n, 0..1);
+                    }
+                }
+                if self.hud_icons_n > 0 {
+                    if let Some(bg) = &self.hud_icons_bg {
+                        pass.set_bind_group(1, bg, &[]);
+                        pass.draw(
+                            self.hud_gui_n..self.hud_gui_n + self.hud_icons_n,
+                            0..1,
+                        );
+                    }
+                }
+            }
             if hud_count > 0 {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.hud_bg, &[]);
@@ -3944,6 +4218,54 @@ pub fn cargar_png_del_jar(version: &str, nombre: &str) -> Option<(u32, u32, Vec<
     Some((w as u32, h as u32, rgba))
 }
 
+// Sube un PNG del jar (gui.png/icons.png) y devuelve su bind group con el mismo
+// layout que usa el pipeline de texto (textura + sampler, muestreo nearest).
+fn textura_hud(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    bgl: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+    etiqueta: &str,
+) -> wgpu::BindGroup {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(etiqueta),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(w * 4),
+            rows_per_image: Some(h),
+        },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(etiqueta),
+        layout: bgl,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
 fn es_familia_012a(version: &str) -> bool {
     matches!(
         version,
@@ -4122,208 +4444,36 @@ pub fn parchear_atlas_014(data: &mut [u8]) {
     }
 }
 
-/// Tiles propios de 0.0.19a y 0.0.20a. El terrain.png de 0.0.14a_08 termina en
-/// las hojas (tile 22), asi que cristal, esponja, oro, telas, flores y setas se
-/// pintan aqui. No son texturas de Mojang: son pixel art del port.
-pub fn parchear_atlas_019(data: &mut [u8]) {
-    if data.len() < ATLAS_SIZE * ATLAS_SIZE * 4 {
+/// Copia la flecha de `item/arrows.png` (las dos Survival Test) al atlas.
+/// `Arrow.render$2a8c5a` dibuja el arma con dos siluetas de 16x5 px dentro de ese
+/// PNG: las filas 0-4 son la flecha del jugador (type 0) y las filas 10-14 la
+/// del esqueleto (type 1), con v = (5 + 10 * type) / 32. Se copian tal cual, sin
+/// recolorear, a los tiles 87 y 88; el resto del tile queda vacio porque el UV
+/// de la particula solo cubre esas cinco filas.
+fn importar_flechas_del_jar(data: &mut [u8], img_w: usize, img_h: usize, src: &[u8]) {
+    if data.len() < ATLAS_SIZE * ATLAS_SIZE * 4 || src.len() < img_w * img_h * 4 {
         return;
     }
-    let mut set = |tile: usize, px: usize, py: usize, r: i32, g: i32, b: i32, a: i32| {
+    for (fila0, tile) in [(0usize, 87usize), (10, 88)] {
         let tx = tile % TILES_PER_ROW;
         let ty = tile / TILES_PER_ROW;
-        let x = tx * TILE + px;
-        let y = ty * TILE + py;
-        let i = (y * ATLAS_SIZE + x) * 4;
-        data[i] = r.clamp(0, 255) as u8;
-        data[i + 1] = g.clamp(0, 255) as u8;
-        data[i + 2] = b.clamp(0, 255) as u8;
-        data[i + 3] = a.clamp(0, 255) as u8;
-    };
-    // Cristal (64): interior casi transparente, marco claro y un reflejo.
-    for py in 0..16 {
-        for px in 0..16 {
-            let borde = px < 2 || py < 2 || px > 13 || py > 13;
-            let brillo = (px + py) % 7 == 0 || (px + py) % 7 == 1;
-            let (r, g, b, a) = if borde {
-                (210, 235, 245, 190)
-            } else if brillo {
-                (235, 250, 255, 120)
-            } else {
-                (170, 215, 235, 45)
-            };
-            set(64, px, py, r, g, b, a);
-        }
-    }
-    // Esponja (65): amarilla con agujeros oscuros.
-    for py in 0..16 {
-        for px in 0..16 {
-            let h = (hash2(px, py, 0x019A_5EED) % 29) as i32 - 14;
-            let agujero = hash2(px / 2, py / 2, 0x5A0B_6E) % 9 == 0;
-            let (r, g, b) = if agujero {
-                (120, 110, 45)
-            } else {
-                (190 + h, 180 + h, 85 + h / 2)
-            };
-            set(65, px, py, r, g, b, 255);
-        }
-    }
-    // Bloque de oro (66): amarillo con vetas y brillo.
-    for py in 0..16 {
-        for px in 0..16 {
-            let h = (hash2(px, py, 0x60D0_0019) % 25) as i32 - 12;
-            let veta = (px + py) % 5 == 0;
-            let (r, g, b) = if veta {
-                (255, 235, 90)
-            } else {
-                (235 + h, 195 + h, 45 + h / 3)
-            };
-            set(66, px, py, r, g, b, 255);
-        }
-    }
-    // Las dieciseis telas (67..82): color plano con trama de tejido.
-    let telas: [(i32, i32, i32); 16] = [
-        (235, 235, 235),
-        (190, 190, 190),
-        (80, 80, 80),
-        (180, 50, 50),
-        (220, 130, 40),
-        (230, 220, 60),
-        (150, 200, 60),
-        (60, 140, 60),
-        (90, 200, 120),
-        (60, 180, 200),
-        (50, 130, 220),
-        (50, 70, 180),
-        (120, 70, 180),
-        (90, 40, 140),
-        (190, 60, 190),
-        (230, 140, 170),
-    ];
-    for (n, (r, g, b)) in telas.iter().enumerate() {
-        for py in 0..16 {
-            for px in 0..16 {
-                let trama = if px % 4 == 0 || py % 4 == 0 { -18 } else { 0 };
-                set(67 + n, px, py, r + trama, g + trama, b + trama, 255);
+        for py in 0..TILE {
+            for px in 0..TILE {
+                let i = ((ty * TILE + py) * ATLAS_SIZE + tx * TILE + px) * 4;
+                data[i..i + 4].fill(0);
             }
         }
-    }
-    // Fondo transparente para las plantas.
-    for tile in 83..=86 {
-        for py in 0..16 {
-            for px in 0..16 {
-                set(tile, px, py, 0, 0, 0, 0);
+        for py in 0..5 {
+            let sy = fila0 + py;
+            if sy >= img_h {
+                continue;
+            }
+            for px in 0..TILE.min(img_w) {
+                let si = (sy * img_w + px) * 4;
+                let di = ((ty * TILE + py) * ATLAS_SIZE + tx * TILE + px) * 4;
+                data[di..di + 4].copy_from_slice(&src[si..si + 4]);
             }
         }
-    }
-    // Diente de leon (83): tallo verde y flor amarilla.
-    for py in 8..16 {
-        set(83, 7, py, 60, 130, 45, 255);
-        set(83, 8, py, 80, 160, 55, 255);
-    }
-    for py in 12..14 {
-        set(83, 5, py, 60, 130, 45, 255);
-        set(83, 10, py, 60, 130, 45, 255);
-    }
-    for py in 4..9 {
-        for px in 5..11 {
-            let centro = px >= 7 && px <= 8 && py >= 6 && py <= 7;
-            if centro {
-                set(83, px, py, 245, 170, 30, 255);
-            } else if px == 5 || px == 10 || py == 4 || py == 8 {
-                set(83, px, py, 235, 210, 45, 255);
-            } else {
-                set(83, px, py, 255, 235, 70, 255);
-            }
-        }
-    }
-    // Rosa (84): tallo, hojas y petalos rojos.
-    for py in 8..16 {
-        set(84, 7, py, 55, 120, 40, 255);
-        set(84, 8, py, 75, 150, 50, 255);
-    }
-    for px in 4..7 {
-        set(84, px, 12, 55, 130, 45, 255);
-    }
-    for px in 9..12 {
-        set(84, px, 13, 55, 130, 45, 255);
-    }
-    for py in 3..8 {
-        for px in 4..12 {
-            let d = (px as i32 - 8).abs() + (py as i32 - 5).abs();
-            if d <= 3 {
-                let (r, g, b) = if d <= 1 { (180, 25, 35) } else { (220, 55, 65) };
-                set(84, px, py, r, g, b, 255);
-            }
-        }
-    }
-    // Setas: sombrero y pie.
-    for py in 9..16 {
-        set(85, 7, py, 210, 195, 165, 255);
-        set(85, 8, py, 225, 210, 180, 255);
-        set(86, 7, py, 215, 200, 170, 255);
-        set(86, 8, py, 230, 215, 185, 255);
-    }
-    for py in 4..10 {
-        for px in 3..13 {
-            let d = (px as i32 - 8).abs();
-            if (py as i32 - 7).abs() + d / 2 <= 3 {
-                let (r, g, b) = if py >= 8 {
-                    (125, 90, 55)
-                } else {
-                    (155, 115, 70)
-                };
-                set(85, px, py, r, g, b, 255);
-            }
-        }
-    }
-    for py in 4..10 {
-        for px in 3..13 {
-            let d = (px as i32 - 8).abs();
-            if (py as i32 - 7).abs() + d / 2 <= 3 {
-                let mancha = (px + py) % 5 == 0;
-                let (r, g, b) = if py >= 8 {
-                    (140, 25, 25)
-                } else if mancha {
-                    (245, 240, 230)
-                } else {
-                    (205, 45, 45)
-                };
-                set(86, px, py, r, g, b, 255);
-            }
-        }
-    }
-    // Flecha (87) de 0.24/0.25: palo diagonal, punta clara y plumas.
-    for py in 0..16 {
-        for px in 0..16 {
-            set(87, px, py, 0, 0, 0, 0);
-        }
-    }
-    for i in 2..13 {
-        set(87, i, 15 - i, 120, 85, 50, 255);
-        set(87, i + 1, 15 - i, 95, 65, 38, 255);
-    }
-    for (px, py) in [(12, 3), (13, 2), (13, 3), (14, 2)] {
-        set(87, px, py, 205, 205, 210, 255);
-    }
-    for (px, py) in [(3, 12), (2, 13), (4, 13), (3, 14), (1, 14), (2, 15)] {
-        set(87, px, py, 225, 225, 230, 255);
-    }
-    // Flecha morada de esqueleto (88): misma silueta, punta violeta.
-    for py in 0..16 {
-        for px in 0..16 {
-            set(88, px, py, 0, 0, 0, 0);
-        }
-    }
-    for i in 2..13 {
-        set(88, i, 15 - i, 120, 85, 50, 255);
-        set(88, i + 1, 15 - i, 95, 65, 38, 255);
-    }
-    for (px, py) in [(12, 3), (13, 2), (13, 3), (14, 2)] {
-        set(88, px, py, 185, 95, 225, 255);
-    }
-    for (px, py) in [(3, 12), (2, 13), (4, 13), (3, 14), (1, 14), (2, 15)] {
-        set(88, px, py, 165, 80, 205, 255);
     }
 }
 

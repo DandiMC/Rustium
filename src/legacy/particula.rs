@@ -29,6 +29,11 @@ pub struct Particula {
     pub borrada: bool,
     // 0.24/0.25: flechas como quads de tile completo con dano propio.
     full_tile: bool,
+    // Alto del dibujo dentro del tile, en fraccion de tile. La flecha de
+    // item/arrows.png solo ocupa 16x5 px de su tile en el atlas.
+    sprite_alto: f32,
+    // Medio ancho y medio alto del quad, en unidades de bloque y para size 1.
+    medio: [f32; 2],
     pub dano: i32,
     pub de_jugador: bool,
     pub es_flecha: bool,
@@ -52,6 +57,8 @@ impl Particula {
             size: 1.0,
             borrada: false,
             full_tile: false,
+            sprite_alto: 1.0,
+            medio: [0.1, 0.1],
             dano: 0,
             de_jugador: false,
             es_flecha: false,
@@ -76,8 +83,10 @@ impl Particula {
         p
     }
 
-    /// Flecha de 0.24/0.25: viaja recta, cae poco y hace 3 de dano. El tile 87
-    /// es pixel art propio del port, no una textura de Mojang.
+    /// Flecha de 0.24/0.25: viaja recta, cae poco y hace 3 de dano. El dibujo
+    /// sale de `item/arrows.png` del jar (tile 87 el del jugador, 88 el del
+    /// esqueleto); en el original la silueta ocupa 16x5 px, que con su
+    /// glScalef(0.05625) son 0.9 x 0.28125 bloques.
     pub fn nueva_flecha(
         x: f32,
         y: f32,
@@ -96,10 +105,13 @@ impl Particula {
         p.gravedad = 0.02;
         p.full_tile = true;
         p.es_flecha = true;
-        p.dano = 3;
+        // Arrow.java: 3 de daño para los esqueletos y 7 en las del jugador.
+        p.dano = if de_jugador { 7 } else { 3 };
         p.de_jugador = de_jugador;
         p.lifetime = 120;
         p.size = 1.0;
+        p.sprite_alto = 5.0 / 16.0;
+        p.medio = [4.5, 1.40625];
         p.uo = 0.0;
         p.vo = 0.0;
         p
@@ -189,8 +201,16 @@ impl Particula {
         let u0 = ((self.tex % 16) as f32 + if self.full_tile { 0.0 } else { self.uo / 4.0 }) / 16.0;
         let u1 = u0 + if self.full_tile { 0.0625 } else { 0.015609375 };
         let v0 = ((self.tex / 16) as f32 + if self.full_tile { 0.0 } else { self.vo / 4.0 }) / 16.0;
-        let v1 = v0 + if self.full_tile { 0.0625 } else { 0.015609375 };
-        let r = 0.1 * self.size;
+        let v1 = v0 + if self.full_tile { 0.0625 * self.sprite_alto } else { 0.015609375 };
+        // La flecha se estira en la direccion de vuelo (el original dibuja un
+        // palo largo y fino; aqui el quad es una placa de 0.9 x 0.281 bloques).
+        let (der, arr) = if self.es_flecha {
+            ejes_flecha(self, der, arr)
+        } else {
+            (der, arr)
+        };
+        let r = 0.1 * self.size * self.medio[0];
+        let ra = 0.1 * self.size * self.medio[1];
         let cx = self.xo + (self.x - self.xo) * a;
         let cy = self.yo + (self.y - self.yo) * a;
         let cz = self.zo + (self.z - self.zo) * a;
@@ -203,9 +223,9 @@ impl Particula {
         for (i, (sd, sa)) in signs.iter().enumerate() {
             verts.push(Vertex {
                 pos: [
-                    cx + der[0] * r * sd + arr[0] * r * sa,
-                    cz + der[1] * r * sd + arr[1] * r * sa,
-                    cy + der[2] * r * sd + arr[2] * r * sa,
+                    cx + der[0] * r * sd + arr[0] * ra * sa,
+                    cz + der[1] * r * sd + arr[1] * ra * sa,
+                    cy + der[2] * r * sd + arr[2] * ra * sa,
                 ],
                 uv: uvs[i],
                 shade: 0.8,
@@ -216,6 +236,30 @@ impl Particula {
         idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         idx.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
     }
+}
+
+/// Ejes del quad de una flecha: el largo sigue la velocidad y el corto queda
+/// perpendicular a ella en el plano de la camara. Asi la flecha apunta a donde
+/// vuela en vez de salir siempre horizontal.
+fn ejes_flecha(p: &Particula, der: [f32; 3], arr: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let v = [p.xd, p.zd, p.yd];
+    let largo = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if largo < 1e-4 {
+        return (der, arr);
+    }
+    let d = [v[0] / largo, v[1] / largo, v[2] / largo];
+    let punto = arr[0] * d[0] + arr[1] * d[1] + arr[2] * d[2];
+    let mut c = [
+        arr[0] - d[0] * punto,
+        arr[1] - d[1] * punto,
+        arr[2] - d[2] * punto,
+    ];
+    let n = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+    if n < 1e-4 {
+        return (d, der);
+    }
+    c = [c[0] / n, c[1] / n, c[2] / n];
+    (d, c)
 }
 
 // Random uniforme en [0,1) para las particulas (Math.random del original).

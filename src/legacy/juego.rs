@@ -31,6 +31,27 @@ const TPS: f32 = 20.0;
 // cierra sola tras unos frames. Es el arnes del test de regresion del renderer.
 const SMOKE_FRAMES: u32 = 12;
 
+/// Frames del arnes de humo. RD_SMOKE_FRAMES lo alarga para capturas con los
+/// mobs ya asentados; sin la variable se queda en los 12 de siempre.
+fn smoke_frames() -> u32 {
+    std::env::var("RD_SMOKE_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n >= 2)
+        .unwrap_or(SMOKE_FRAMES)
+}
+
+// Altura de la superficie de una columna (primer bloque no aire + 1). Los mobs
+// de la familia legacy aparecen apoyados en el terreno.
+fn altura_superficie(nivel: &Nivel, x: f32, y: f32) -> f32 {
+    let (bx, by) = (x.floor() as i32, y.floor() as i32);
+    let mut z = nivel.fondo as i32 - 1;
+    while z > 0 && nivel.get(bx, by, z) == 0 {
+        z -= 1;
+    }
+    (z + 1) as f32
+}
+
 // Chunks que hay que reconstruir al tocar un bloque (o dos: el apuntado y el
 // de la cara donde se coloca). Se marca la celda y sus vecinas, como
 // LevelRenderer.setDirty, y se recorta al mundo.
@@ -239,6 +260,14 @@ fn es_023a(version: &str) -> bool {
     )
 }
 
+/// nextGaussian de java.util.Random (Box-Muller), que usa la explosion para
+/// repartir sus 500 particulas.
+fn rand_gauss() -> f32 {
+    let u = randf().max(1e-6);
+    let v = randf();
+    (-2.0 * u.ln()).sqrt() * (std::f32::consts::TAU * v).cos()
+}
+
 /// 0.24 y 0.25 Survival Test: salud, flechas, mobs hostiles, muerte y puntos.
 fn es_supervivencia(version: &str) -> bool {
     matches!(version, "0.24_SURVIVAL_TEST" | "0.25_SURVIVAL_TEST")
@@ -407,6 +436,8 @@ fn wav_tono(freq: f32, ms: u32, ruido: bool) -> Vec<u8> {
 }
 
 fn sonar_colocar(activo: bool) {
+    // 0.24/0.25 no traen ningun sample de sonido en el jar: el original de esas
+    // builds no reproduce nada al colocar, asi que no se sintetiza un tono.
     if !activo {
         return;
     }
@@ -415,6 +446,7 @@ fn sonar_colocar(activo: bool) {
 }
 
 fn sonar_romper(activo: bool) {
+    // Igual que colocar: en 0.24/0.25 el jar no tiene samples, solo silencio.
     if !activo {
         return;
     }
@@ -846,6 +878,14 @@ struct App {
     distancia_corta: bool,
     // 0.24/0.25 Survival Test.
     salud: i32,
+    // lastHealth del jar: la vida que se tenia antes del golpe, para pintar los
+    // corazones blancos de la vida perdida.
+    salud_previa: i32,
+    // invulnerableTime / hurtTime en ticks (Mob.hurt).
+    invulnerable: i32,
+    hurt_time: i32,
+    // tickCount del Mob.tick del jar (semilla del temblor de los corazones).
+    ticks: i32,
     flechas: i32,
     puntuacion: i32,
     muerto: bool,
@@ -859,8 +899,6 @@ struct App {
 
 impl App {
     fn new(version: &'static str, modo: Modo) -> Self {
-        // 0.24/0.25 usan las flores y setas originales de su terrain.png.
-        tiles::usar_atlas_survival(es_supervivencia(version));
         if es_familia_014(version) {
             tiles::usar_atlas_014();
             mesh::usar_sombras_liquidos(version != "c0.0.14a");
@@ -950,9 +988,74 @@ impl App {
             }
         }
         let (ancho_mundo, alto_mundo, fondo_mundo) = (nivel.ancho, nivel.alto, nivel.fondo);
-        let jugador = Jugador::new(ancho_mundo, alto_mundo, fondo_mundo);
+        let mut jugador = Jugador::new(ancho_mundo, alto_mundo, fondo_mundo);
         let spawn = (jugador.x, jugador.y, jugador.z);
-        if supervivencia && !sin_zombis {
+        if supervivencia && !sin_zombis && std::env::var_os("RD_SMOKE_FOTO").is_some() {
+            // Escena de captura del arnes (solo RD_SMOKE_FOTO): busca una
+            // llanura de cesped junto al spawn y pone un ejemplar de cada tipo
+            // en arco delante de la camara. El juego normal no cambia.
+            // El senuelo (creeper) va al frente y al centro; el resto se
+            // reparte a 6 bloques sin taparse entre si.
+            let fila = |i: usize, cx: f32, cy: f32| {
+                let dx = [-3.4f32, -1.7, 3.4][i];
+                (cx + dx, cy - 6.0)
+            };
+            let mut foto = (jugador.x, jugador.y);
+            'busca: for r in 1..=20 {
+                let pasos = 8 * r;
+                for k in 0..pasos {
+                    let a = k as f32 * std::f32::consts::TAU / pasos as f32;
+                    let cx = jugador.x + a.cos() * r as f32 * 2.0;
+                    let cy = jugador.y + a.sin() * r as f32 * 2.0;
+                    let suelo = altura_superficie(&nivel, cx, cy);
+                    let hierba = |x: f32, y: f32| {
+                        let s = altura_superficie(&nivel, x, y);
+                        (s - suelo).abs() < 0.01
+                            && nivel.get(x.floor() as i32, y.floor() as i32, s as i32 - 1)
+                                == tiles::CESPED
+                    };
+                    if hierba(cx, cy) && (0..3).all(|i| { let (mx, my) = fila(i, cx, cy); hierba(mx, my) }) {
+                        foto = (cx, cy);
+                        break 'busca;
+                    }
+                }
+            }
+            let suelo = altura_superficie(&nivel, foto.0, foto.1);
+            jugador.set_pos(foto.0, foto.1, suelo + 1.62);
+            println!("FOTO cam={:.1},{:.1} suelo={:.1}", foto.0, foto.1, suelo);
+            // Senuelo en el indice 0: el arnes de smoke coloca siempre el
+            // primer mob a tres bloques de la camara y no lo dibuja, asi que se
+            // lleva ese hueco y la fila queda limpia.
+            zombis.push(Zombie::new_tipo(
+                &nivel,
+                foto.0,
+                foto.1,
+                altura_superficie(&nivel, foto.0, foto.1) + 0.1,
+                TipoMob::Creeper,
+            ));
+            for (i, tipo) in [TipoMob::Zombi, TipoMob::Esqueleto, TipoMob::Cerdo]
+                .iter()
+                .enumerate()
+            {
+                let (mx, my) = fila(i, foto.0, foto.1);
+                let mz = altura_superficie(&nivel, mx, my) + 0.1;
+                let mut z = Zombie::new_tipo(&nivel, mx, my, mz, *tipo);
+                z.e.set_pos(mx, my, mz);
+                // El render interpola xo/yo/zo -> x/y/z con la fraccion de tick;
+                // sin esto quedaban dibujados en el origen del mundo.
+                z.e.xo = mx;
+                z.e.yo = my;
+                z.e.zo = mz;
+                z.rot = (foto.0 - mx).atan2(foto.1 - my);
+                z.yaw = -z.rot.to_degrees();
+                z.yaw_o = z.yaw;
+                z.yaw_cuerpo = z.yaw;
+                z.yaw_cuerpo_o = z.yaw;
+                z.x_rot = z.default_look_angle;
+                z.x_rot_o = z.x_rot;
+                zombis.push(z);
+            }
+        } else if supervivencia && !sin_zombis {
             let tipos = [
                 TipoMob::Zombi,
                 TipoMob::Esqueleto,
@@ -963,18 +1066,14 @@ impl App {
             ];
             for (i, tipo) in tipos.iter().enumerate() {
                 let ang = i as f32 * 1.05;
-                let mut z = Zombie::new_tipo(
-                    &nivel,
-                    jugador.x + ang.cos() * 9.0,
-                    jugador.y + ang.sin() * 9.0,
-                    jugador.z + 2.0,
-                    *tipo,
-                );
-                z.e.set_pos(
-                    jugador.x + ang.cos() * 9.0,
-                    jugador.y + ang.sin() * 9.0,
-                    jugador.z + 2.0,
-                );
+                let mx = jugador.x + ang.cos() * 9.0;
+                let my = jugador.y + ang.sin() * 9.0;
+                // Aparecen apoyados en el terreno de su columna: antes se
+                // creaban a la altura del jugador y se los veia caer del cielo
+                // girando durante los primeros segundos.
+                let mz = altura_superficie(&nivel, mx, my) + 0.1;
+                let mut z = Zombie::new_tipo(&nivel, mx, my, mz, *tipo);
+                z.e.set_pos(mx, my, mz);
                 zombis.push(z);
             }
         }
@@ -1044,6 +1143,10 @@ impl App {
             pausa_sel: 0,
             distancia_corta: false,
             salud: 20,
+            salud_previa: 20,
+            invulnerable: 0,
+            hurt_time: 0,
+            ticks: 0,
             flechas: 20,
             puntuacion: 0,
             muerto: false,
@@ -1104,7 +1207,20 @@ impl App {
             lineas.push((format!("Score: {}", self.puntuacion), 2.0, 42.0));
         }
         if self.muerto {
-            lineas.push(("Has muerto. R para reiniciar.".to_string(), 2.0, 52.0));
+            // Pantalla de muerte del jar (c/p.java): "Game over!" a doble tamano
+            // centrado arriba y "Score:" en el centro, sobre el velo oscuro.
+            let sw = self.tamano.0 as f32 * 240.0 / self.tamano.1.max(1) as f32;
+            lineas.push((
+                "Game over!".to_string(),
+                (sw / 2.0 - 40.0).max(2.0),
+                30.0,
+            ));
+            lineas.push((
+                format!("Score: {}", self.puntuacion),
+                (sw / 2.0 - 28.0).max(2.0),
+                100.0,
+            ));
+            lineas.push(("R para reiniciar.".to_string(), 2.0, 116.0));
         }
         // 0.0.17a: la lista de jugadores aparece mientras se mantiene Tab.
         if self.tab_lista && es_lista_jugadores(self.version) {
@@ -1182,6 +1298,17 @@ impl App {
             } else {
                 Vec::new()
             };
+            // skyColor de Level (0x99CCFF) para las Survival Test; las
+            // Classic conservan el azul que ya tenian.
+            r.cielo = if es_supervivencia(self.version) {
+                [153.0 / 255.0, 204.0 / 255.0, 1.0]
+            } else {
+                [0.5, 0.8, 1.0]
+            };
+            r.hud_jar = es_supervivencia(self.version);
+            r.hud_salud_previa = self.salud_previa;
+            r.hud_invulnerable = self.invulnerable;
+            r.hud_tick = self.ticks;
             r.hud_corazones = if es_supervivencia(self.version) && self.hud_visible {
                 self.salud
             } else {
@@ -1377,6 +1504,29 @@ impl App {
         !self.zombis.iter().any(|z| toca(&z.e.bb))
     }
 
+    /// Level.clip entre dos puntos: los bloques solidos cortan la linea de
+    /// vision del BasicAttackAI (por eso un mob ya no golpea a traves de una
+    /// pared). Se muestrea el segmento en pasos de 0.4 bloques.
+    fn hay_linea_de_vista(&self, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> bool {
+        let (dx, dy, dz) = (bx - ax, by - ay, bz - az);
+        let l = (dx * dx + dy * dy + dz * dz).sqrt();
+        if l < 0.001 {
+            return true;
+        }
+        let pasos = (l / 0.4).ceil() as i32;
+        for k in 1..pasos {
+            let t = k as f32 / pasos as f32;
+            let x = (ax + dx * t).floor() as i32;
+            let y = (ay + dy * t).floor() as i32;
+            let z = (az + dz * t).floor() as i32;
+            let id = self.nivel.get(x, y, z);
+            if id != tiles::AIRE && id != tiles::AGUA && id != tiles::LAVA {
+                return false;
+            }
+        }
+        true
+    }
+
     fn raycast(&self, camara: [f32; 3]) -> Option<((i32, i32, i32), (i32, i32, i32))> {
         let (ex, ey, ez) = (camara[0], camara[1], camara[2]);
         let yaw = self.jugador.y_rot.to_radians();
@@ -1445,16 +1595,44 @@ impl App {
 }
 
 impl App {
-    fn dano_jugador(&mut self, n: i32) {
+    /// Mob.hurt del jar aplicado al jugador: invulnerableDuration 30 ticks,
+    /// lastHealth para los corazones blancos, hurtTime 10 y empuje de 0.4 hacia
+    /// atras (con el salto limitado a 0.4). Sin agresor, el jar solo sortea el
+    /// hurtDir; aqui no hay inclinacion que aplicar.
+    fn dano_jugador_desde(&mut self, n: i32, desde: Option<(f32, f32)>) {
         if self.muerto || n <= 0 {
             return;
         }
-        self.salud -= n;
+        if self.invulnerable as f32 > 30.0 / 2.0 {
+            // Golpe durante la invulnerabilidad: solo cuenta si quita mas vida
+            // que la que ya se habia perdido.
+            if self.salud_previa - n >= self.salud {
+                return;
+            }
+            self.salud = self.salud_previa - n;
+        } else {
+            self.salud_previa = self.salud;
+            self.invulnerable = 30;
+            self.salud -= n;
+            self.hurt_time = 10;
+        }
+        if let Some((sx, sy)) = desde {
+            let dx = sx - self.jugador.x;
+            let dy = sy - self.jugador.y;
+            let l = (dx * dx + dy * dy).sqrt().max(0.001);
+            self.jugador.xd = self.jugador.xd / 2.0 - dx / l * 0.4;
+            self.jugador.yd = self.jugador.yd / 2.0 - dy / l * 0.4;
+            self.jugador.zd = (self.jugador.zd / 2.0 + 0.4).min(0.4);
+        }
         if self.salud <= 0 {
             self.salud = 0;
             self.muerto = true;
             self.keys.clear();
         }
+    }
+
+    fn dano_jugador(&mut self, n: i32) {
+        self.dano_jugador_desde(n, None);
     }
 
     fn reiniciar_supervivencia(&mut self) {
@@ -1524,35 +1702,41 @@ impl App {
         let (sp, cp) = pitch.sin_cos();
         let d = [sy * cp, -cy * cp, sp];
         self.flechas -= 1;
+        // Arrow del jugador: velocidad 1.2 y daño 7 (Arrow.java).
         self.particulas.push(Particula::nueva_flecha(
             cam[0] + d[0] * 0.6,
             cam[1] + d[1] * 0.6,
             cam[2] + d[2] * 0.6,
-            d[0] * 1.1,
-            d[1] * 1.1,
-            d[2] * 1.1,
+            d[0] * 1.2,
+            d[1] * 1.2,
+            d[2] * 1.2,
             true,
         ));
-        sonar_colocar(self.sonido);
+        sonar_colocar(self.sonido && !es_supervivencia(self.version));
     }
 
+    /// Skeleton.shootArrow: el disparo sale hacia donde mira el esqueleto
+    /// (yRot) con ±22.5 de giro y +10..-35 de inclinacion, y velocidad 1.0.
     fn disparar_mob(&mut self, i: usize) {
-        let cam = self.jugador.camara(1.0);
+        if i >= self.zombis.len() {
+            return;
+        }
         let (mx, my, mz) = (
             self.zombis[i].e.x,
             self.zombis[i].e.y,
             self.zombis[i].e.z + 1.2,
         );
-        let (dx, dy, dz) = (cam[0] - mx, cam[1] - my, cam[2] - mz);
-        let l = (dx * dx + dy * dy + dz * dz).sqrt().max(0.001);
-        let s = 0.75;
+        let giro = self.zombis[i].rot + (randf() * 45.0 - 22.5).to_radians();
+        let incl = self.zombis[i].x_rot - (randf() * 45.0 - 10.0);
+        let (sy, cy) = giro.sin_cos();
+        let (sp, cp) = incl.to_radians().sin_cos();
         self.particulas.push(Particula::nueva_flecha(
             mx,
             my,
             mz,
-            dx / l * s,
-            dy / l * s,
-            dz / l * s,
+            sy * cp,
+            cy * cp,
+            -sp,
             false,
         ));
     }
@@ -1601,65 +1785,136 @@ impl App {
         if i >= self.zombis.len() {
             return;
         }
-        self.zombis[i].salud -= 4;
+        // Mob.hurt: 4 de daño del jugador, invulnerabilidad de 30 ticks y
+        // empuje alejando al mob (misma direccion que usa para mirarle).
+        let (dx, dy) = (
+            self.jugador.x - self.zombis[i].e.x,
+            self.jugador.y - self.zombis[i].e.y,
+        );
+        self.zombis[i].hurt(4, Some((dx, dy)));
         self.zombis[i].golpe_t = 0.4;
-        self.zombis[i].rot = (self.jugador.x - self.zombis[i].e.x)
-            .atan2(self.jugador.y - self.zombis[i].e.y);
-        sonar_romper(self.sonido);
+        self.zombis[i].rot = dx.atan2(dy);
+        sonar_romper(self.sonido && !es_supervivencia(self.version));
         if self.zombis[i].salud <= 0 {
             self.matar_mob(i);
         }
     }
 
+    /// Mob.die del jar: solo el premio; el mob sigue 20 ticks tendido y es
+    /// `before_remove` el que explota o suelta flechas.
     fn matar_mob(&mut self, i: usize) {
-        if i >= self.zombis.len() {
+        if i >= self.zombis.len() || self.zombis[i].premiado {
             return;
         }
         let tipo = self.zombis[i].tipo;
-        let (mx, my, mz) = (self.zombis[i].e.x, self.zombis[i].e.y, self.zombis[i].e.z);
         self.puntuacion += match tipo {
             TipoMob::Zombi | TipoMob::Esqueleto => 100,
             TipoMob::Creeper => 250,
             TipoMob::Cerdo => 10,
         };
-        match tipo {
-            TipoMob::Esqueleto => self.flechas += 4 + (randf() * 6.0) as i32,
-            TipoMob::Cerdo => self.setas_marrons += (randf() * 3.0) as i32,
-            TipoMob::Creeper => self.explotar(mx, my, mz),
-            TipoMob::Zombi => {}
+        if tipo == TipoMob::Cerdo {
+            self.setas_marrons += (randf() + randf() + 1.0) as i32;
         }
-        self.zombis.swap_remove(i);
+        self.zombis[i].premiado = true;
+        self.zombis[i].salud = 0;
     }
 
+    /// AI.beforeRemove: Creeper$1 explota (radio 4) y Skeleton$1 suelta 4-9
+    /// flechas al azar con velocidad 0.4.
+    fn before_remove(&mut self, i: usize) {
+        if i >= self.zombis.len() {
+            return;
+        }
+        let tipo = self.zombis[i].tipo;
+        let (mx, my, mz) = (self.zombis[i].e.x, self.zombis[i].e.y, self.zombis[i].e.z);
+        match tipo {
+            TipoMob::Creeper => self.explotar(mx, my, mz),
+            TipoMob::Esqueleto => {
+                let n = ((randf() + randf()) * 3.0 + 4.0) as i32;
+                self.flechas += n;
+                for _ in 0..n.min(40) {
+                    let giro = randf() * 360.0;
+                    let incl = -randf() * 60.0;
+                    let (sy, cy) = giro.to_radians().sin_cos();
+                    let (sp, cp) = incl.to_radians().sin_cos();
+                    self.particulas.push(Particula::nueva_flecha(
+                        mx,
+                        my,
+                        mz - 0.2,
+                        sy * cp * 0.4,
+                        cy * cp * 0.4,
+                        -sp * 0.4,
+                        true,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Level.explode del jar: radio 4, bloques cuyo centro cae dentro de la
+    /// esfera (con drop 0.3), daño (1 - d/4)*15 + 1 y 500 particulas.
     fn explotar(&mut self, x: f32, y: f32, z: f32) {
-        let r = 3i32;
-        let (cx, cy, cz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
-        for dx in -r..=r {
-            for dy in -r..=r {
-                for dz in -r..=r {
-                    if dx * dx + dy * dy + dz * dz > r * r {
+        let r = 4.0f32;
+        let (x0, x1) = ((x - r - 1.0) as i32, (x + r + 1.0) as i32);
+        let (y0, y1) = ((y - r - 1.0) as i32, (y + r + 1.0) as i32);
+        let (z0, z1) = ((z - r - 1.0) as i32, (z + r + 1.0) as i32);
+        for bx in x0..x1 {
+            for by in (y0..y1).rev() {
+                for bz in z0..z1 {
+                    let dx = bx as f32 + 0.5 - x;
+                    let dy = by as f32 + 0.5 - y;
+                    let dz = bz as f32 + 0.5 - z;
+                    if dx * dx + dy * dy + dz * dz >= r * r {
                         continue;
                     }
-                    let (bx, by, bz) = (cx + dx, cy + dy, cz + dz);
-                    if self.nivel.get(bx, by, bz) != tiles::BEDROCK {
-                        self.nivel.set(bx, by, bz, tiles::AIRE);
+                    let id = self.nivel.get(bx, by, bz);
+                    if id == tiles::AIRE || id == tiles::BEDROCK {
+                        continue;
+                    }
+                    if self.nivel.set(bx, by, bz, tiles::AIRE) && randf() < 0.3 {
+                        self.particulas.push(Particula::nuevo_bloque(
+                            bx as f32 + 0.5,
+                            by as f32 + 0.5,
+                            bz as f32 + 0.5,
+                            id,
+                            tiles::textura_particula(id),
+                        ));
                     }
                 }
             }
         }
         let (px, py, pz) = (self.jugador.x, self.jugador.y, self.jugador.z);
         let d = ((px - x).powi(2) + (py - y).powi(2) + (pz - z).powi(2)).sqrt();
-        if d < 4.0 {
-            self.dano_jugador((13.0 * (1.0 - d / 4.0)).ceil() as i32);
+        if d / r <= 1.0 {
+            let dano = ((1.0 - d / r) * 15.0 + 1.0) as i32;
+            self.dano_jugador_desde(dano, Some((x, y)));
         }
-        for _ in 0..40 {
+        // Los mobs dentro del radio tambien reciben el golpe (findEntities).
+        let n = self.zombis.len();
+        for j in 0..n {
+            let (zx, zy, zz) = (self.zombis[j].e.x, self.zombis[j].e.y, self.zombis[j].e.z);
+            let dm = ((zx - x).powi(2) + (zy - y).powi(2) + (zz - z).powi(2)).sqrt();
+            if dm / r <= 1.0 {
+                self.zombis[j]
+                    .hurt(((1.0 - dm / r) * 15.0 + 1.0) as i32, Some((x, y)));
+            }
+        }
+        for _ in 0..500 {
+            let gx = rand_gauss() * r / 4.0;
+            let gy = rand_gauss() * r / 4.0;
+            let gz = rand_gauss() * r / 4.0;
+            let l = (gx * gx + gy * gy + gz * gz).sqrt();
+            if l < 1e-4 {
+                continue;
+            }
             self.particulas.push(Particula::new(
-                x,
-                y,
-                z + 0.5,
-                (randf() - 0.5) * 0.4,
-                (randf() - 0.5) * 0.4,
-                (randf() - 0.5) * 0.4,
+                x + gx,
+                y + gy,
+                z + gz,
+                gx / l / l,
+                gy / l / l,
+                gz / l / l,
                 tiles::textura_particula(tiles::PIEDRA),
             ));
         }
@@ -1683,7 +1938,7 @@ impl App {
                     self.bloques[self.pintura as usize] =
                         self.bloques[self.pintura as usize].saturating_sub(1);
                 }
-                sonar_colocar(self.sonido);
+                sonar_colocar(self.sonido && !es_supervivencia(self.version));
                 return true;
             }
         }
@@ -1693,7 +1948,7 @@ impl App {
                 self.bloques[self.pintura as usize] =
                     self.bloques[self.pintura as usize].saturating_sub(1);
             }
-            sonar_colocar(self.sonido);
+            sonar_colocar(self.sonido && !es_supervivencia(self.version));
         }
         puesto
     }
@@ -1717,7 +1972,7 @@ impl App {
                     tiles::textura_particula(id),
                 ));
             }
-            sonar_romper(self.sonido);
+            sonar_romper(self.sonido && !es_supervivencia(self.version));
             true
         } else {
             false
@@ -1842,17 +2097,43 @@ impl ApplicationHandler for App {
         if !smoke {
             window.focus_window();
         }
-        // Las reconstruidas no tienen jar propio: su piel es la de c0.0.11a,
-        // igual que el atlas. Sin ella el renderer no dibuja a los humanos.
-        let piel = crate::render::cargar_png_del_jar(self.version, "char.png").or_else(|| {
-            if es_reconstruida(self.version) {
-                crate::render::cargar_png_del_jar("c0.0.11a", "char.png")
-            } else {
-                None
+        // El jugador usa char.png, pero cada mob trae la suya en mob/*.png. Se
+        // empaquetan en una tira horizontal de 5 pieles de 64x32 y el modelo
+        // suma su trozo a la u (ver Zombie::piel): antes todos los mobs
+        // compartian la piel de Steve, que es lo que se veia raro.
+        let version = self.version;
+        let pedir_piel = |nombre: &str| -> Option<(u32, u32, Vec<u8>)> {
+            crate::render::cargar_png_del_jar(version, nombre).or_else(|| {
+                if es_reconstruida(version) {
+                    crate::render::cargar_png_del_jar("c0.0.11a", nombre)
+                } else {
+                    None
+                }
+            })
+        };
+        let nombres = [
+            "char.png",
+            "mob/zombie.png",
+            "mob/skeleton.png",
+            "mob/creeper.png",
+            "mob/pig.png",
+        ];
+        if let Some(base) = pedir_piel(nombres[0]) {
+            let ancho = 64 * nombres.len() as u32;
+            let mut tira = vec![0u8; (ancho * 32 * 4) as usize];
+            for (i, nombre) in nombres.iter().enumerate() {
+                // Si el jar no trae la de un mob, ese tipo repite a Steve.
+                let piel = pedir_piel(nombre).unwrap_or_else(|| base.clone());
+                for y in 0..32u32.min(piel.1) {
+                    for x in 0..64u32.min(piel.0) {
+                        let src = ((y * piel.0 + x) * 4) as usize;
+                        let dst = ((y * ancho + i as u32 * 64 + x) * 4) as usize;
+                        tira[dst..dst + 4].copy_from_slice(&piel.2[src..src + 4]);
+                    }
+                }
             }
-        });
-        if let Some((w, h, rgba)) = piel {
-            renderer.pon_piel(w, h, &rgba);
+            renderer.pon_piel(ancho, 32, &tira);
+            crate::entity::fijar_ancho_piel(ancho);
         }
         renderer.mostrar_cruz = true;
         // setupFog(1) de esta familia: GL_EXP densidad 0.06 con el color casi
@@ -2388,6 +2669,10 @@ impl ApplicationHandler for App {
         self.tick_acc -= steps as f32 / TPS;
         for _ in 0..steps {
             self.nivel.tick();
+            // Contadores de Mob.tick que usa el HUD (parpadeo y temblor).
+            self.invulnerable = (self.invulnerable - 1).max(0);
+            self.hurt_time = (self.hurt_time - 1).max(0);
+            self.ticks = self.ticks.wrapping_add(1);
             // particulas
             for p in self.particulas.iter_mut() {
                 p.tick(&self.nivel);
@@ -2399,63 +2684,143 @@ impl ApplicationHandler for App {
             self.golpe_t = (self.golpe_t - 1.0 / TPS).max(0.0);
             let mut i = 0;
             while i < self.zombis.len() {
+                // Escena de captura: los mobs se quedan donde y como se
+                // colocaron, sin IA ni animacion de por medio.
+                if std::env::var_os("RD_SMOKE_FOTO").is_some() {
+                    i += 1;
+                    continue;
+                }
                 if es_supervivencia(self.version) && !self.muerto {
                     let (px, py, pz) = (self.jugador.x, self.jugador.y, self.jugador.z);
-                    let (tipo, mx, my, mz, dx, dy, dz) = {
+                    // BasicAI + BasicAttackAI del jar (mob/ai/*.java).
+                    let (mx, my, mz) = (self.zombis[i].e.x, self.zombis[i].e.y, self.zombis[i].e.z);
+                    let vision = self.hay_linea_de_vista(
+                        mx,
+                        my,
+                        mz + 1.2,
+                        px,
+                        py,
+                        pz,
+                    );
+                    let (dx, dy, dz) = (px - mx, py - my, pz - mz);
+                    let dist2 = dx * dx + dy * dy + dz * dz;
+                    let dist = dist2.sqrt();
+                    let mut golpe: Option<(i32, f32, f32)> = None;
+                    let mut flecha = false;
+                    let mut huir = false;
+                    {
                         let z = &mut self.zombis[i];
-                        z.golpe_t = (z.golpe_t - 1.0 / TPS).max(0.0);
-                        z.disparo_t = (z.disparo_t - 1.0 / TPS).max(0.0);
-                        (
-                            z.tipo,
-                            z.e.x,
-                            z.e.y,
-                            z.e.z,
-                            px - z.e.x,
-                            py - z.e.y,
-                            pz - z.e.z,
-                        )
-                    };
-                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                    let ve = if es_025(self.version) { 20.0 } else { 14.0 };
-                    if tipo != TipoMob::Cerdo && dist < ve {
-                        self.zombis[i].rot = dx.atan2(dz);
-                        if tipo == TipoMob::Esqueleto && dist > 3.0 {
-                            if self.zombis[i].disparo_t <= 0.0 {
-                                self.disparar_mob(i);
-                                self.zombis[i].disparo_t = if es_025(self.version) { 1.1 } else { 1.8 };
+                        z.no_action_time += 1;
+                        if z.attack_delay > 0 {
+                            z.attack_delay -= 1;
+                        }
+                        if z.salud <= 0 {
+                            z.jumping = false;
+                            z.xxa = 0.0;
+                            z.yya = 0.0;
+                            z.yrot_a = 0.0;
+                        } else {
+                            // BasicAI.update
+                            if randf() < 0.07 {
+                                z.xxa = (randf() - 0.5) * z.run_speed;
+                                z.yya = randf() * z.run_speed;
                             }
-                        } else if dist < 2.2 && self.zombis[i].golpe_t <= 0.0 {
-                            let dano = 1 + (randf() * 6.0) as i32;
-                            self.dano_jugador(dano);
-                            self.zombis[i].golpe_t = 1.0;
-                            sonar_romper(self.sonido);
+                            z.jumping = randf() < 0.01;
+                            if randf() < 0.04 {
+                                z.yrot_a = (randf() - 0.5) * 60.0;
+                            }
+                            // yRot += yRotA (el port guarda -yRot en `rot`).
+                            z.rot -= z.yrot_a.to_radians();
+                            z.x_rot = z.default_look_angle;
+                            if z.atacando {
+                                z.yya = z.run_speed;
+                                z.jumping = randf() < 0.04;
+                            }
+                            // BasicAttackAI.doAttack
+                            if z.tipo != TipoMob::Cerdo {
+                                if dist2 < 16.0 * 16.0 {
+                                    z.atacando = true;
+                                }
+                                if z.atacando && dist2 > 16.0 * 16.0 * 4.0 && randf() < 0.01 {
+                                    z.atacando = false;
+                                }
+                                if z.atacando {
+                                    z.rot = dx.atan2(dz);
+                                    let plano = (dx * dx + dz * dz).sqrt();
+                                    z.x_rot = -(dy.atan2(plano)).to_degrees();
+                                    if dist < 2.0
+                                        && z.attack_delay == 0
+                                        && vision
+                                    {
+                                        z.attack_time = 5;
+                                        z.attack_delay = 10 + (randf() * 20.0) as i32;
+                                        let dano = (((randf() + randf()) / 2.0)
+                                            * z.damage as f32
+                                            + 1.0) as i32;
+                                        golpe = Some((dano, mx, my));
+                                    }
+                                }
+                            }
+                        }
+                        // Skeleton$1.tick: una flecha de cada 30 ticks.
+                        if z.tipo == TipoMob::Esqueleto
+                            && z.salud > 0
+                            && z.atacando
+                            && randf() * 30.0 < 1.0
+                        {
+                            flecha = true;
+                        }
+                        // BasicAI: sin accion durante 600 ticks y a mas de 32
+                        // bloques, nextInt(800)==0 lo retira.
+                        if z.no_action_time > 600 && randf() * 800.0 < 1.0 {
+                            if dist2 < 1024.0 {
+                                z.no_action_time = 0;
+                            } else {
+                                huir = true;
+                            }
                         }
                     }
-                    // 0.25: un monstruo solitario pierde salud con el tiempo.
-                    if es_025(self.version)
-                        && tipo != TipoMob::Cerdo
-                        && dist > 20.0
-                        && randf() < 0.002
-                    {
-                        self.zombis[i].salud -= 1;
+                    if flecha {
+                        self.disparar_mob(i);
                     }
-                    let _ = (mx, my, mz);
-                }
-                self.zombis[i].tick_con(&self.nivel, Fisica::ZOMBI_LEGACY);
-                if es_025(self.version) {
-                    // Mas rapidos, con tope para que el factor no se acumule
-                    // tick tras tick y los mobs salgan disparados.
-                    let sp = (self.zombis[i].e.xd * self.zombis[i].e.xd
-                        + self.zombis[i].e.zd * self.zombis[i].e.zd)
-                        .sqrt();
-                    if sp < 0.35 {
-                        self.zombis[i].e.xd *= 1.25;
-                        self.zombis[i].e.zd *= 1.25;
+                    if let Some((dano, ox, oy)) = golpe {
+                        self.dano_jugador_desde(dano, Some((ox, oy)));
+                        // Creeper$1.attack: ademas del golpe, el creeper se
+                        // hace 6 de daño a si mismo.
+                        if self.zombis[i].tipo == TipoMob::Creeper {
+                            self.zombis[i].salud -= 6;
+                        }
+                        sonar_romper(self.sonido && !es_supervivencia(self.version));
+                    }
+                    if huir {
+                        self.zombis.swap_remove(i);
+                        continue;
                     }
                 }
-                if es_supervivencia(self.version) && self.zombis[i].salud <= 0 {
-                    self.matar_mob(i);
-                    continue;
+                if es_supervivencia(self.version) {
+                    // Mob.travel con el bloque de los pies (agua/lava).
+                    let id = self.nivel.get(
+                        self.zombis[i].e.x.floor() as i32,
+                        self.zombis[i].e.y.floor() as i32,
+                        self.zombis[i].e.z.floor() as i32,
+                    );
+                    self.zombis[i].tick_survival(
+                        &self.nivel,
+                        id == tiles::AGUA,
+                        id == tiles::LAVA,
+                    );
+                    // Mob.hurt -> die: el premio se da al morir y el mob se
+                    // queda 20 ticks tendido antes de beforeRemove.
+                    if self.zombis[i].salud <= 0 && !self.zombis[i].premiado {
+                        self.matar_mob(i);
+                    }
+                    if self.zombis[i].salud <= 0 && self.zombis[i].death_time > 20 {
+                        self.before_remove(i);
+                        self.zombis.swap_remove(i);
+                        continue;
+                    }
+                } else {
+                    self.zombis[i].tick_con(&self.nivel, Fisica::ZOMBI_LEGACY);
                 }
                 if self.zombis[i].e.z < -100.0 {
                     self.zombis.swap_remove(i);
@@ -2485,7 +2850,7 @@ impl ApplicationHandler for App {
                                     + (fy - zy).powi(2)
                                     + (fz - zz).powi(2);
                                 if d2 < 0.8 * 0.8 {
-                                    self.zombis[j].salud -= dano;
+                                    self.zombis[j].hurt(dano, None);
                                     if self.zombis[j].salud <= 0 {
                                         self.matar_mob(j);
                                     }
@@ -2554,8 +2919,14 @@ impl ApplicationHandler for App {
                     let ang = randf() * 6.283;
                     let x = self.jugador.x + ang.cos() * 14.0;
                     let y = self.jugador.y + ang.sin() * 14.0;
-                    let mut z = Zombie::new_tipo(&self.nivel, x, y, self.jugador.z + 2.0, tipo);
-                    z.e.set_pos(x, y, self.jugador.z + 2.0);
+                    let mut z = Zombie::new_tipo(
+                        &self.nivel,
+                        x,
+                        y,
+                        altura_superficie(&self.nivel, x, y) + 0.1,
+                        tipo,
+                    );
+                    z.e.set_pos(x, y, altura_superficie(&self.nivel, x, y) + 0.1);
                     self.zombis.push(z);
                     self.mob_respawn_t = 7.0;
                 }
@@ -2666,11 +3037,24 @@ impl ApplicationHandler for App {
         }
         let mut mv: Vec<[f32; 5]> = Vec::new();
         let mut mv_fondo: Vec<[f32; 5]> = Vec::new();
+        // 0.24/0.25 dibujan el modelo del jar (Mob.render + d/h, d/d, d/c, d/k);
+        // las preclasicas conservan la ruta de siempre.
+        let superv = es_supervivencia(self.version);
         for (i, z) in self.zombis.iter().enumerate() {
             if smoke && i == 0 {
-                z.vertices(a, &mut mv);
+                if superv {
+                    z.vertices_survival(a, &mut mv);
+                } else {
+                    z.vertices(a, &mut mv);
+                }
             } else if self.nivel.is_lit(z.e.x as i32, z.e.y as i32, z.e.z as i32) {
-                z.vertices(a, &mut mv);
+                if superv {
+                    z.vertices_survival(a, &mut mv);
+                } else {
+                    z.vertices(a, &mut mv);
+                }
+            } else if superv {
+                z.vertices_survival(a, &mut mv_fondo);
             } else {
                 z.vertices(a, &mut mv_fondo);
             }
@@ -2802,7 +3186,12 @@ impl ApplicationHandler for App {
             // RD_SMOKE_CAPTURA guarda un frame del arnes en screenshots/ para
             // comparar el resaltado con y sin RD_HIT_BIAS (reproduccion del
             // z-fighting). Misma camara y mismo frame en las dos capturas.
-            if smoke && std::env::var_os("RD_SMOKE_CAPTURA").is_some() && self.smoke_frames == 4
+            // La captura va en el ultimo frame del arnes (RD_SMOKE_FRAMES), no en
+            // el cuarto: asi los mobs ya tienen el cuerpo orientado y la animacion
+            // asentada.
+            if smoke
+                && std::env::var_os("RD_SMOKE_CAPTURA").is_some()
+                && self.smoke_frames + 1 == smoke_frames()
             {
                 r.pedir_captura = true;
             }
@@ -2824,17 +3213,9 @@ impl ApplicationHandler for App {
             } else {
                 r.set_hotbar(&[], 0);
             }
-            // 0.24/0.25: el bloque seleccionado se ve sostenido en primera
-            // persona. La original limpia empieza sin bloque: solo aparece
-            // cuando la barra tiene algo en la casilla seleccionada.
-            r.mano_bloque = if es_supervivencia(self.version) {
-                self.hotbar
-                    .get(self.hotbar_sel)
-                    .copied()
-                    .filter(|id| *id != 0)
-            } else {
-                None
-            };
+            // 0.24/0.25 no dibujan bloque en primera persona: el jar solo
+            // pinta la GUI (drawGui) y no tiene ItemRenderer.
+            r.mano_bloque = None;
             if es_020a(self.version) {
                 r.inventario_gris = es_021a(self.version);
                 r.set_inventario(
@@ -2849,7 +3230,7 @@ impl ApplicationHandler for App {
             w.request_redraw();
             if smoke {
                 self.smoke_frames += 1;
-                if self.smoke_frames >= SMOKE_FRAMES {
+                if self.smoke_frames >= smoke_frames() {
                     let niebla = r.chunks_fog.iter().flatten().filter(|c| c.icount > 0).count();
                     println!("SMOKE OK lit={} fog={}", mv.len(), niebla);
                     event_loop.exit();
@@ -2925,7 +3306,10 @@ mod tests {
         assert_eq!(creeper.extra.len(), 4);
         assert!(!creeper.arm0.visible && !creeper.arm1.visible);
         assert_eq!(cerdo.extra.len(), 4);
-        assert!(cerdo.escala < 1.0);
+        // d/c y d/k del jar: las cuatro patas del creeper cuelgan de y=12 y el
+        // cuerpo del cerdo va tumbado (90 grados sobre x).
+        assert_eq!(creeper.extra[0].y, 12.0);
+        assert_eq!(cerdo.cuerpo_xr, 90.0);
         // El esqueleto conserva brazos y piernas visibles, pero mas finos.
         assert!(esqueleto.arm0.visible && esqueleto.leg0.visible);
     }
@@ -3014,6 +3398,11 @@ mod tests {
         app.dano_jugador(19);
         assert_eq!(app.salud, 1);
         assert!(!app.muerto);
+        // Mob.hurt: 30 ticks de invulnerabilidad y un golpe que no quite mas vida
+        // que la ya perdida no entra (lastHealth - n >= health).
+        app.dano_jugador(3);
+        assert_eq!(app.salud, 1);
+        app.invulnerable = 0;
         app.dano_jugador(3);
         assert_eq!(app.salud, 0);
         assert!(app.muerto);
@@ -3037,8 +3426,11 @@ mod tests {
             .unwrap();
         app.zombis[i].salud = 1;
         app.golpear_mob(i);
-        assert!(app.flechas >= antes + 4 && app.flechas <= antes + 9);
         assert!(app.puntuacion >= 100);
+        // Mob.die solo da el premio; el esqueleto suelta 4-9 flechas cuando se
+        // retira 20 ticks despues (Skeleton$1.beforeRemove).
+        app.before_remove(i);
+        assert!(app.flechas >= antes + 4 && app.flechas <= antes + 9);
     }
 
     #[test]

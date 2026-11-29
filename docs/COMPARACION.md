@@ -7,7 +7,7 @@
 - **Títulos del HUD:** `0.0.20a_01`, `0.0.21a_01`, `0.0.23a_01`, `0.24_SURVIVAL_TEST_03` y `0.25_05   SURVIVAL TEST`, tomados del jar y no del id de la carpeta.
 - **HUD de 0.24/0.25:** diez corazones de 9×9, barra rápida de 182×22, fondo oliva de `gui.png`, puntuación de 0.25 arriba a la derecha y flechas en `centro+8`; fuera el contador de fps/chunks y las líneas de texto del port.
 - **Flores:** el generador de 0.24 usa centros `w*h/3000` con diez ramas de cinco pasos, no flores sueltas. Los tiles de rosa, diente de león y setas salen del `terrain.png` del jar en 0.24/0.25.
-- **Barra rápida:** el panel y los iconos se colocan dentro de las casillas, como en el original. Sigue sin dibujarse la mano en primera persona de 0.24/0.25: es la diferencia visible que queda en ese HUD.
+- **Barra rápida:** el panel y los iconos se colocan dentro de las casillas, como en el original. El fondo sigue siendo un rectángulo plano del port en vez del panel de `gui.png`, los corazones son una máscara dibujada a mano en vez del sprite de `icons.png` y el port dibuja un bloque en primera persona que 0.25 no tiene. Ver `docs/ANALISIS_0.25.md`, apartado 6.
 
 ## Lo que corrigió la 0.3.13
 
@@ -17,6 +17,7 @@
 
 - Revisión del código de cada binario (`src/bin/*.rs`), de las banderas `REC` del launcher y de las notas de release.
 - Contraste con las capturas y jars de comparación que ya están en `capturas/comparacion/` y `analisis/`.
+- El careo de `0.25_SURVIVAL_TEST` con su jar descompilado (IA, modelos, animación, HUD, nubes, sonidos y spawn, con `archivo:línea`) está en `docs/ANALISIS_0.25.md`.
 - Para las builds cuyo jar no se conserva, la referencia es la Minecraft Wiki y el motor de `c0.0.11a`, no una copia del original.
 - **Las 39 builds no se han ejecutado enteras en esta pasada ni se ha hecho una comparación fotograma a fotograma.** El careo 1:1 cubre `rd-132211` y `rd-20090515`, y las demás preclásicas heredan su mundo y su motor. Donde no hay evidencia, la tabla lo dice.
 
@@ -63,24 +64,24 @@
 | `c0.0.17a` | REC | `/setspawn`, `/spawn`, Tab y registro de chat. | La lista de jugadores muestra solo al jugador local. El comportamiento de servidor no existe. |
 | `c0.0.18a` | REC | `/teleport <x> <y> <z>` y `/tp`. | El comando original era de admin sobre otros jugadores; aquí se inventó la variante por coordenadas. |
 | `c0.0.18a_02` | REC | La fuente acepta `\`, `|`, `@` y `$`. | Solo se amplía la fuente/consola; el resto es `0.0.18a`. |
-| `c0.0.19a` | REC | Cristal, esponja, oro, barra rápida de nueve, agua/lava animadas y límite de 100 fps. | Los tiles nuevos los dibuja el port; la animación y la esponja son aproximaciones. No son texturas de Mojang. |
-| `c0.0.19a_06` | REC | Corrección del temporizador de `0.0.19a`. | Mismo contenido y mismos tiles procedurales; solo cambia el recorte de ticks. |
-| `c0.0.20a` | REC | Inventario con B, dieciséis telas, flores, setas, `/solid` y bedrock irrompible. | La UI del inventario es propia; el crecimiento de plantas y la disposición no son los del original. **Flores y setas existieron y se colocan desde el inventario, pero no generan de forma natural hasta `0.24`; el port ya no las siembra antes. Sus sprites siguen siendo pixel art del port.** El título del HUD ya es `0.0.20a_01`. Ver `docs/VERIFICACION.md`. |
+| `c0.0.19a` | REC | Cristal, esponja, oro, barra rápida de nueve, agua/lava animadas y límite de 100 fps. | Los tiles de cristal (49) y esponja (48) salen del `terrain.png` del jar, sin repintar; la animación de líquidos y la física de la esponja son aproximaciones. |
+| `c0.0.19a_06` | REC | Corrección del temporizador de `0.0.19a`. | Mismo contenido y mismas texturas del jar; solo cambia el recorte de ticks. |
+| `c0.0.20a` | REC | Inventario con B, dieciséis telas, flores, setas, `/solid` y bedrock irrompible. | La UI del inventario es propia; el crecimiento de plantas y la disposición no son los del original. **Flores y setas existieron y se colocan desde el inventario, pero no generan de forma natural hasta `0.24`; el port ya no las siembra antes. Sus sprites salen del `terrain.png` de `c0.0.20a_01` (rosa 12, diente de león 13, setas 28/29), igual que el oro (40) y las telas (64–79).** El título del HUD ya es `0.0.20a_01`. Ver `docs/VERIFICACION.md`. |
 | `c0.0.20a_02` | REC | Arreglo de transparencia del agua. | Solo cambia el alfa del agua; el resto es `0.0.20a`. |
 | `c0.0.21a` | REC | Inventario gris, andar con él abierto y auto-clic; la wiki sube el alcance de construcción a 5 bloques. | Alcance corregido a 5 bloques desde `0.21a` (3 antes, 4 en `0.24`). Interfaz propia; el título del HUD ya es `0.0.21a_01`. Ver `docs/VERIFICACION.md`. |
 | `c0.0.22a` | REC | Sonidos sintetizados al poner/romper, M silencia y lava más lenta. | Los sonidos se generan en memoria, no son los samples originales. La lava y el mezclador son aproximados. |
 | `c0.0.23a` | REC | Escape abre opciones: fps, invertir ratón, distancia y sonido. | El menú es propio. La distancia y la niebla no tienen por qué coincidir con las opciones de 2009. El HUD ya muestra `0.0.23a_01`, sin fps/chunks, y la barra rápida usa el panel oliva del jar. |
-| `0.24_SURVIVAL_TEST` | REC | Salud 20, flechas con Tab, creepers, cerdos, esqueletos, zombis, drops, puntuación, muerte, flores y setas en manchas. | La familia más simplificada: modelos, drops, IA, daño, flechas y puntuación son del port. El HUD ya coloca diez corazones, la barra oliva y el título `0.24_SURVIVAL_TEST_03`; la puntuación solo aparece al morir. **Falta la mano/bloque en primera persona del original.** No es una referencia. |
-| `0.25_SURVIVAL_TEST` | REC | Guardado, mobs más rápidos, reaparición, peleas entre monstruos, flechas moradas, setas y puntuación siempre visible. | Todo lo anterior sigue siendo aproximado. El HUD ya usa el título `0.25_05   SURVIVAL TEST`, la puntuación a la derecha, `Arrows:` en `centro+8` y el panel oliva; el no golpear a través de paredes se añadió. **Falta la mano/bloque en primera persona del original.** El conjunto no es fiel al original. |
+| `0.24_SURVIVAL_TEST` | REC | Salud 20, flechas con Tab, creepers, cerdos, esqueletos, zombis, drops, puntuación, muerte, flores y setas en manchas. | La familia más simplificada: modelos, drops, IA, daño, flechas y puntuación son del port. El HUD ya coloca diez corazones, la barra oliva y el título `0.24_SURVIVAL_TEST_03`; la puntuación solo aparece al morir. **Las pieles de zombi, esqueleto, creeper y cerdo salen de `mob/*.png` del jar; antes los cuatro usaban `char.png`.** El bloque en primera persona que dibuja el port no existe en el original. No es una referencia; ver `docs/ANALISIS_0.25.md`. |
+| `0.25_SURVIVAL_TEST` | REC | Guardado, mobs más rápidos, reaparición, peleas entre monstruos, flechas moradas, setas y puntuación siempre visible. | Todo lo anterior sigue siendo aproximado. El HUD ya usa el título `0.25_05   SURVIVAL TEST`, la puntuación a la derecha, `Arrows:` en `centro+8` y el panel oliva; el no golpear a través de paredes se añadió. **Cada mob usa su piel de `mob/*.png` del jar de 0.25 (incluido el cuerpo tumbado del cerdo en (28,8)).** El bloque en primera persona, los corazones dibujados a mano, la cruz de dos barras y los sonidos sintéticos son añadidos del port: el jar 0.25 no tiene mano, usa `gui/icons.png` y solo reproduce pasos. El conjunto no es fiel al original; ver `docs/ANALISIS_0.25.md`. |
 
 ## Los errores que se ven en las capturas
 
 1. **Lava plana en `c0.0.12a`.** Si el jar de `c0.0.13a_03` no está instalado, el fallback pinta un naranja con ruido, no el patrón rojo/amarillo del original. Se ve comparando `capturas/comparacion/original-0.0.12a.jpg` con `capturas/comparacion/port-0.0.12a.png`.
 2. **Texturas prestadas.** `0.0.15a` usa el atlas de `0.0.14a`. Las alpha privadas y varias reconstruidas usan el atlas de `0.0.11a`. `0.0.19a` en adelante usa tiles dibujados por el port.
-3. **Modelos de mobs.** Creeper, cerdo y esqueleto son geometría de cubos del port. No son los modelos ni las animaciones de 2009.
+3. **Modelos de mobs.** Creeper y cerdo usan coordenadas propias del port (cabeza/cuerpo desplazados y patas mal ancladas), la escala es 0,058333 por tipo en vez del 0,0625 fijo de `Mob.render`, y la animación usa el reloj en vez de `animStep`/`run`. El esqueleto y el humanoide sí coinciden en geometría; las pieles de los cuatro tipos salen de `mob/*.png` del jar de `0.24`/`0.25`. Detalle y líneas en `docs/ANALISIS_0.25.md`, apartados 4 y 5.
 4. **Multijugador que no existe.** `0.0.15a`–`0.0.18a_02` eran tests de red; aquí están reducidos a un jugador, con comandos adaptados o inventados.
 5. **UI y HUD propios.** El inventario, el menú de opciones, la barra rápida, la puntuación y el HUD se dibujan con el motor del port, no con la interfaz original.
-6. **Survival Test aproximado.** La IA, el daño, los drops, las flechas y la puntuación de `0.24`/`0.25` no se compararon con el comportamiento del jar original; son la parte menos fiable.
+6. **Survival Test aproximado.** El daño, los drops, las flechas y la puntuación de `0.24`/`0.25` no se compararon con el comportamiento del jar original hasta el 29-11-2026; el resultado está en `docs/ANALISIS_0.25.md`. El movimiento **no** se cotejó con `Zombie.tick`: los números de `Fisica::ZOMBI_LEGACY` (salto 0,5 al 8 %, roce 0,7, giro con ruido 0,08) son del port. En el jar, el salto es `yd = 0.42` con probabilidad 0,01, el roce de suelo es 0,6 y el giro es `yRotA = (rand-0.5)*60` al 4 % con decaimiento 0,9 (`BasicAI.java:63-69,86-90`). La persecución y la huida también son IA propia del port.
 
 ## Qué no se ha hecho
 

@@ -7,6 +7,17 @@
 // intercambiado (vertical -> z, profundidad -> y) igual que en el resto del motor.
 
 use crate::world::{BlockBox, Mundo};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Ancho en texels de la textura de pieles que tienen cargada los modelos.
+/// Por defecto una sola piel de 64x32; quien empaquete varias (el legacy junta
+/// char.png con mob/*.png) lo declara aqui para que las UV de los modelos se
+/// escalen a la tira completa.
+static ANCHO_PIEL: AtomicU32 = AtomicU32::new(64);
+
+pub fn fijar_ancho_piel(ancho: u32) {
+    ANCHO_PIEL.store(ancho, Ordering::Relaxed);
+}
 
 // ---------------------------------------------------------------- modelos
 
@@ -327,7 +338,6 @@ pub struct Zombie {
     pub e: Entity,
     pub tipo: TipoMob,
     pub salud: i32,
-    pub escala: f32,
     pub golpe_t: f32,
     pub disparo_t: f32,
     // Piezas extra para los modelos de creeper y cerdo (patas).
@@ -342,6 +352,45 @@ pub struct Zombie {
     pub time_offs: f32,
     pub speed: f32,
     pub rot_a: f32,
+    // Desplazamiento en texels de la piel de este tipo dentro de la tira de
+    // pieles (0 para char.png, 64 para mob/zombie.png, etc.).
+    pub piel: f32,
+    // Giro fijo del cuerpo (el del cerdo va tumbado en el original).
+    pub cuerpo_xr: f32,
+    // --- Mob.tick del jar (0.24/0.25) ---
+    pub anim_step: f32,
+    pub anim_step_o: f32,
+    pub run: f32,
+    pub run_o: f32,
+    /// yRot del jar en grados. El port guarda la direccion en `rot` (radianes)
+    /// con el signo contrario, asi que yaw = -rot en grados.
+    pub yaw: f32,
+    pub yaw_o: f32,
+    /// yBodyRot: el cuerpo gira hacia la direccion de avance con retardo.
+    pub yaw_cuerpo: f32,
+    pub yaw_cuerpo_o: f32,
+    pub x_rot: f32,
+    pub x_rot_o: f32,
+    pub attack_time: i32,
+    pub hurt_time: i32,
+    pub death_time: i32,
+    pub tick_count: i32,
+    // --- BasicAI / BasicAttackAI ---
+    pub xxa: f32,
+    pub yya: f32,
+    pub yrot_a: f32,
+    pub jumping: bool,
+    pub attack_delay: i32,
+    pub no_action_time: i32,
+    /// attackTarget != null en el jar.
+    pub atacando: bool,
+    pub run_speed: f32,
+    pub damage: i32,
+    pub default_look_angle: f32,
+    /// awardKillScore ya entregado (Mob.die se llama una sola vez).
+    pub premiado: bool,
+    /// invulnerableTime del Mob.hurt del jar (30 ticks).
+    pub invulnerable: i32,
 }
 
 fn caja(x: f32, y: f32, z: f32, w: i32, h: i32, d: i32, tx: f32, ty: f32) -> Cube {
@@ -382,7 +431,6 @@ impl Zombie {
             e,
             tipo: TipoMob::Zombi,
             salud: 20,
-            escala: 1.0,
             golpe_t: 0.0,
             disparo_t: 1.0,
             extra: Vec::new(),
@@ -396,16 +444,64 @@ impl Zombie {
             time_offs: randf() * 1239813.0,
             speed: 1.0,
             rot_a: (randf() + 1.0) * 0.01,
+            piel: 0.0,
+            cuerpo_xr: 0.0,
+            anim_step: 0.0,
+            anim_step_o: 0.0,
+            run: 0.0,
+            run_o: 0.0,
+            yaw: 0.0,
+            yaw_o: 0.0,
+            yaw_cuerpo: 0.0,
+            yaw_cuerpo_o: 0.0,
+            x_rot: 0.0,
+            x_rot_o: 0.0,
+            attack_time: 0,
+            hurt_time: 0,
+            death_time: 0,
+            tick_count: 0,
+            xxa: 0.0,
+            yya: 0.0,
+            yrot_a: 0.0,
+            jumping: false,
+            attack_delay: 0,
+            no_action_time: 0,
+            atacando: false,
+            run_speed: 0.7,
+            damage: 6,
+            default_look_angle: 0.0,
+            premiado: false,
+            invulnerable: 0,
         }
     }
 
     pub fn new_tipo(level: &dyn Mundo, x: f32, y: f32, z: f32, tipo: TipoMob) -> Self {
         let mut z = Self::new(level, x, y, z);
         z.tipo = tipo;
-        z.escala = match tipo {
-            TipoMob::Zombi | TipoMob::Esqueleto => 1.0,
-            TipoMob::Creeper => 1.05,
-            TipoMob::Cerdo => 0.7,
+        // BasicAI.runSpeed y defaultLookAngle de cada clase del jar.
+        z.run_speed = 0.7;
+        z.damage = 6;
+        z.default_look_angle = 0.0;
+        match tipo {
+            TipoMob::Zombi => {
+                z.run_speed = 1.0;
+                z.default_look_angle = 30.0;
+            }
+            TipoMob::Esqueleto => {
+                z.run_speed = 0.3;
+                z.damage = 8;
+                z.default_look_angle = 30.0;
+            }
+            TipoMob::Creeper => z.default_look_angle = 45.0,
+            TipoMob::Cerdo => {}
+        }
+        // Orden de la tira que empaqueta legacy/juego.rs: char.png, mob/zombie.png,
+        // mob/skeleton.png, mob/creeper.png y mob/pig.png.
+        z.piel = match tipo {
+            TipoMob::Zombi => 64.0,
+            TipoMob::Esqueleto => 128.0,
+            TipoMob::Creeper => 192.0,
+            TipoMob::Cerdo => 256.0,
         };
         z.extra.clear();
         match tipo {
@@ -425,30 +521,34 @@ impl Zombie {
                 z.leg1.set_pos(2.0, 12.0, 0.0);
             }
             TipoMob::Creeper => {
-                // Creeper: cuerpo alto, cabeza grande y cuatro patas cortas.
-                z.head = caja(-4.0, -2.0, -4.0, 8, 8, 8, 0.0, 0.0);
-                z.body = caja(-4.0, 6.0, -2.0, 8, 12, 4, 16.0, 16.0);
+                // d/c del jar: la misma cabeza y el mismo cuerpo que el humanoide
+                // y cuatro patas de 4x6x4 en (-2,12,±4).
+                z.head = caja(-4.0, -8.0, -4.0, 8, 8, 8, 0.0, 0.0);
+                z.body = caja(-4.0, 0.0, -2.0, 8, 12, 4, 16.0, 16.0);
                 z.arm0.visible = false;
                 z.arm1.visible = false;
                 z.leg0.visible = false;
                 z.leg1.visible = false;
-                for (x, zz) in [(-3.0, -3.0), (3.0, -3.0), (-3.0, 3.0), (3.0, 3.0)] {
+                for (x, zz) in [(-2.0, 4.0), (2.0, 4.0), (-2.0, -4.0), (2.0, -4.0)] {
                     let mut pata = caja(-2.0, 0.0, -2.0, 4, 6, 4, 0.0, 16.0);
-                    pata.set_pos(x, 18.0, zz);
+                    pata.set_pos(x, 12.0, zz);
                     z.extra.push(pata);
                 }
             }
             TipoMob::Cerdo => {
-                // Cerdo: cuerpo tumbado, hocico delante y cuatro patas.
-                z.head = caja(-4.0, -4.0, -4.0, 8, 8, 8, 0.0, 0.0);
-                z.head.set_pos(0.0, 10.0, -8.0);
-                z.body = caja(-5.0, -4.0, -8.0, 10, 8, 16, 16.0, 16.0);
-                z.body.set_pos(0.0, 14.0, 0.0);
+                // d/k del jar: hocico en (-4,-4,-8) sobre (0,12,-6) y cuerpo de
+                // 10x16x8 en (-5,-10,-7) girado 90 grados sobre x, con la piel en
+                // (28,8). Las cuatro patas van en (∓3,18,7) y (∓3,18,-5).
+                z.head = caja(-4.0, -4.0, -8.0, 8, 8, 8, 0.0, 0.0);
+                z.head.set_pos(0.0, 12.0, -6.0);
+                z.body = caja(-5.0, -10.0, -7.0, 10, 16, 8, 28.0, 8.0);
+                z.body.set_pos(0.0, 11.0, 2.0);
+                z.cuerpo_xr = 90.0;
                 z.arm0.visible = false;
                 z.arm1.visible = false;
                 z.leg0.visible = false;
                 z.leg1.visible = false;
-                for (x, zz) in [(-3.0, -6.0), (3.0, -6.0), (-3.0, 6.0), (3.0, 6.0)] {
+                for (x, zz) in [(-3.0, 7.0), (3.0, 7.0), (-3.0, -5.0), (3.0, -5.0)] {
                     let mut pata = caja(-2.0, 0.0, -2.0, 4, 6, 4, 0.0, 16.0);
                     pata.set_pos(x, 18.0, zz);
                     z.extra.push(pata);
@@ -494,6 +594,240 @@ impl Zombie {
         }
     }
 
+    /// Mob.hurt del jar: 30 ticks de invulnerabilidad, hurtTime 10 y empuje de
+    /// 0.4 alejando al mob de quien le pega (el salto va limitado a 0.4).
+    pub fn hurt(&mut self, n: i32, desde: Option<(f32, f32)>) {
+        if self.salud <= 0 {
+            return;
+        }
+        if self.invulnerable as f32 > 30.0 / 2.0 {
+            return;
+        }
+        self.invulnerable = 30;
+        self.salud -= n;
+        self.hurt_time = 10;
+        self.no_action_time = 0;
+        if let Some((dx, dy)) = desde {
+            let l = (dx * dx + dy * dy).sqrt().max(0.001);
+            self.e.xd = self.e.xd / 2.0 - dx / l * 0.4;
+            self.e.yd = self.e.yd / 2.0 - dy / l * 0.4;
+            self.e.zd = (self.e.zd / 2.0 + 0.4).min(0.4);
+        }
+    }
+
+    /// Mob.tick + Mob.travel de 0.24/0.25 con la IA ya decidida por el juego
+    /// (xxa/yya/jumping son los de BasicAI). `agua`/`lava` salen del bloque en
+    /// los pies del mob. Deja animStep, run y yBodyRot como el jar.
+    pub fn tick_survival(&mut self, level: &dyn Mundo, agua: bool, lava: bool) {
+        self.e.tick_prev();
+        if self.invulnerable > 0 {
+            self.invulnerable -= 1;
+        }
+        if self.attack_time > 0 {
+            self.attack_time -= 1;
+        }
+        if self.hurt_time > 0 {
+            self.hurt_time -= 1;
+        }
+        if self.salud <= 0 {
+            self.death_time += 1;
+        }
+        self.anim_step_o = self.anim_step;
+        self.yaw_cuerpo_o = self.yaw_cuerpo;
+        self.x_rot_o = self.x_rot;
+        self.yaw_o = self.yaw;
+        self.tick_count += 1;
+        self.yaw = -self.rot.to_degrees();
+
+        // BasicAI.tick: el impulso de salto va antes de travel.
+        if self.jumping {
+            if agua || lava {
+                self.e.zd += 0.04;
+            } else if self.e.on_ground {
+                self.e.zd = 0.42;
+            }
+        }
+        self.xxa *= 0.98;
+        self.yya *= 0.98;
+        self.yrot_a *= 0.9;
+
+        // Entity.moveRelative con la direccion de este port: avanzar es
+        // (sin rot, cos rot) y el lateral (cos rot, -sin rot).
+        let (sr, cr) = self.rot.sin_cos();
+        let d = if agua || lava {
+            0.02
+        } else if self.e.on_ground {
+            0.1
+        } else {
+            0.02
+        };
+        self.e.xd += (self.xxa * cr + self.yya * sr) * d;
+        self.e.yd += (self.yya * cr - self.xxa * sr) * d;
+        let (xd, yd, zd) = (self.e.xd, self.e.yd, self.e.zd);
+        self.e.mover(xd, yd, zd, level);
+        if agua {
+            self.e.xd *= 0.8;
+            self.e.yd *= 0.8;
+            self.e.zd = self.e.zd * 0.8 - 0.02;
+        } else if lava {
+            self.e.xd *= 0.5;
+            self.e.yd *= 0.5;
+            self.e.zd = self.e.zd * 0.5 - 0.02;
+        } else {
+            self.e.xd *= 0.91;
+            self.e.yd *= 0.91;
+            self.e.zd = self.e.zd * 0.98 - 0.08;
+            if self.e.on_ground {
+                self.e.xd *= 0.6;
+                self.e.yd *= 0.6;
+            }
+        }
+
+        // Cola de Mob.tick: animStep, run y yBodyRot.
+        let dx = self.e.x - self.e.xo;
+        let dz = self.e.y - self.e.yo;
+        let dist = (dx * dx + dz * dz).sqrt();
+        let mut cuerpo = self.yaw_cuerpo;
+        let mut paso = 0.0;
+        let mut objetivo = 0.0;
+        if dist > 0.05 {
+            objetivo = 1.0;
+            paso = dist * 3.0;
+            cuerpo = -(dx.atan2(dz).to_degrees());
+        }
+        if !self.e.on_ground {
+            objetivo = 0.0;
+        }
+        self.run += (objetivo - self.run) * 0.3;
+        let mut d2 = normaliza_angulo(cuerpo - self.yaw_cuerpo);
+        self.yaw_cuerpo += d2 * 0.1;
+        let mut d3 = normaliza_angulo(self.yaw - self.yaw_cuerpo);
+        let girado = d3 < -90.0 || d3 >= 90.0;
+        d3 = d3.clamp(-75.0, 75.0);
+        self.yaw_cuerpo = self.yaw - d3;
+        self.yaw_cuerpo += d3 * 0.1;
+        if girado {
+            paso = -paso;
+        }
+        self.anim_step += paso;
+    }
+
+    /// Pose del modelo tal como la calculan d/h (humanoide), d/d (zombi y
+    /// esqueleto con los brazos al frente), d/c (creeper) y d/k (cerdo). Las
+    /// rotaciones salen en grados, que es lo que esperan rot_x/rot_y_/rot_z.
+    fn piezas_survival(
+        &self,
+        anim: f32,
+        run: f32,
+        tick: f32,
+        ataque: f32,
+        yaw: f32,
+        yaw_cuerpo: f32,
+        x_rot: f32,
+    ) -> Vec<(&Cube, (f32, f32, f32))> {
+        let pi = std::f32::consts::PI;
+        let giro = |r: f32| r.to_degrees();
+        let cabeza = (x_rot, yaw - yaw_cuerpo, 0.0f32);
+        let mut v: Vec<(&Cube, (f32, f32, f32))> = Vec::new();
+        match self.tipo {
+            TipoMob::Zombi | TipoMob::Esqueleto => {
+                // d/d: brazos al frente; `a` es attackTime/5.
+                let s1 = (ataque * pi).sin();
+                let s2 = ((1.0 - (1.0 - ataque) * (1.0 - ataque)) * pi).sin();
+                let brazo = -1.5707964 - (s1 * 1.2 - s2 * 0.4);
+                let brazo_y = -(0.1 - s1 * 0.6);
+                let vaiven = (tick * 0.09).cos() * 0.05 + 0.05;
+                let cabeceo = (tick * 0.067).sin() * 0.05;
+                v.push((&self.head, cabeza));
+                v.push((&self.body, (self.cuerpo_xr, 0.0, 0.0)));
+                v.push((
+                    &self.arm0,
+                    (giro(brazo + cabeceo), giro(brazo_y), giro(vaiven)),
+                ));
+                v.push((
+                    &self.arm1,
+                    (giro(brazo - cabeceo), giro(-brazo_y), giro(-vaiven)),
+                ));
+                v.push((&self.leg0, (giro((anim * 0.6662).cos() * 1.4 * run), 0.0, 0.0)));
+                v.push((
+                    &self.leg1,
+                    (giro((anim * 0.6662 + pi).cos() * 1.4 * run), 0.0, 0.0),
+                ));
+            }
+            TipoMob::Creeper => {
+                v.push((&self.head, cabeza));
+                v.push((&self.body, (0.0, 0.0, 0.0)));
+                for (i, pata) in self.extra.iter().enumerate() {
+                    let fase = if i < 2 { 0.0 } else { pi };
+                    v.push((pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0)));
+                }
+            }
+            TipoMob::Cerdo => {
+                v.push((&self.head, cabeza));
+                v.push((&self.body, (self.cuerpo_xr, 0.0, 0.0)));
+                for (i, pata) in self.extra.iter().enumerate() {
+                    // d y g con cos(anim), e y f con cos(anim + pi).
+                    let fase = if i == 0 || i == 3 { 0.0 } else { pi };
+                    v.push((pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0)));
+                }
+            }
+        }
+        v
+    }
+
+    /// Mob.render del jar: escala 0.0625, bob de -|cos(anim*0.6662)|*5*run-23,
+    /// giro 180-yBodyRot y cabeza con yRot-yBodyRot.
+    pub fn vertices_survival(&self, a: f32, out: &mut Vec<[f32; 5]>) {
+        let size = 0.0625f32;
+        let ancho_piel = ANCHO_PIEL.load(Ordering::Relaxed) as f32;
+        let lerp = |o: f32, n: f32| o + (n - o) * a;
+        let yaw = lerp_angulo(self.yaw_o, self.yaw, a);
+        let yaw_cuerpo = lerp_angulo(self.yaw_cuerpo_o, self.yaw_cuerpo, a);
+        let x_rot = lerp(self.x_rot_o, self.x_rot);
+        let run = lerp(self.run_o, self.run);
+        let anim = lerp(self.anim_step_o, self.anim_step);
+        let tick = self.tick_count as f32 + a;
+        let ataque = ((self.attack_time as f32 - (1.0 - a)).max(0.0)) / 5.0;
+        let yy = -((anim * 0.6662).cos().abs()) * 5.0 * run - 23.0;
+        // Pig.heightOffset es 1.72 (los demas 1.62), asi que el cerdo se dibuja
+        // 0.1 bloques mas alto sobre sus pies.
+        let subida = if self.tipo == TipoMob::Cerdo { 0.1 } else { 0.0 };
+        let px = self.e.xo + (self.e.x - self.e.xo) * a;
+        let py = self.e.yo + (self.e.y - self.e.yo) * a;
+        let pz = self.e.zo + (self.e.z - self.e.zo) * a + subida;
+        let rot_y = (180.0 - yaw_cuerpo).to_radians();
+        let (sr, cr) = rot_y.sin_cos();
+        let piezas = self.piezas_survival(anim, run, tick, ataque, yaw, yaw_cuerpo, x_rot);
+        for (cube, (xr, yr, zr)) in piezas.iter() {
+            if !cube.visible {
+                continue;
+            }
+            for poly in cube.polygons.iter() {
+                for idx in [0usize, 1, 2, 0, 2, 3] {
+                    let v = poly.vertices[idx];
+                    let (ax, ay, az) = rot_x(v.pos, *xr);
+                    let (bx, by, bz) = rot_y_(ax, ay, az, *yr);
+                    let (cx, cy, cz) = rot_z(bx, by, bz, *zr);
+                    let mx = cx + cube.x;
+                    let my = cy + cube.y;
+                    let mz = cz + cube.z;
+                    let sx = mx * size;
+                    let sd = mz * size;
+                    let su = -(my + yy) * size;
+                    let rx = sx * cr + sd * sr;
+                    let rd = -sx * sr + sd * cr;
+                    out.push([
+                        px + rx,
+                        pz + su,
+                        py + rd,
+                        (v.u + self.piel) / ancho_piel,
+                        v.v / 32.0,
+                    ]);
+                }
+            }
+        }
+    }
+
     // Vertices (pos + uv) del modelo en coordenadas de mundo, con la animacion
     // del original y la interpolacion `a` entre el tick anterior y el actual.
     pub fn vertices(&self, a: f32, out: &mut Vec<[f32; 5]>) {
@@ -504,7 +838,10 @@ impl Zombie {
     /// Igual que `vertices`, pero con el tiempo de animacion fijado. Se usa en
     /// el arnes de careo para comparar la misma pose contra el original.
     pub fn vertices_at(&self, time: f64, a: f32, out: &mut Vec<[f32; 5]>) {
-        let size = 0.058333334f32 * self.escala;
+        // rd-132328 escala el modelo por 0.058333334; Mob.render del 0.25 usa
+        // 0.0625 fijo para todos los tipos (Mob.java:221).
+        let size = 0.058333334f32;
+        let ancho_piel = ANCHO_PIEL.load(Ordering::Relaxed) as f32;
         let yy = (-((time * 0.6662).sin().abs()) as f32) * 5.0 - 23.0;
         let px = self.e.xo + (self.e.x - self.e.xo) * a;
         let py = self.e.yo + (self.e.y - self.e.yo) * a;
@@ -531,7 +868,7 @@ impl Zombie {
 
         let mut piezas: Vec<(&Cube, (f32, f32, f32))> = vec![
             (&self.head, (head_xr, head_yr, 0.0)),
-            (&self.body, (0.0, 0.0, 0.0)),
+            (&self.body, (self.cuerpo_xr, 0.0, 0.0)),
             (&self.arm0, (arm0_xr, 0.0, arm0_zr)),
             (&self.arm1, (arm1_xr, 0.0, arm1_zr)),
             (&self.leg0, (leg0_xr, 0.0, 0.0)),
@@ -564,11 +901,27 @@ impl Zombie {
                     let su = -(my + yy) * size;
                     let rx = sx * cr + sd * sr;
                     let rd = -sx * sr + sd * cr;
-                    out.push([px + rx, pz + su, py + rd, v.u / 64.0, v.v / 32.0]);
+                    out.push([px + rx, pz + su, py + rd, (v.u + self.piel) / ancho_piel, v.v / 32.0]);
                 }
             }
         }
     }
+}
+
+// Angulos del jar: se llevan al rango (-180, 180] para interpolar por el lado
+// corto, como los bucles while de Mob.tick.
+fn normaliza_angulo(mut d: f32) -> f32 {
+    while d < -180.0 {
+        d += 360.0;
+    }
+    while d >= 180.0 {
+        d -= 360.0;
+    }
+    d
+}
+
+fn lerp_angulo(o: f32, n: f32, a: f32) -> f32 {
+    o + normaliza_angulo(n - o) * a
 }
 
 fn rot_x(p: Vec3, deg: f32) -> (f32, f32, f32) {
