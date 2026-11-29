@@ -453,6 +453,51 @@ impl Nivel {
         None
     }
 
+    /// Level.getHighestTile de 0.25: la cota del primer bloque que no es aire
+    /// ni liquido de la columna (el jar lo llama material `a`), o 0 si la
+    /// columna esta vacia.
+    pub fn get_highest_tile(&self, x: i32, y: i32) -> i32 {
+        match self.altura_superficie(x, y) {
+            Some(z) => z + 1,
+            None => 0,
+        }
+    }
+
+    /// Level.findSpawn de 0.25: punto al azar en la mitad central del mapa,
+    /// encima del bloque mas alto de esa columna y solo si queda por encima
+    /// del agua; se repite mientras la columna siga inundada. Devuelve
+    /// (x, altura, y) con la altura del jar (el centro del cuerpo).
+    ///
+    /// El intento 10000 deja -100 sin mirar si esta seco: en el bytecode del
+    /// jar el contador se compara con 10000 y se guarda -100 justo antes del
+    /// `fcmpg` contra getWaterLevel, asi que el corte no es "no habia sitio"
+    /// sino 10000 vueltas. Entity.resetPos ya no sube desde ahi.
+    pub fn find_spawn(&self) -> (i32, i32, i32) {
+        let (ancho, alto) = (self.ancho as i32, self.alto as i32);
+        // El jar usa un Random nuevo (hora del sistema), no el del generador.
+        let semilla = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(0);
+        let mut rnd = perlin::JavaRandom::new(semilla);
+        let medio_x = (ancho / 2).max(1);
+        let medio_y = (alto / 2).max(1);
+        let (mut sx, mut sy) = (ancho / 4, alto / 4);
+        for intento in 1..=10_000 {
+            sx = rnd.next_int(medio_x) + ancho / 4;
+            sy = rnd.next_int(medio_y) + alto / 4;
+            let sz = self.get_highest_tile(sx, sy);
+            // Orden del jar: el corte de 10000 va antes de la prueba del agua.
+            if intento == 10_000 {
+                return (sx, -100, sy);
+            }
+            if (sz as f32) > SEA_LEVEL as f32 {
+                return (sx, sz, sy);
+            }
+        }
+        (sx, -100, sy)
+    }
+
     /// Playas: la arena aparece en la orilla, a la altura del mar. La grava
     /// forma algunos bancos sueltos, como en las capturas de la version.
     fn sembrar_playas(&mut self, seed: i64, grava_sumergida: bool) {
@@ -1640,6 +1685,45 @@ mod tests_012 {
             }
         }
         assert!(copas > 0, "la copa superior debe ser un 3x3 completo");
+    }
+
+    #[test]
+    fn el_spawn_de_la_025_sale_de_find_spawn() {
+        // getHighestTile es la cota del primer hueco encima del suelo: el agua
+        // no cuenta como suelo y una columna vacia da 0, como el jar.
+        let mut n = Nivel::nuevo_vacio(3, 64, 64, 32);
+        for x in 0..64 {
+            for y in 0..64 {
+                n.set(x, y, 8, tiles::TIERRA);
+            }
+        }
+        assert_eq!(n.get_highest_tile(10, 10), 9);
+        n.set(10, 10, 9, tiles::AGUA);
+        assert_eq!(n.get_highest_tile(10, 10), 9);
+        n.set(10, 10, 8, tiles::AIRE);
+        assert_eq!(n.get_highest_tile(10, 10), 0);
+
+        // Un mapa generado: el punto cae en el cuarto central y nunca por
+        // debajo del nivel del mar (findSpawn repite hasta encontrar seco).
+        let mut m = generar(11);
+        for _ in 0..20 {
+            let (x, z, y) = m.find_spawn();
+            assert!(x >= WIDTH as i32 / 4 && x < (WIDTH as i32 * 3) / 4);
+            assert!(y >= HEIGHT as i32 / 4 && y < (HEIGHT as i32 * 3) / 4);
+            assert!(z > SEA_LEVEL);
+            assert_eq!(m.get_highest_tile(x, y), z);
+        }
+
+        // Con la mitad central inundada no hay sitio seco y deja -100.
+        for x in WIDTH as i32 / 4..(WIDTH as i32 * 3) / 4 {
+            for y in HEIGHT as i32 / 4..(HEIGHT as i32 * 3) / 4 {
+                for z in 0..DEPTH as i32 {
+                    m.set(x, y, z, tiles::AGUA);
+                }
+            }
+        }
+        let (_, z, _) = m.find_spawn();
+        assert_eq!(z, -100);
     }
 
 }

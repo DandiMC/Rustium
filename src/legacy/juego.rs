@@ -677,6 +677,35 @@ impl Jugador {
         };
     }
 
+    /// Entity.resetPos con el punto de Level.findSpawn: x e y (fondo) al
+    /// centro del bloque y la altura subiendo bloque a bloque hasta que la
+    /// caja no choque con nada. La altura del jar es el centro del cuerpo; el
+    /// ojo del port va 0.72 por encima del centro (1.62 - 0.9).
+    fn nacer_en(&mut self, nivel: &Nivel, sx: i32, sy: i32, sz: i32) {
+        let (px, py) = (sx as f32 + 0.5, sz as f32 + 0.5);
+        if sy <= 0 {
+            // findSpawn devuelve -100 cuando no hay sitio seco: el jar deja al
+            // jugador donde estaba (el origen del Entity) sin subir.
+            self.set_pos(0.5, 0.5, 0.72);
+        } else {
+            let mut z = sy as f32 + 0.72;
+            loop {
+                self.set_pos(px, py, z);
+                if nivel.cubes(&self.bb).is_empty() {
+                    break;
+                }
+                z += 1.0;
+            }
+        }
+        self.xo = self.x;
+        self.yo = self.y;
+        self.zo = self.z;
+        self.xd = 0.0;
+        self.yd = 0.0;
+        self.zd = 0.0;
+        self.on_ground = false;
+    }
+
     /// Player.die del jar: el cuerpo pasa a 0.2 x 0.2 (setSize), heightOffset
     /// 0.1, setPos con la posicion actual (la caja queda centrada en el ojo),
     /// salto de 0.1 y empujon de 0.1 en contra del agresor.
@@ -1086,6 +1115,16 @@ impl App {
         }
         let (ancho_mundo, alto_mundo, fondo_mundo) = (nivel.ancho, nivel.alto, nivel.fondo);
         let mut jugador = Jugador::new(ancho_mundo, alto_mundo, fondo_mundo);
+        // 0.24/0.25: el spawn sale de Level.findSpawn() (mitad central, encima
+        // del bloque mas alto y fuera del agua) y no del punto al azar viejo.
+        // RD_POS y RD_SPAWN siguen mandando en el arnes de capturas.
+        if supervivencia
+            && std::env::var_os("RD_POS").is_none()
+            && std::env::var_os("RD_SPAWN").is_none()
+        {
+            let (sx, sy, sz) = nivel.find_spawn();
+            jugador.nacer_en(&nivel, sx, sy, sz);
+        }
         let spawn = (jugador.x, jugador.y, jugador.z);
         if supervivencia && !sin_zombis && std::env::var_os("RD_SMOKE_FOTO").is_some() {
             // Escena de captura del arnes (solo RD_SMOKE_FOTO): busca una
@@ -2276,34 +2315,48 @@ impl App {
         }
     }
 
+    /// Inventory.removeResource: resta una unidad de la casilla del bloque y
+    /// la deja vacia al llegar a cero. Sin unidades devuelve false.
+    fn inv_quitar(&mut self, id: u8) -> bool {
+        let Some(i) = self.inv_slot(id) else {
+            return false;
+        };
+        self.inv_count[i] -= 1;
+        if self.inv_count[i] <= 0 {
+            self.inv_count[i] = 0;
+            self.inv_slots[i] = -1;
+        }
+        // `bloques` es el espejo que usan la HUD vieja y los tests: se mantiene
+        // a la par del inventario de 0.24/0.25.
+        self.bloques[id as usize] = self.bloques[id as usize].saturating_sub(1);
+        self.sincronizar_barra();
+        true
+    }
+
     /// Coloca el bloque elegido. La esponja de 0.0.19a chupa el agua de un
     /// cubo de 5x5x5 y desaparece; si no hay agua, se queda puesta.
     fn colocar(&mut self, x: i32, y: i32, z: i32) -> bool {
-        if es_supervivencia(self.version) && self.bloques[self.pintura as usize] == 0 {
-            self.chat(format!(
-                "No tienes {}.",
-                tiles::nombre(self.pintura)
-            ));
+        let id = self.pintura;
+        if id == tiles::AIRE {
             return false;
         }
-        if self.pintura == tiles::ESPONJA {
+        // 0.24/0.25: SurvivalMode.a(int) saca el bloque del inventario antes de
+        // tocar el nivel (l.java:941) y sin unidades no se coloca nada. La
+        // barra lee inv_slots/inv_count, no el contador global de `bloques`.
+        if es_supervivencia(self.version) && !self.inv_quitar(id) {
+            self.chat(format!("No tienes {}.", tiles::nombre(id)));
+            return false;
+        }
+        if id == tiles::ESPONJA {
             let n = self.nivel.absorber_esponja(x, y, z);
             if n > 0 {
                 self.chat(format!("La esponja absorbe {n} bloques de agua."));
-                if es_supervivencia(self.version) {
-                    self.bloques[self.pintura as usize] =
-                        self.bloques[self.pintura as usize].saturating_sub(1);
-                }
                 sonar_colocar(self.sonido && !es_supervivencia(self.version));
                 return true;
             }
         }
-        let puesto = self.nivel.set(x, y, z, self.pintura);
+        let puesto = self.nivel.set(x, y, z, id);
         if puesto {
-            if es_supervivencia(self.version) {
-                self.bloques[self.pintura as usize] =
-                    self.bloques[self.pintura as usize].saturating_sub(1);
-            }
             sonar_colocar(self.sonido && !es_supervivencia(self.version));
         }
         puesto
@@ -2318,7 +2371,13 @@ impl App {
             return false;
         }
         if self.nivel.set(x, y, z, tiles::AIRE) {
-            particula::destruir(tiles::textura_particula(id), x, y, z, &mut self.particulas);
+            // 0.24/0.25 no emite particulas al romper: Tile.a(Level,x,y,z,
+            // ParticleEngine) y su variante de caras no tienen llamadores en el
+            // jar; solo la explosion del creeper crea particulas. Las builds
+            // anteriores conservan las 64 de siempre.
+            if !es_supervivencia(self.version) {
+                particula::destruir(tiles::textura_particula(id), x, y, z, &mut self.particulas);
+            }
             if es_supervivencia(self.version) && id != tiles::AIRE {
                 // Tile.e: el Item aparece en un punto al azar dentro del bloque
                 // (f4/f5/f3 = rand*0.7 + 0.15).
@@ -4246,8 +4305,11 @@ mod tests {
             (app.jugador.z.floor() as i32 - 1).clamp(1, 62),
         );
         app.items.clear();
+        app.particulas.clear();
         app.nivel.set(x, y, z, tiles::PIEDRA);
         assert!(app.romper(x, y, z));
+        // 0.25 no emite particulas al romper (solo la explosion del creeper).
+        assert!(app.particulas.is_empty());
         let it = app.items.iter().find(|i| i.recurso == tiles::PIEDRA).unwrap();
         // Tile.e: el Item nace en un punto al azar dentro del bloque, nunca en
         // el centro fijo ni fuera de la casilla (0.15 .. 0.85).
@@ -4257,6 +4319,38 @@ mod tests {
         // La caja mide 0.25 y el item no ha volado todavia.
         assert!((it.caja().z1 - it.caja().z0 - 0.25).abs() < 1e-3);
         assert_eq!(it.tomando, -1);
+    }
+
+    #[test]
+    fn colocar_gasta_la_unidad_del_inventario() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        // Aire sobre una columna alta del centro, lejos del agua y del spawn.
+        let (x, y, z) = (128, 128, 58);
+        app.nivel.set(x, y, z, tiles::AIRE);
+        app.nivel.set(x, y + 1, z, tiles::AIRE);
+        app.nivel.set(x, y + 2, z, tiles::AIRE);
+        // SurvivalMode.a(int): sin unidades el setTile ni se llama.
+        assert!(!app.colocar(x, y, z));
+        assert_eq!(app.nivel.get(x, y, z), tiles::AIRE);
+        // Dos tablones recogidos: uno por casilla en el inventario.
+        app.bloques[tiles::MADERA as usize] = 2;
+        assert_eq!(app.inv_add(tiles::MADERA), Some(0));
+        app.inv_count[0] = 2;
+        app.hotbar_sel = 0;
+        app.sincronizar_barra();
+        assert!(app.colocar(x, y, z));
+        assert_eq!(app.nivel.get(x, y, z), tiles::MADERA);
+        assert_eq!(app.inv_count[0], 1);
+        assert_eq!(app.bloques[tiles::MADERA as usize], 1);
+        assert!(app.colocar(x, y + 1, z));
+        assert_eq!(app.nivel.get(x, y + 1, z), tiles::MADERA);
+        // Inventory.removeResource deja la casilla vacia al llegar a cero y
+        // getSelected pasa a -1: ya no hay bloque en la mano.
+        assert_eq!(app.inv_count[0], 0);
+        assert_eq!(app.inv_slots[0], -1);
+        assert_eq!(app.pintura, tiles::AIRE);
+        assert!(!app.colocar(x, y + 2, z));
+        assert_eq!(app.nivel.get(x, y + 2, z), tiles::AIRE);
     }
 
     #[test]
