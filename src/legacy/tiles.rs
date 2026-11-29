@@ -64,8 +64,21 @@ pub fn usar_atlas_014() {
     ATLAS_014.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 0.24/0.25 sobre el atlas de 0.0.14a, con dos tiles movidos: el agua esta en
+/// el 14 (el 13 es el diente de leon, de ahi la flor) y la lava en el 30. Lo
+/// dice el jar: g.java pone W=14 para el agua y 30 para la lava.
+static ATLAS_025: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn usar_atlas_025() {
+    ATLAS_025.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn atlas_014() -> bool {
     ATLAS_014.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn atlas_025() -> bool {
+    ATLAS_025.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn es_liquido(id: u8) -> bool {
@@ -77,16 +90,21 @@ pub fn es_liquido(id: u8) -> bool {
 /// (En nuestro motor: 0 = abajo, 1 = arriba, 2/3 = los dos lados del eje y,
 /// 4/5 = los dos lados del eje x.)
 pub fn textura(id: u8, cara: usize) -> u32 {
-    textura_en_atlas(id, cara, atlas_014())
+    textura_en_atlas(id, cara, atlas_014(), atlas_025())
 }
 
 /// Igual que `textura`, pero con el atlas elegido por el llamante. Existe para
 /// poder probar las dos disposiciones sin depender del estado global.
 pub fn textura_con(id: u8, cara: usize, atlas014: bool) -> u32 {
-    textura_en_atlas(id, cara, atlas014)
+    textura_en_atlas(id, cara, atlas014, false)
 }
 
-pub fn textura_en_atlas(id: u8, cara: usize, atlas014: bool) -> u32 {
+/// Igual que `textura_con`, con el atlas de 0.24/0.25 (agua en el 14).
+pub fn textura_con_025(id: u8, cara: usize) -> u32 {
+    textura_en_atlas(id, cara, true, true)
+}
+
+pub fn textura_en_atlas(id: u8, cara: usize, atlas014: bool, atlas025: bool) -> u32 {
     match id {
         PIEDRA => 1,
         CESPED => match cara {
@@ -99,7 +117,13 @@ pub fn textura_en_atlas(id: u8, cara: usize, atlas014: bool) -> u32 {
         MADERA => 4,
         ARBUSTO => 15,
         BEDROCK => if atlas014 { 17 } else { 7 },
-        AGUA => if atlas014 { 13 } else { 8 },
+        AGUA => if atlas025 {
+            14
+        } else if atlas014 {
+            13
+        } else {
+            8
+        },
         LAVA => if atlas014 { 30 } else { 9 },
         ARENA => 18,
         GRAVA => 19,
@@ -376,6 +400,17 @@ mod tests {
         assert!(!solido(DENTELEON));
         assert!(!bloquea_luz(ROSA));
         assert!(pintable(CRISTAL) && pintable(TELA_ROSA) && pintable(CHAMPINON_ROJO));
+    }
+
+    #[test]
+    fn la_025_mueve_el_agua_al_tile_14() {
+        // g.java de 0.25: W = 14 para el agua y 30 para la lava; el 13 es el
+        // diente de leon. Con el atlas de 0.0.14a el agua estaba en el 13.
+        assert_eq!(textura_con_025(AGUA, 1), 14);
+        assert_eq!(textura_con_025(LAVA, 1), 30);
+        assert_eq!(textura_con_025(BEDROCK, 1), 17);
+        assert_eq!(textura_con(AGUA, 1, true), 13);
+        assert_eq!(textura_con(DENTELEON, 1, true), 13);
     }
 
     #[test]

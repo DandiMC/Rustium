@@ -1,4 +1,4 @@
-; Rustium installer -- Inno Setup 6 script.
+﻿; Rustium installer -- Inno Setup 6 script.
 ;
 ; Build it with:  installer\build.ps1
 ; (or:  "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\rustium.iss)
@@ -11,7 +11,7 @@
 ; also where the launcher keeps its config (lang=...) and downloaded updates.
 
 #define MyAppName "Rustium"
-#define MyAppVersion "0.3.15"
+#define MyAppVersion "0.3.16"
 #define MyAppPublisher "DandiMC"
 #define MyAppExeName "Rustium.exe"
 
@@ -58,6 +58,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; Keep the `pequeno` profile build in target\x86_64-pc-windows-gnu\pequeno\ before compiling.
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\rustium.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\rubydung-rs.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Novedades locales: el launcher lee news.txt de su carpeta y las suma al
+; historial (una tarjeta por idioma y noticia).
+Source: "..\dist\news.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; One exe per pre-classic build, so the picker can start any of them.
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\rd131655.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\rd132328.exe"; DestDir: "{app}"; Flags: ignoreversion

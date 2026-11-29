@@ -384,6 +384,8 @@ pub struct Zombie {
     pub no_action_time: i32,
     /// attackTarget != null en el jar.
     pub atacando: bool,
+    /// Identidad del `attackTarget` cuando es otro mob (None = el jugador).
+    pub objetivo: Option<u32>,
     pub run_speed: f32,
     pub damage: i32,
     pub default_look_angle: f32,
@@ -391,7 +393,17 @@ pub struct Zombie {
     pub premiado: bool,
     /// invulnerableTime del Mob.hurt del jar (30 ticks).
     pub invulnerable: i32,
+    /// lastHealth del jar: salud antes del primer golpe de la racha. Durante
+    /// la invulnerabilidad, un golpe mayor sigue quitando vida desde aqui.
+    pub last_health: i32,
+    /// airSupply del jar: 300 ticks bajo el agua y luego 2 de dano por tick.
+    pub air_supply: i32,
+    /// Identidad estable del mob para que las flechas no le den a su dueno.
+    pub id: u32,
 }
+
+/// Contador de identificadores de mob (el jar compara entidades por identidad).
+static SIGUIENTE_MOB: AtomicU32 = AtomicU32::new(1);
 
 fn caja(x: f32, y: f32, z: f32, w: i32, h: i32, d: i32, tx: f32, ty: f32) -> Cube {
     let mut c = Cube::new(tx, ty);
@@ -467,11 +479,15 @@ impl Zombie {
             attack_delay: 0,
             no_action_time: 0,
             atacando: false,
+            objetivo: None,
             run_speed: 0.7,
             damage: 6,
             default_look_angle: 0.0,
             premiado: false,
             invulnerable: 0,
+            last_health: 0,
+            air_supply: 300,
+            id: SIGUIENTE_MOB.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -490,7 +506,8 @@ impl Zombie {
             TipoMob::Esqueleto => {
                 z.run_speed = 0.3;
                 z.damage = 8;
-                z.default_look_angle = 30.0;
+                // AI.defaultLookAngle arranca en 0 y Skeleton$1 no lo cambia.
+                z.default_look_angle = 0.0;
             }
             TipoMob::Creeper => z.default_look_angle = 45.0,
             TipoMob::Cerdo => {}
@@ -594,18 +611,27 @@ impl Zombie {
         }
     }
 
-    /// Mob.hurt del jar: 30 ticks de invulnerabilidad, hurtTime 10 y empuje de
-    /// 0.4 alejando al mob de quien le pega (el salto va limitado a 0.4).
+    /// Mob.hurt del jar: la primera mitad de la invulnerabilidad descarta los
+    /// golpes que no superen al ultimo (`lastHealth - n < health`), y al resto
+    /// les deja quitar vida desde lastHealth sin reiniciar el contador.
+    /// hurtTime 10 y empuje de 0.4 alejando al mob de quien le pega (el salto
+    /// va limitado a 0.4).
     pub fn hurt(&mut self, n: i32, desde: Option<(f32, f32)>) {
         if self.salud <= 0 {
             return;
         }
         if self.invulnerable as f32 > 30.0 / 2.0 {
-            return;
+            if self.last_health - n >= self.salud {
+                return;
+            }
+            self.salud = self.last_health - n;
+        } else {
+            self.last_health = self.salud;
+            self.invulnerable = 30;
+            self.salud -= n;
+            self.hurt_time = 10;
         }
-        self.invulnerable = 30;
-        self.salud -= n;
-        self.hurt_time = 10;
+        // BasicAI.hurt: cualquier golpe reinicia noActionTime.
         self.no_action_time = 0;
         if let Some((dx, dy)) = desde {
             let l = (dx * dx + dy * dy).sqrt().max(0.001);
@@ -615,10 +641,29 @@ impl Zombie {
         }
     }
 
+    /// Altura del jar: `Mob.y` esta 1.62 por encima de los pies (1.72 en el
+    /// cerdo). El port guarda los pies en `e.z`, asi que todo lo que en el jar
+    /// usa `y` (IA, `isUnderWater`, flechas) suma esta altura.
+    pub fn altura_jar(&self) -> f32 {
+        if self.tipo == TipoMob::Cerdo {
+            1.72
+        } else {
+            1.62
+        }
+    }
+
     /// Mob.tick + Mob.travel de 0.24/0.25 con la IA ya decidida por el juego
-    /// (xxa/yya/jumping son los de BasicAI). `agua`/`lava` salen del bloque en
-    /// los pies del mob. Deja animStep, run y yBodyRot como el jar.
-    pub fn tick_survival(&mut self, level: &dyn Mundo, agua: bool, lava: bool) {
+    /// (xxa/yya/jumping son los de BasicAI). `agua`/`lava` son
+    /// `isInWater`/`isInLava` (la caja encogida 0.4 por arriba y por abajo
+    /// toca liquido) y `bajo_agua` es `isUnderWater` (el bloque a la altura de
+    /// la cara, y + 0.12). Deja animStep, run y yBodyRot como el jar.
+    pub fn tick_survival(
+        &mut self,
+        level: &dyn Mundo,
+        agua: bool,
+        lava: bool,
+        bajo_agua: bool,
+    ) {
         self.e.tick_prev();
         if self.invulnerable > 0 {
             self.invulnerable -= 1;
@@ -631,6 +676,19 @@ impl Zombie {
         }
         if self.salud <= 0 {
             self.death_time += 1;
+        }
+        // Ahogo y lava de Mob.tick.
+        if bajo_agua {
+            if self.air_supply > 0 {
+                self.air_supply -= 1;
+            } else {
+                self.hurt(2, None);
+            }
+        } else {
+            self.air_supply = 300;
+        }
+        if lava {
+            self.hurt(10, None);
         }
         self.anim_step_o = self.anim_step;
         self.yaw_cuerpo_o = self.yaw_cuerpo;
@@ -652,27 +710,45 @@ impl Zombie {
         self.yrot_a *= 0.9;
 
         // Entity.moveRelative con la direccion de este port: avanzar es
-        // (sin rot, cos rot) y el lateral (cos rot, -sin rot).
+        // (sin rot, cos rot) y el lateral (cos rot, -sin rot). El jar normaliza
+        // el vector de entrada (si mide menos de 1 lo sube a 1), asi que la
+        // velocidad no depende de runSpeed.
         let (sr, cr) = self.rot.sin_cos();
-        let d = if agua || lava {
+        let accel = if agua || lava {
             0.02
         } else if self.e.on_ground {
             0.1
         } else {
             0.02
         };
-        self.e.xd += (self.xxa * cr + self.yya * sr) * d;
-        self.e.yd += (self.yya * cr - self.xxa * sr) * d;
+        let mut largo = (self.xxa * self.xxa + self.yya * self.yya).sqrt();
+        if largo >= 0.01 {
+            if largo < 1.0 {
+                largo = 1.0;
+            }
+            let d = accel / largo;
+            self.e.xd += (self.xxa * cr + self.yya * sr) * d;
+            self.e.yd += (self.yya * cr - self.xxa * sr) * d;
+        }
         let (xd, yd, zd) = (self.e.xd, self.e.yd, self.e.zd);
+        let z_antes = self.e.z;
         self.e.mover(xd, yd, zd, level);
+        // horizontalCollision del jar: algun eje horizontal quedo bloqueado.
+        let col_h = (xd != 0.0 && self.e.xd == 0.0) || (yd != 0.0 && self.e.yd == 0.0);
         if agua {
             self.e.xd *= 0.8;
             self.e.yd *= 0.8;
             self.e.zd = self.e.zd * 0.8 - 0.02;
+            if col_h && self.libre(level, self.e.xd, self.e.yd, self.e.zd + 0.6 + z_antes - self.e.z) {
+                self.e.zd = 0.3;
+            }
         } else if lava {
             self.e.xd *= 0.5;
             self.e.yd *= 0.5;
             self.e.zd = self.e.zd * 0.5 - 0.02;
+            if col_h && self.libre(level, self.e.xd, self.e.yd, self.e.zd + 0.6 + z_antes - self.e.z) {
+                self.e.zd = 0.3;
+            }
         } else {
             self.e.xd *= 0.91;
             self.e.yd *= 0.91;
@@ -710,6 +786,20 @@ impl Zombie {
             paso = -paso;
         }
         self.anim_step += paso;
+    }
+
+    /// Entity.isFree: la caja movida no toca ningun bloque solido ni liquido.
+    fn libre(&self, level: &dyn Mundo, dx: f32, dy: f32, dz: f32) -> bool {
+        let b = self.e.bb;
+        let caja = BlockBox {
+            x0: b.x0 + dx,
+            x1: b.x1 + dx,
+            y0: b.y0 + dy,
+            y1: b.y1 + dy,
+            z0: b.z0 + dz,
+            z1: b.z1 + dz,
+        };
+        level.cajas(&caja).is_empty() && !level.liquido(&caja)
     }
 
     /// Pose del modelo tal como la calculan d/h (humanoide), d/d (zombi y

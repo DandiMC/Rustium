@@ -2,6 +2,7 @@
 // generacion Perlin, luz por columna). Los ficheros son compartidos por los
 // binarios de esas versiones mediante #[path].
 
+pub mod item;
 pub mod juego;
 pub mod level;
 pub mod noisemap;

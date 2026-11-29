@@ -550,6 +550,78 @@ fn fuente_anchos(rgba: &[u8], w: usize, h: usize) -> [u8; 128] {
     anchos
 }
 
+/// Ancho en unidades de GUI de un texto, ignorando los codigos de color.
+fn ancho_texto(texto: &str, anchos: &[u8; 128]) -> f32 {
+    let mut w = 0.0f32;
+    let mut codigo = false;
+    for ch in texto.chars() {
+        if codigo {
+            codigo = false;
+            continue;
+        }
+        if ch == '&' {
+            codigo = true;
+            continue;
+        }
+        w += anchos[(ch as usize).min(127)] as f32;
+    }
+    w
+}
+
+/// Pinta un texto repartiendo cada trozo en la tanda de su color, como los
+/// codigos del jar ("Score: &e0"): blanco por defecto, &e amarillo y &7 gris.
+#[allow(clippy::too_many_arguments)]
+fn repartir_texto(
+    texto: &str,
+    x_gui: f32,
+    y_gui: f32,
+    ancho: u32,
+    alto: u32,
+    fw: f32,
+    fh: f32,
+    esc: f32,
+    anchos: &[u8; 128],
+    sombra: bool,
+    tv: &mut Vec<Vertex>,
+    tv2: &mut Vec<Vertex>,
+    tv3: &mut Vec<Vertex>,
+) {
+    // 0 = blanco, 1 = amarillo (&e), 2 = gris (&7).
+    let mut color = 0u8;
+    let mut x = x_gui;
+    let mut resto = texto;
+    loop {
+        let (trozo, cola) = match resto.find('&') {
+            Some(i) => (&resto[..i], Some(&resto[i..])),
+            None => (resto, None),
+        };
+        if !trozo.is_empty() {
+            let dst = match color {
+                1 => &mut *tv2,
+                2 => &mut *tv3,
+                _ => &mut *tv,
+            };
+            fuente_quads(trozo, x, y_gui, ancho, alto, fw, fh, esc, anchos, sombra, dst);
+            x += ancho_texto(trozo, anchos) * esc;
+        }
+        match cola {
+            Some(t) if t.len() >= 2 => {
+                color = match t.as_bytes()[1] {
+                    b'e' => 1,
+                    b'7' => 2,
+                    b'f' => 0,
+                    _ => color,
+                };
+                resto = &t[2..];
+                if resto.is_empty() {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+}
+
 fn fuente_quads(
     texto: &str,
     x_gui: f32,
@@ -558,6 +630,7 @@ fn fuente_quads(
     alto: u32,
     fw: f32,
     fh: f32,
+    esc: f32,
     anchos: &[u8; 128],
     sombra: bool,
     out: &mut Vec<Vertex>,
@@ -572,8 +645,8 @@ fn fuente_quads(
         if c < 128 {
             let (u0, v0) = ((c % 16) as f32 * 8.0 / fw, (c / 16) as f32 * 8.0 / fh);
             let (u1, v1) = (u0 + 8.0 / fw, v0 + 8.0 / fh);
-            let (x0, x1) = (cx, cx + 8.0);
-            let (y0, y1) = (cy, cy + 8.0);
+            let (x0, x1) = (cx, cx + 8.0 * esc);
+            let (y0, y1) = (cy, cy + 8.0 * esc);
             let p = |px: f32, py: f32| [2.0 * px / sw - 1.0, 1.0 - 2.0 * py / sh, 0.5];
             let (a, b, d, e) = (p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1));
             let v = |pos: [f32; 3], uv: [f32; 2]| Vertex { pos, uv, shade };
@@ -582,7 +655,7 @@ fn fuente_quads(
                 v(a, [u0, v0]), v(d, [u1, v1]), v(e, [u0, v1]),
             ]);
         }
-        cx += anchos[c.min(127)] as f32;
+        cx += anchos[c.min(127)] as f32 * esc;
     }
 }
 
@@ -1087,7 +1160,7 @@ fn hud_cruz_vertices(
 }
 
 fn hud_cubo_vertices(id: u8, width: u32, height: u32) -> Vec<Vertex> {
-    hud_cubo_vertices_en(id, width, height, 0.0, 0.0, 1.0)
+    hud_cubo_vertices_en(id, width, height, 0.0, 0.0, 1.0, None)
 }
 
 fn hud_cubo_vertices_en(
@@ -1097,6 +1170,7 @@ fn hud_cubo_vertices_en(
     tx: f32,
     ty: f32,
     escala: f32,
+    pop: Option<(f32, f32, f32)>,
 ) -> Vec<Vertex> {
     // El arbusto y las plantas no son cubos: se dibujan como dos planos
     // cruzados, igual que en el mundo.
@@ -1124,7 +1198,18 @@ fn hud_cubo_vertices_en(
         let mut p = [[0.0f32; 3]; 4];
         let mut uv = [[0.0f32; 2]; 4];
         for (i, v) in vs.iter().enumerate() {
-            p[i] = hud_proyecta_en([v[0], v[1], v[2]], sw, sh, tx, ty, escala);
+            let mut q = hud_proyecta_en([v[0], v[1], v[2]], sw, sh, tx, ty, escala);
+            // El pop de Hud.a va en espacio de GUI: translate(10, f4+10),
+            // scale(f5, f6, 1) y translate(-10, -10) alrededor del icono.
+            if let Some((sx, sy, dy)) = pop {
+                let gx = (q[0] + 1.0) * 0.5 * sw;
+                let gy = (1.0 - q[1]) * 0.5 * sh;
+                let px = (gx - tx - 10.0) * sx + tx + 10.0;
+                let py = (gy - ty - 10.0) * sy + ty + 10.0 + dy;
+                q[0] = 2.0 * px / sw - 1.0;
+                q[1] = 1.0 - 2.0 * py / sh;
+            }
+            p[i] = q;
             uv[i] = [u0 + v[3] * duv, v0 + v[4] * duv];
         }
         for e in [0usize, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2] {
@@ -1259,18 +1344,122 @@ fn hud_hotbar_x0_gui(width: u32, height: u32) -> f32 {
     (sw - 182.0) / 2.0
 }
 
-fn hud_hotbar_vertices(ids: &[u8], width: u32, height: u32) -> Vec<Vertex> {
+/// Icono de la barra rapida de 0.24/0.25 con la cadena de matrices de c/l.java:
+/// translate(base), pop, scale(10), translate(1, 0.5, 0), rotate(-30, X),
+/// rotate(45, Y), translate(-1.5, 0.5, 0.5), scale(-1, -1, -1) y el bloque en
+/// (0, -2, 0) que pinta Tile.render. No vale la cadena del cubo de la esquina
+/// (esa lleva scale(-1,-1,1) y otra traslacion): de ahi que los iconos
+/// salieran descolocados.
+fn hud_icono_barra_025(
+    id: u8,
+    width: u32,
+    height: u32,
+    tx: f32,
+    ty: f32,
+    pop: Option<(f32, f32, f32)>,
+) -> Vec<Vertex> {
+    if id == 6 || matches!(id, 36..=39) {
+        // El arbusto y las plantas no son cubos: se dibujan como dos planos.
+        return hud_cubo_vertices_en(id, width, height, tx, ty, 0.625, pop);
+    }
+    let sw = width as f32 * 240.0 / height.max(1) as f32;
+    let sh = 240.0f32;
+    let duv = 0.0624375f32;
+    // Los mismos vertigos de Tile.renderFace para el bloque en (-2, 0, 0):
+    // con la cadena del jar el centro del cubo cae en el ancla (1.5, -0.5,
+    // -0.5), que es lo que deja el icono centrado en su casilla.
+    let caras: [(f32, usize, [[f32; 5]; 4]); 6] = [
+        (1.0, 0, [[-2.0, 0.0, 1.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 1.0, 0.0], [-1.0, 0.0, 1.0, 1.0, 1.0]]),
+        (1.0, 1, [[-1.0, 1.0, 1.0, 1.0, 1.0], [-1.0, 1.0, 0.0, 1.0, 0.0], [-2.0, 1.0, 0.0, 0.0, 0.0], [-2.0, 1.0, 1.0, 0.0, 1.0]]),
+        (0.8, 2, [[-2.0, 1.0, 0.0, 1.0, 0.0], [-1.0, 1.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 1.0, 1.0]]),
+        (0.8, 3, [[-2.0, 1.0, 1.0, 0.0, 0.0], [-2.0, 0.0, 1.0, 0.0, 1.0], [-1.0, 0.0, 1.0, 1.0, 1.0], [-1.0, 1.0, 1.0, 1.0, 0.0]]),
+        (0.6, 4, [[-2.0, 1.0, 1.0, 1.0, 0.0], [-2.0, 1.0, 0.0, 0.0, 0.0], [-2.0, 0.0, 0.0, 0.0, 1.0], [-2.0, 0.0, 1.0, 1.0, 1.0]]),
+        (0.6, 5, [[-1.0, 0.0, 1.0, 0.0, 1.0], [-1.0, 0.0, 0.0, 1.0, 1.0], [-1.0, 1.0, 0.0, 1.0, 0.0], [-1.0, 1.0, 1.0, 0.0, 0.0]]),
+    ];
+    let mut out = Vec::with_capacity(HUD_VERTS);
+    let (s45, c45) = 45.0f32.to_radians().sin_cos();
+    let (s30, c30) = (-30.0f32).to_radians().sin_cos();
+    for (factor, cara, vs) in caras.iter() {
+        let tex = hud_textura(id, *cara);
+        let u0 = (tex % 16) as f32 / 16.0;
+        let v0 = (tex / 16) as f32 / 16.0;
+        let mut p = [[0.0f32; 3]; 4];
+        let mut uv = [[0.0f32; 2]; 4];
+        for (i, v) in vs.iter().enumerate() {
+            // scale(-1,-1,-1) + translate(-1.5, 0.5, 0.5)
+            let mut x = -v[0] - 1.5;
+            let mut y = -v[1] + 0.5;
+            let mut z = -v[2] + 0.5;
+            // rotate(45, Y)
+            let (nx, nz) = (x * c45 + z * s45, -x * s45 + z * c45);
+            x = nx;
+            z = nz;
+            // rotate(-30, X)
+            let (ny, nz2) = (y * c30 - z * s30, y * s30 + z * c30);
+            y = ny;
+            z = nz2;
+            // translate(1, 0.5, 0) y scale(10)
+            let mut gx = tx + (x + 1.0) * 10.0;
+            let mut gy = ty + (y + 0.5) * 10.0;
+            let gz = z * 10.0;
+            if let Some((sx, sy, dy)) = pop {
+                gx = (gx - tx - 10.0) * sx + tx + 10.0;
+                gy = (gy - ty - 10.0) * sy + ty + 10.0 + dy;
+            }
+            p[i] = [
+                2.0 * gx / sw - 1.0,
+                1.0 - 2.0 * gy / sh,
+                0.5 + gz * 0.01,
+            ];
+            uv[i] = [u0 + v[3] * duv, v0 + v[4] * duv];
+        }
+        for e in [0usize, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2] {
+            out.push(Vertex { pos: p[e], uv: uv[e], shade: *factor });
+        }
+    }
+    out
+}
+
+fn hud_hotbar_vertices(
+    ids: &[u8],
+    pops: &[f32; 9],
+    width: u32,
+    height: u32,
+    jar: bool,
+) -> Vec<Vertex> {
     let sh = 240.0f32;
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     let mut out = Vec::with_capacity(ids.len().min(9) * HUD_VERTS);
     for (i, id) in ids.iter().take(9).enumerate() {
-        // En 0.24/0.25 la barra empieza vacia: solo se pinta el fondo.
+        // Casilla vacia: solo queda el fondo de gui.png.
         if *id == 0 {
             continue;
         }
-        let tx = sw / 2.0 + (i as f32 - 4.0) * 20.0;
-        let ty = sh - 12.0;
-        out.extend(hud_cubo_vertices_en(*id, width, height, tx, ty, 0.66));
+        if jar {
+            // Hud.a: translate(f/2 - 90 + i*20, g - 16, -50) y la cadena de
+            // hud_icono_barra_025; el pop salta en espacio de GUI.
+            let tx = sw / 2.0 - 90.0 + i as f32 * 20.0;
+            let ty = sh - 16.0;
+            let pop = if pops[i] > 0.0 {
+                let f3 = pops[i].clamp(0.0, 1.0);
+                let s = (f3 * f3 * std::f32::consts::PI).sin();
+                Some((s + 1.0, (f3 * std::f32::consts::PI).sin() + 1.0, -s * 8.0))
+            } else {
+                None
+            };
+            out.extend(hud_icono_barra_025(*id, width, height, tx, ty, pop));
+        } else {
+            let tx = sw / 2.0 + (i as f32 - 4.0) * 20.0;
+            out.extend(hud_cubo_vertices_en(
+                *id,
+                width,
+                height,
+                tx,
+                sh - 12.0,
+                0.66,
+                None,
+            ));
+        }
     }
     out
 }
@@ -1341,7 +1530,7 @@ fn hud_inventario_vertices(ids: &[u8], width: u32, height: u32) -> Vec<Vertex> {
         let row = (i / INV_COLS) as f32;
         let cx = x0 + 11.0 + col * INV_PASO;
         let cy = INV_Y + 11.0 + row * INV_PASO;
-        out.extend(hud_cubo_vertices_en(*id, width, height, cx - 8.0, cy - 8.0, 0.72));
+        out.extend(hud_cubo_vertices_en(*id, width, height, cx - 8.0, cy - 8.0, 0.72, None));
     }
     out
 }
@@ -1374,6 +1563,19 @@ pub struct Renderer {
     pub text_vbuf: wgpu::Buffer,
     pub text_font_bg: Option<wgpu::BindGroup>,
     pub text_verts: usize,
+    /// Segunda tanda de texto del HUD, con otro color: el `&e` amarillo que
+    /// usa el jar para el Score de 0.25. Mismo pipeline, otro uniform.
+    pub text2_uniform: wgpu::Buffer,
+    pub text2_bind_group: wgpu::BindGroup,
+    pub text2_vbuf: wgpu::Buffer,
+    pub text_verts2: usize,
+    /// Tercera tanda de texto: el gris del boton desactivado del jar.
+    pub text3_uniform: wgpu::Buffer,
+    pub text3_bind_group: wgpu::BindGroup,
+    pub text3_vbuf: wgpu::Buffer,
+    pub text_verts3: usize,
+    /// Fraccion del popTime de cada casilla de la barra (0 = sin animacion).
+    pub hotbar_pop: [f32; 9],
     pub ui_uniform: wgpu::Buffer,
     pub ui_bind_group: wgpu::BindGroup,
     pub ui_vbuf: wgpu::Buffer,
@@ -1395,6 +1597,12 @@ pub struct Renderer {
     pub part_ibuf: wgpu::Buffer,
     pub part_count: u32,
     pub part_fondo_count: u32,
+    // Items: segundo pase aditivo de Item.render (glBlendFunc(SRC_ALPHA, ONE)).
+    pub part_brillo_vbuf: wgpu::Buffer,
+    pub part_brillo_fondo_vbuf: wgpu::Buffer,
+    pub part_brillo_count: u32,
+    pub part_brillo_fondo_count: u32,
+    brillo_pipeline: wgpu::RenderPipeline,
     // Densidad y color de la niebla del pase oscuro: la familia nueva usa
     // 0.06 y la mitad de alfa que rd-132211. El juego cambia el color cuando
     // la camara esta dentro de lava en 0.0.13a.
@@ -1450,6 +1658,19 @@ pub struct Renderer {
     pub hud_vbuf: wgpu::Buffer,
     /// 0.24/0.25: la GUI se pinta con /gui/gui.png y /gui/icons.png del jar.
     pub hud_jar: bool,
+    /// Botones del menu de pausa del jar: (x, y, ancho, alto) en coordenadas de
+    /// la GUI y estado de gui.png (0 desactivado, 1 normal, 2 con el raton).
+    pub hud_botones: Vec<([f32; 4], u8)>,
+    /// Texto a doble tamano: el "Game over!" de c/p.java (glScalef(2,2,2)).
+    pub hud_grande: Vec<(String, f32, f32)>,
+    /// Pantalla de muerte: velo en gradiente 0x60500000 -> 0xA0803030.
+    pub hud_velo_muerte: bool,
+    /// Velo del menu: rango de ui_vbuf que se dibuja DESPUES del HUD (el jar
+    /// pinta la pantalla encima de corazones y barra).
+    pub ui_velo_ini: u32,
+    pub ui_velo_n: u32,
+    /// Quads de gui.png que van encima del velo (los botones).
+    pub hud_menu_n: u32,
     pub hud_gui_bg: Option<wgpu::BindGroup>,
     pub hud_gui_tam: [f32; 2],
     pub hud_icons_bg: Option<wgpu::BindGroup>,
@@ -2404,6 +2625,40 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let text2_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("text2 uniform"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let text2_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("text2 bg"),
+            layout: &ui_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: text2_uniform.as_entire_binding() }],
+        });
+        let text2_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("text2 vbuf"),
+            size: (20000 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let text3_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("text3 uniform"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let text3_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("text3 bg"),
+            layout: &ui_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: text3_uniform.as_entire_binding() }],
+        });
+        let text3_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("text3 vbuf"),
+            size: (20000 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let text_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("text pipeline"),
             layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2645,6 +2900,70 @@ impl Renderer {
             },
             usage: wgpu::BufferUsages::INDEX,
         });
+        // Items: pase aditivo del jar (glBlendFunc(GL_SRC_ALPHA, GL_ONE)) sin
+        // escribir profundidad, para que no tape nada detras del cubo.
+        let part_brillo_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("part brillo vbuf"),
+            size: (MAX_PART_QUADS as usize * 4 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let part_brillo_fondo_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("part brillo fondo vbuf"),
+            size: (MAX_PART_QUADS as usize * 4 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let brillo_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("brillo pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                // El jar corre con glDepthFunc(GL_LEQUAL) (glDepthFunc(515) en
+                // Pre startup), asi que el segundo pase del item pasa con la
+                // misma profundidad que su cubo. Con Greater era invisible.
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
 
         let ui_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ui vbuf"),
@@ -2684,6 +3003,15 @@ impl Renderer {
             text_pipeline,
             text_uniform,
             text_bind_group,
+            text2_uniform,
+            text2_bind_group,
+            text2_vbuf,
+            text_verts2: 0,
+            text3_uniform,
+            text3_bind_group,
+            text3_vbuf,
+            text_verts3: 0,
+            hotbar_pop: [0.0; 9],
             text_vbuf,
             text_font_bg,
             text_verts: 0,
@@ -2695,6 +3023,11 @@ impl Renderer {
             part_ibuf,
             part_count: 0,
             part_fondo_count: 0,
+            part_brillo_vbuf,
+            part_brillo_fondo_vbuf,
+            part_brillo_count: 0,
+            part_brillo_fondo_count: 0,
+            brillo_pipeline,
             fog_densidad: 0.2,
             fog_color: [14.0 / 255.0, 11.0 / 255.0, 10.0 / 255.0, 1.0],
             fog_densidad_principal: 0.0,
@@ -2727,6 +3060,12 @@ impl Renderer {
             hud_bg,
             hud_vbuf,
             hud_jar: false,
+            hud_botones: Vec::new(),
+            hud_grande: Vec::new(),
+            hud_velo_muerte: false,
+            ui_velo_ini: 0,
+            ui_velo_n: 0,
+            hud_menu_n: 0,
             hud_gui_bg,
             hud_gui_tam,
             hud_icons_bg,
@@ -2964,12 +3303,24 @@ impl Renderer {
 
     // Particulas: reescribe el buffer persistente. Los indices ya estan
     // precalculados (12 por quad, doble cara).
-    pub fn set_particulas(&mut self, lit: &[Vertex], fondo: &[Vertex]) {
+    pub fn set_particulas(&mut self, lit: &[Vertex], fondo: &[Vertex], brillo: &[Vertex], brillo_fondo: &[Vertex]) {
         self.part_count = subir_particulas(&self.queue, &self.part_vbuf, lit);
         self.part_fondo_count = subir_particulas(&self.queue, &self.part_fondo_vbuf, fondo);
+        self.part_brillo_count = subir_particulas(&self.queue, &self.part_brillo_vbuf, brillo);
+        self.part_brillo_fondo_count =
+            subir_particulas(&self.queue, &self.part_brillo_fondo_vbuf, brillo_fondo);
     }
 
-    pub fn render(&mut self, eye: [f32; 3], yaw: f32, pitch: f32, hit: Option<((i32, i32, i32), (i32, i32, i32))>, fps: Option<u32>, modelos: &[[f32; 5]], modelos_fondo: &[[f32; 5]]) {
+    /// Ancho de un texto en unidades de GUI, medido con la fuente del jar (o
+    /// con el avance de 6 px de la de respaldo). Los codigos de color no cuentan.
+    pub fn ancho_texto_gui(&self, texto: &str) -> f32 {
+        match &self.hud_fuente {
+            Some((anchos, _, _)) => ancho_texto(texto, anchos),
+            None => texto.chars().count() as f32 * 6.0,
+        }
+    }
+
+    pub fn render(&mut self, eye: [f32; 3], yaw: f32, pitch: f32, roll: f32, hit: Option<((i32, i32, i32), (i32, i32, i32))>, fps: Option<u32>, modelos: &[[f32; 5]], modelos_fondo: &[[f32; 5]]) {
         // El original hace glTranslatef(0,0,-0.3) antes de rotar. Eso NO adelanta
         // la camara: la deja 0.3 bloques DETRAS del ojo (con yaw 0, en +z). Se
         // comprobo moviendo la camara del Java 0.6 y viendo que el zombi coincide
@@ -2985,7 +3336,7 @@ impl Renderer {
         // El mundo mide 256x256x64: la diagonal maxima ronda 370 bloques. Un
         // far de 512 deja margen y gasta mucha mas precision de profundidad que
         // 1000, que es lo que hacia parpadear caras casi coplanares al moverse.
-        let view_proj = mat_mul(&perspective(70.0f32.to_radians(), self.config.width as f32 / self.config.height as f32, 0.05, 512.0), &look_at(eye, yaw, pitch));
+        let view_proj = mat_mul(&perspective(70.0f32.to_radians(), self.config.width as f32 / self.config.height as f32, 0.05, 512.0), &look_at(eye, yaw, pitch, roll));
         // Pasada de niebla de rd-132211: GL_EXP, densidad 0.2, color (14,11,10).
         let fu = Uniforms {
             view_proj,
@@ -3054,6 +3405,8 @@ impl Renderer {
         // Sprites del jar (0.24/0.25): primero los de gui.png (barra rapida) y
         // luego los de icons.png (cruz y corazones), en ese orden de dibujo.
         let mut tex_gui: Vec<Vertex> = Vec::new();
+        // Botones del menu: se dibujan despues del velo, que va despues del HUD.
+        let mut tex_menu: Vec<Vertex> = Vec::new();
         let mut tex_icons: Vec<Vertex> = Vec::new();
         let hud_sw = self.config.width as f32 * 240.0 / self.config.height.max(1) as f32;
         let con_iconos = self.hud_jar && self.hud_icons_bg.is_some();
@@ -3076,9 +3429,77 @@ impl Renderer {
                 ui_verts.extend(cruz_quads(self.config.width, self.config.height));
             }
         }
+        // Menu de pausa de 0.24/0.25: velo 0x60050500 y botones de gui.png
+        // (0, 46 + 20*estado, 200, 20), partidos en dos mitades como en
+        // c/n.java para no estirar el borde.
+        self.ui_velo_ini = 0;
+        self.ui_velo_n = 0;
+        if !self.hud_botones.is_empty() || self.hud_velo_muerte {
+            self.ui_velo_ini = (ui_verts.len() / 7) as u32;
+            let (tw, th) = (self.hud_gui_tam[0], self.hud_gui_tam[1]);
+            if self.hud_velo_muerte {
+                // c/p.java: a(0, 0, w, h, 0x60500000, 0xA0803030). El pase de
+                // UI lleva un solo color por draw, asi que el gradiente va en
+                // 16 bandas horizontales.
+                let alto = self.config.height as f32;
+                let mut y = 0.0f32;
+                for b in 0..16 {
+                    let t = (b as f32 + 0.5) / 16.0;
+                    let a = (0x60 as f32 + (0xA0 - 0x60) as f32 * t) / 255.0;
+                    let r = (0x50 as f32 + (0x80 - 0x50) as f32 * t) / 255.0;
+                    let g = (0x00 as f32 + (0x30 - 0x00) as f32 * t) / 255.0;
+                    let bl = (0x00 as f32 + (0x30 - 0x00) as f32 * t) / 255.0;
+                    let y1 = alto * (b + 1) as f32 / 16.0;
+                    ui_rect(
+                        &mut ui_verts,
+                        0.0,
+                        y,
+                        self.config.width as f32,
+                        y1 - y + 1.0,
+                        [r, g, bl, a],
+                        self.config.width,
+                        self.config.height,
+                    );
+                    y = y1;
+                }
+            } else {
+                ui_rect(
+                    &mut ui_verts,
+                    0.0,
+                    0.0,
+                    self.config.width as f32,
+                    self.config.height as f32,
+                    [5.0 / 255.0, 5.0 / 255.0, 0.0, 0.72],
+                    self.config.width,
+                    self.config.height,
+                );
+            }
+            for (caja, estado) in &self.hud_botones {
+                let (bx, by, bw, bh) = (caja[0], caja[1], caja[2], caja[3]);
+                let v = 46.0 + 20.0 * *estado as f32;
+                hud_tex_quad(
+                    &mut tex_menu, bx, by, bw / 2.0, bh, 0.0, v, tw, th, hud_sw,
+                );
+                hud_tex_quad(
+                    &mut tex_menu,
+                    bx + bw / 2.0,
+                    by,
+                    bw / 2.0,
+                    bh,
+                    200.0 - bw / 2.0,
+                    v,
+                    tw,
+                    th,
+                    hud_sw,
+                );
+            }
+            self.ui_velo_n = (ui_verts.len() / 7) as u32 - self.ui_velo_ini;
+        }
         // HUD de Classic: con la fuente del jar, sombra incluida. Si el jar no
         // tiene default.gif se cae a la fuente 5x7 del contador.
         self.text_verts = 0;
+        self.text_verts2 = 0;
+        self.text_verts3 = 0;
         if !self.hud_lineas.is_empty()
             || !self.hud_derecha.is_empty()
             || !self.hud_abajo_derecha.is_empty()
@@ -3087,24 +3508,42 @@ impl Renderer {
             if let (Some((anchos, fw, fh)), true) = (&self.hud_fuente, self.text_font_bg.is_some()) {
                 let (w, h) = (self.config.width, self.config.height);
                 let mut tv: Vec<Vertex> = Vec::new();
+                let mut tv2: Vec<Vertex> = Vec::new();
+                let mut tv3: Vec<Vertex> = Vec::new();
                 for sombra in [true, false] {
                     for (texto, x, y) in &self.hud_lineas {
-                        fuente_quads(texto, *x, *y, w, h, *fw, *fh, anchos, sombra, &mut tv);
+                        repartir_texto(
+                            texto, *x, *y, w, h, *fw, *fh, 1.0, anchos, sombra,
+                            &mut tv, &mut tv2, &mut tv3,
+                        );
                     }
                     let sw = w as f32 * 240.0 / h.max(1) as f32;
                     for texto in &self.hud_derecha {
-                        let tw: f32 = texto
-                            .chars()
-                            .map(|c| anchos[(c as usize).min(127)] as f32)
-                            .sum();
-                        let x = (sw - tw - 2.0).max(2.0);
-                        fuente_quads(texto, x, 2.0, w, h, *fw, *fh, anchos, sombra, &mut tv);
+                        // Alineado a la derecha del jar, con sus codigos de color.
+                        let total = ancho_texto(texto, anchos);
+                        let x = (sw - total - 2.0).max(2.0);
+                        repartir_texto(
+                            texto, x, 2.0, w, h, *fw, *fh, 1.0, anchos, sombra,
+                            &mut tv, &mut tv2, &mut tv3,
+                        );
                     }
                     for texto in &self.hud_abajo_derecha {
                         // Como el original: el contador empieza a la derecha del
                         // centro de la pantalla, no pegado al borde derecho.
                         let x = (sw / 2.0 + 8.0).max(2.0);
-                        fuente_quads(texto, x, 207.0, w, h, *fw, *fh, anchos, sombra, &mut tv);
+                        repartir_texto(
+                            texto, x, 207.0, w, h, *fw, *fh, 1.0, anchos, sombra,
+                            &mut tv, &mut tv2, &mut tv3,
+                        );
+                    }
+                    for (texto, centro, y) in &self.hud_grande {
+                        // c/p.java: glScalef(2,2,2) y el titulo en (w/2, 30).
+                        let total = ancho_texto(texto, anchos) * 2.0;
+                        let x = (*centro - total / 2.0).max(2.0);
+                        repartir_texto(
+                            texto, x, *y, w, h, *fw, *fh, 2.0, anchos, sombra,
+                            &mut tv, &mut tv2, &mut tv3,
+                        );
                     }
                 }
                 if tv.len() <= 20000 {
@@ -3120,6 +3559,34 @@ impl Renderer {
                     });
                     self.text_verts = tv.len();
                     con_fuente = true;
+                }
+                // El Score de 0.25 va con "&e" en el jar, o sea amarillo 0xFFFF55.
+                if !tv2.is_empty() && tv2.len() <= 20000 {
+                    self.queue.write_buffer(&self.text2_vbuf, 0, unsafe {
+                        std::slice::from_raw_parts(
+                            tv2.as_ptr() as *const u8,
+                            tv2.len() * std::mem::size_of::<Vertex>(),
+                        )
+                    });
+                    let amarillo = [1.0f32, 1.0, 0.333_333_34, 1.0];
+                    self.queue.write_buffer(&self.text2_uniform, 0, unsafe {
+                        std::slice::from_raw_parts(amarillo.as_ptr() as *const u8, 16)
+                    });
+                    self.text_verts2 = tv2.len();
+                }
+                // Gris del boton desactivado (0x9F9F9F, el 0xFF9F9F9F de c/n.java).
+                if !tv3.is_empty() && tv3.len() <= 20000 {
+                    self.queue.write_buffer(&self.text3_vbuf, 0, unsafe {
+                        std::slice::from_raw_parts(
+                            tv3.as_ptr() as *const u8,
+                            tv3.len() * std::mem::size_of::<Vertex>(),
+                        )
+                    });
+                    let gris = [0.623_529_4f32, 0.623_529_4, 0.623_529_4, 1.0];
+                    self.queue.write_buffer(&self.text3_uniform, 0, unsafe {
+                        std::slice::from_raw_parts(gris.as_ptr() as *const u8, 16)
+                    });
+                    self.text_verts3 = tv3.len();
                 }
             }
             if !con_fuente {
@@ -3235,11 +3702,14 @@ impl Renderer {
         // Sube los dos grupos seguidos: primero gui.png y despues icons.png.
         self.hud_gui_n = 0;
         self.hud_icons_n = 0;
-        if !tex_gui.is_empty() || !tex_icons.is_empty() {
+        self.hud_menu_n = 0;
+        if !tex_gui.is_empty() || !tex_icons.is_empty() || !tex_menu.is_empty() {
             let mut todos = tex_gui;
             self.hud_gui_n = todos.len() as u32;
             self.hud_icons_n = tex_icons.len() as u32;
+            self.hud_menu_n = tex_menu.len() as u32;
             todos.extend_from_slice(&tex_icons);
+            todos.extend_from_slice(&tex_menu);
             if todos.len() <= 4096 {
                 self.queue.write_buffer(&self.hud_tex_vbuf, 0, unsafe {
                     std::slice::from_raw_parts(
@@ -3254,6 +3724,7 @@ impl Renderer {
             } else {
                 self.hud_gui_n = 0;
                 self.hud_icons_n = 0;
+                self.hud_menu_n = 0;
             }
         }
         if !ui_verts.is_empty() {
@@ -3266,7 +3737,7 @@ impl Renderer {
                 self.queue.write_buffer(&self.ui_uniform, 0, unsafe {
                     std::slice::from_raw_parts(color.as_ptr() as *const u8, 16)
                 });
-                ui_count = n;
+                ui_count = n - self.ui_velo_n;
             }
         }
         // Aviso de captura: la geometria se escribe aqui y se dibuja en el pase
@@ -3301,6 +3772,7 @@ impl Renderer {
                 sw - 72.0,
                 195.0,
                 3.5,
+                None,
             );
         }
         let mano_count = if !mano_verts.is_empty() && mano_verts.len() <= HUD_VERTS * 2 {
@@ -3321,7 +3793,13 @@ impl Renderer {
             hud_verts.extend(hud_cubo_vertices(id, self.config.width, self.config.height));
         }
         if !self.hotbar.is_empty() {
-            hud_verts.extend(hud_hotbar_vertices(&self.hotbar, self.config.width, self.config.height));
+            hud_verts.extend(hud_hotbar_vertices(
+                &self.hotbar,
+                &self.hotbar_pop,
+                self.config.width,
+                self.config.height,
+                self.hud_jar,
+            ));
         }
         if self.inventario_visible && !self.inventario.is_empty() {
             hud_verts.extend(hud_inventario_vertices(&self.inventario, self.config.width, self.config.height));
@@ -3452,8 +3930,20 @@ impl Renderer {
                 pass.set_index_buffer(self.part_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.part_count, 0, 0..1);
             }
+            // Brillo aditivo de los items, encima de su cubo.
+            if self.part_brillo_count > 0 {
+                pass.set_pipeline(&self.brillo_pipeline);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, self.part_brillo_vbuf.slice(..));
+                pass.set_index_buffer(self.part_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.part_brillo_count, 0, 0..1);
+            }
             // Capa 1: las caras con bloque encima, con la niebla del original.
-            if !self.chunks_fog.is_empty() || self.part_fondo_count > 0 || fondo_n > 0 {
+            if !self.chunks_fog.is_empty()
+                || self.part_fondo_count > 0
+                || self.part_brillo_fondo_count > 0
+                || fondo_n > 0
+            {
                 // Los zombis claros dejan el pipeline de modelos activo. Sin
                 // volver al del terreno, esta capa se dibujaba con el pipeline
                 // de modelos y el bind group de niebla no le encajaba (wgpu
@@ -3480,6 +3970,12 @@ impl Renderer {
                     pass.set_vertex_buffer(0, self.part_fondo_vbuf.slice(..));
                     pass.set_index_buffer(self.part_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..self.part_fondo_count, 0, 0..1);
+                }
+                if self.part_brillo_fondo_count > 0 {
+                    pass.set_pipeline(&self.brillo_pipeline);
+                    pass.set_vertex_buffer(0, self.part_brillo_fondo_vbuf.slice(..));
+                    pass.set_index_buffer(self.part_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..self.part_brillo_fondo_count, 0, 0..1);
                 }
                 pass.set_bind_group(0, &self.bind_group, &[]);
             }
@@ -3646,6 +4142,23 @@ impl Renderer {
                     }
                 }
             }
+            // El jar dibuja la pantalla (velo + botones) despues del HUD.
+            if self.ui_velo_n > 0 {
+                pass.set_pipeline(&self.ui_pipeline);
+                pass.set_bind_group(0, &self.ui_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.ui_vbuf.slice(..));
+                pass.draw(self.ui_velo_ini..self.ui_velo_ini + self.ui_velo_n, 0..1);
+            }
+            if self.hud_menu_n > 0 {
+                if let Some(bg) = &self.hud_gui_bg {
+                    pass.set_pipeline(&self.text_pipeline);
+                    pass.set_bind_group(0, &self.text_bind_group, &[]);
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.set_vertex_buffer(0, self.hud_tex_vbuf.slice(..));
+                    let ini = self.hud_gui_n + self.hud_icons_n;
+                    pass.draw(ini..ini + self.hud_menu_n, 0..1);
+                }
+            }
             if hud_count > 0 {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.hud_bg, &[]);
@@ -3659,6 +4172,25 @@ impl Renderer {
                     pass.set_bind_group(1, bg, &[]);
                     pass.set_vertex_buffer(0, self.text_vbuf.slice(..));
                     pass.draw(0..self.text_verts as u32, 0..1);
+                }
+            }
+            // El Score amarillo del jar, en su propia tanda.
+            if self.text_verts2 > 0 {
+                if let Some(bg) = &self.text_font_bg {
+                    pass.set_pipeline(&self.text_pipeline);
+                    pass.set_bind_group(0, &self.text2_bind_group, &[]);
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.set_vertex_buffer(0, self.text2_vbuf.slice(..));
+                    pass.draw(0..self.text_verts2 as u32, 0..1);
+                }
+            }
+            if self.text_verts3 > 0 {
+                if let Some(bg) = &self.text_font_bg {
+                    pass.set_pipeline(&self.text_pipeline);
+                    pass.set_bind_group(0, &self.text3_bind_group, &[]);
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.set_vertex_buffer(0, self.text3_vbuf.slice(..));
+                    pass.draw(0..self.text_verts3 as u32, 0..1);
                 }
             }
             if self.toast_verts > 0 {
@@ -3816,15 +4348,32 @@ pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> [[f32; 4]; 4
     ]
 }
 
-pub fn look_at(eye: [f32; 3], yaw: f32, pitch: f32) -> [[f32; 4]; 4] {
+pub fn look_at(eye: [f32; 3], yaw: f32, pitch: f32, roll: f32) -> [[f32; 4]; 4] {
     let (sy, cy) = yaw.sin_cos();
     let (sp, cp) = pitch.sin_cos();
     let fwd = [sy * cp, sp, -cy * cp];
     // El eje derecha solo depende del yaw: [cos, 0, sin]. Calculado con el
     // producto vectorial se degenera al mirar justo arriba o abajo, y limitar
     // el pitch a 1.55 rad desalineaba la camara del pick, que si llega a 90.
-    let right = [cy, 0.0, sy];
-    let upv = cross(right, fwd);
+    let mut right = [cy, 0.0, sy];
+    let mut upv = cross(right, fwd);
+    // Player.die del jar: glRotatef(40 - 8000/(deathTime+200), 0, 0, 1) sobre
+    // el eje de la vista, o sea girar los ejes derecha/arriba de la camara.
+    if roll != 0.0 {
+        let (srr, crr) = roll.sin_cos();
+        let r2 = [
+            right[0] * crr + upv[0] * srr,
+            right[1] * crr + upv[1] * srr,
+            right[2] * crr + upv[2] * srr,
+        ];
+        let u2 = [
+            upv[0] * crr - right[0] * srr,
+            upv[1] * crr - right[1] * srr,
+            upv[2] * crr - right[2] * srr,
+        ];
+        right = r2;
+        upv = u2;
+    }
     [
         [right[0], upv[0], -fwd[0], 0.0],
         [right[1], upv[1], -fwd[1], 0.0],
@@ -4683,7 +5232,7 @@ mod tests {
     fn mirar_en_vertical_conserva_el_rumbo() {
         let yaw = 0.7f32;
         for pitch in [-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2] {
-            let m = look_at([0.0; 3], yaw, pitch);
+            let m = look_at([0.0; 3], yaw, pitch, 0.0);
             // La columna 0 es el eje derecha: (cos yaw, 0, sin yaw).
             assert!((m[0][0] - yaw.cos()).abs() < 1e-5);
             assert!(m[1][0].abs() < 1e-5);

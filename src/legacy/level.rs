@@ -1025,6 +1025,38 @@ impl crate::world::Mundo for Nivel {
         self.cubes(bb)
     }
 
+    // Level.containsAnyLiquid: recorre las celdas que toca la caja.
+    fn liquido(&self, bb: &BlockBox) -> bool {
+        let mut x0 = bb.x0.floor() as i32;
+        let mut y0 = bb.y0.floor() as i32;
+        let mut z0 = bb.z0.floor() as i32;
+        if bb.x0 < 0.0 {
+            x0 -= 1;
+        }
+        if bb.y0 < 0.0 {
+            y0 -= 1;
+        }
+        if bb.z0 < 0.0 {
+            z0 -= 1;
+        }
+        let x0 = x0.max(0);
+        let y0 = y0.max(0);
+        let z0 = z0.max(0);
+        let x1 = (bb.x1.floor() as i32 + 1).min(self.ancho as i32);
+        let y1 = (bb.y1.floor() as i32 + 1).min(self.alto as i32);
+        let z1 = (bb.z1.floor() as i32 + 1).min(self.fondo as i32);
+        for x in x0..x1 {
+            for y in y0..y1 {
+                for z in z0..z1 {
+                    if tiles::es_liquido(self.get(x, y, z)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn dimensiones(&self) -> (usize, usize, usize) {
         (self.ancho, self.alto, self.fondo)
     }

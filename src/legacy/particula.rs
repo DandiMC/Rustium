@@ -37,8 +37,11 @@ pub struct Particula {
     pub dano: i32,
     pub de_jugador: bool,
     pub es_flecha: bool,
-    // 0.24/0.25: bloque que suelta un bloque roto; se recoge al acercarse.
-    pub bloque: Option<u8>,
+    /// Identidad del mob que la disparo (Arrow.owner); None = el jugador.
+    pub dueno: Option<u32>,
+    /// Arrow.hasHit: la flecha se quedo clavada y ya no se mueve.
+    pub clavada: bool,
+    clavada_t: i32,
     gravedad: f32,
 }
 
@@ -62,7 +65,9 @@ impl Particula {
             dano: 0,
             de_jugador: false,
             es_flecha: false,
-            bloque: None,
+            dueno: None,
+            clavada: false,
+            clavada_t: 0,
             gravedad: 0.04,
         };
         // setSize(0.2, 0.2) + heightOffset = bbHeight/2 + setPos
@@ -95,6 +100,9 @@ impl Particula {
         yd: f32,
         zd: f32,
         de_jugador: bool,
+        dueno: Option<u32>,
+        velocidad: f32,
+        dano: i32,
     ) -> Self {
         // 87 = flecha normal; 88 = flecha morada de los esqueletos en 0.25.
         let tex = if de_jugador { 87 } else { 88 };
@@ -102,33 +110,21 @@ impl Particula {
         p.xd = xd;
         p.yd = yd;
         p.zd = zd;
-        p.gravedad = 0.02;
+        // Arrow()::gravity = 1/velocidad y el tick resta 0.02*gravity.
+        p.gravedad = 0.02 / velocidad.max(0.01);
         p.full_tile = true;
         p.es_flecha = true;
         // Arrow.java: 3 de daño para los esqueletos y 7 en las del jugador.
-        p.dano = if de_jugador { 7 } else { 3 };
+        p.dano = dano;
         p.de_jugador = de_jugador;
-        p.lifetime = 120;
+        p.dueno = dueno;
+        // Arrow no tiene caducidad por edad; solo el tiempo clavada.
+        p.lifetime = i32::MAX;
         p.size = 1.0;
         p.sprite_alto = 5.0 / 16.0;
         p.medio = [4.5, 1.40625];
         p.uo = 0.0;
         p.vo = 0.0;
-        p
-    }
-
-    /// Bloque roto en Survival Test: entidad visible que cae y se recoge.
-    pub fn nuevo_bloque(x: f32, y: f32, z: f32, id: u8, tex: u32) -> Self {
-        let mut p = Particula::new(x, y, z, 0.0, 0.0, 0.0, tex);
-        p.full_tile = true;
-        p.bloque = Some(id);
-        p.lifetime = 6000;
-        p.size = 1.0;
-        p.uo = 0.0;
-        p.vo = 0.0;
-        p.xd = (randf() - 0.5) * 0.06;
-        p.yd = (randf() - 0.5) * 0.06;
-        p.zd = 0.18;
         p
     }
 
@@ -144,6 +140,11 @@ impl Particula {
         };
     }
 
+    /// Arrow::time del jar (ticks de vuelo).
+    pub fn tiempo(&self) -> i32 {
+        self.age
+    }
+
     pub fn tick(&mut self, nivel: &Nivel) {
         self.xo = self.x;
         self.yo = self.y;
@@ -154,6 +155,25 @@ impl Particula {
             self.borrada = true;
         }
         self.age += 1;
+        if self.es_flecha && self.clavada {
+            // Arrow.tick con hasHit: la del esqueleto desaparece a los 20
+            // ticks y la del jugador aguanta 300 (luego 1% por tick).
+            self.clavada_t += 1;
+            if self.de_jugador {
+                if self.clavada_t >= 300 && randf() < 0.01 {
+                    self.borrada = true;
+                }
+            } else if self.clavada_t >= 20 {
+                self.borrada = true;
+            }
+            return;
+        }
+        if self.es_flecha {
+            // Arrow: roce 0.998 en los tres ejes antes de la gravedad.
+            self.xd *= 0.998;
+            self.yd *= 0.998;
+            self.zd *= 0.998;
+        }
         self.zd -= self.gravedad;
         let (xa, ya, za) = (self.xd, self.yd, self.zd);
         // Entity.move con la caja de 0.2x0.2
@@ -175,7 +195,11 @@ impl Particula {
 
         self.on_ground = za != dz && za < 0.0;
         if self.es_flecha && (xa != dx || ya != dy || za != dz) {
-            self.borrada = true;
+            // Arrow: al chocar se clava (hasHit) y deja de moverse.
+            self.clavada = true;
+            self.xd = 0.0;
+            self.yd = 0.0;
+            self.zd = 0.0;
         }
         if xa != dx { self.xd = 0.0; }
         if za != dz { self.zd = 0.0; }
@@ -185,12 +209,14 @@ impl Particula {
         self.x = (bb.x0 + bb.x1) / 2.0;
         self.y = (bb.y0 + bb.y1) / 2.0;
         self.z = bb.z0 + 0.1;
-        self.xd *= 0.98;
-        self.yd *= 0.98;
-        self.zd *= 0.98;
-        if self.on_ground {
-            self.xd *= 0.7;
-            self.yd *= 0.7;
+        if !self.es_flecha {
+            self.xd *= 0.98;
+            self.yd *= 0.98;
+            self.zd *= 0.98;
+            if self.on_ground {
+                self.xd *= 0.7;
+                self.yd *= 0.7;
+            }
         }
     }
 

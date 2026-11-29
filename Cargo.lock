@@ -2686,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "rubydung-rs"
-version = "0.3.15"
+version = "0.3.16"
 dependencies = [
  "eframe",
  "flate2",

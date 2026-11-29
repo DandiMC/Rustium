@@ -4088,6 +4088,16 @@ mod ui {
     const AMBER: Color32 = Color32::from_rgb(240, 192, 102);
     const BLUE: Color32 = Color32::from_rgb(186, 168, 255);
     const TEXT: Color32 = Color32::from_rgb(245, 238, 244);
+
+    // Ritmo del launcher (Gestalt: proximidad y continuidad). Ninguna vista
+    // inventa saltos: todo sale de esta escala.
+    const GAP_XS: f32 = 4.0;
+    const GAP_S: f32 = 8.0;
+    const GAP_M: f32 = 14.0;
+    const GAP_L: f32 = 22.0;
+    /// Radio unico de las cajas grandes: tarjetas, paneles y avisos. Que todas
+    /// compartan esquina y borde las hace leerse como el mismo tipo de objeto.
+    const RADIUS: u8 = 16;
     const SELECTED: Color32 = Color32::from_rgb(52, 22, 43);
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4557,13 +4567,71 @@ mod ui {
         ui.painter().galley(at, g, mark);
     }
 
+    /// A glass card whose outer width is exactly `width`. The background is
+    /// back-filled into the painter once the body has run, so the rounded edge
+    /// lands on `left + width` no matter how the content measures: a column of
+    /// these ends on one x instead of each card shaving its own margins.
+    fn panel(ui: &mut egui::Ui, width: f32, pad: egui::Vec2, body: impl FnOnce(&mut egui::Ui)) {
+        let left = ui.cursor().left();
+        let top = ui.cursor().top();
+        let fill_slot = ui.painter().add(egui::Shape::Noop);
+        let stroke_slot = ui.painter().add(egui::Shape::Noop);
+        let inner_w = (width - pad.x * 2.0).max(40.0);
+        let content_at = egui::Rect::from_min_size(
+            egui::pos2(left + pad.x, top + pad.y),
+            egui::vec2(inner_w, ui.available_height().max(600.0)),
+        );
+        // Top-down whatever the parent does: inside a `ui.horizontal` row the
+        // inherited left-to-right layout would stretch the body to the row's
+        // whole height and then report that as the card's height.
+        let body_rect = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(content_at)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                |ui| {
+                    ui.set_width(inner_w);
+                    body(ui);
+                },
+            )
+            .response
+            .rect;
+        let outer = egui::Rect::from_min_size(
+            egui::pos2(left, top),
+            egui::vec2(width, body_rect.height() + pad.y * 2.0),
+        );
+        ui.painter()
+            .set(fill_slot, egui::Shape::rect_filled(outer, RADIUS, GLASS));
+        ui.painter().set(
+            stroke_slot,
+            egui::Shape::rect_stroke(
+                outer,
+                RADIUS,
+                egui::Stroke::new(1.0_f32, EDGE),
+                egui::StrokeKind::Inside,
+            ),
+        );
+        ui.advance_cursor_after_rect(outer);
+    }
+
     fn card(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+        let w = ui.available_width();
+        card_w(ui, w, body);
+    }
+
+    /// The same card with an explicit outer width. `width` counts the 18+18
+    /// side margins, so a column of cards all ends on the same pixel instead
+    /// of each one shaving the width it happened to see.
+    fn card_w(ui: &mut egui::Ui, width: f32, body: impl FnOnce(&mut egui::Ui)) {
         egui::Frame::NONE
             .fill(GLASS)
             .stroke(egui::Stroke::new(1.0_f32, EDGE))
-            .corner_radius(16)
+            .corner_radius(RADIUS)
             .inner_margin(egui::Margin::symmetric(18, 14))
-            .show(ui, body);
+            .show(ui, |ui| {
+                ui.set_width((width - 36.0).max(120.0));
+                body(ui);
+            });
     }
 
     fn plain_button(ui: &mut egui::Ui, text: &str, width: f32, enabled: bool) -> egui::Response {
@@ -5913,7 +5981,10 @@ mod ui {
 
             // Every row is an instance: a version plus its own world and extras.
             let mut pick: Option<usize> = None;
-            let rail_h = (ui.available_height() - 196.0).max(120.0);
+            // Room for the text menu, the language row and the version line,
+            // plus the divider that now separates them from the list.
+            const RAIL_FOOTER_H: f32 = 256.0;
+            let rail_h = (ui.available_height() - RAIL_FOOTER_H).max(120.0);
             egui::ScrollArea::vertical()
                 .max_height(rail_h)
                 .auto_shrink([false, false])
@@ -5952,8 +6023,18 @@ mod ui {
                 self.select_instance(i);
             }
 
+            // The list used to run under the menu. A hairline and air make the
+            // break read as two groups: the instances, then the app menu.
+            ui.add_space(GAP_M);
+            let (rule, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 1.0),
+                egui::Sense::hover(),
+            );
+            ui.painter().rect_filled(rule, 0.0, EDGE);
+            ui.add_space(GAP_M);
+
             // Footer: reserved at the bottom so it never falls off a short window.
-            ui.add_space((ui.available_height() - 211.0).max(6.0));
+            ui.add_space((ui.available_height() - (RAIL_FOOTER_H + 15.0)).max(0.0));
             if ui
                 .add(
                     egui::Button::new(RichText::new(u.instance_options).size(12.5).color(SOFT))
@@ -6097,7 +6178,7 @@ mod ui {
                         egui::Frame::NONE
                             .fill(GLASS)
                             .stroke(egui::Stroke::new(1.0_f32, EDGE))
-                            .corner_radius(14)
+                            .corner_radius(RADIUS)
                             .inner_margin(egui::Margin::symmetric(16, 12))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -6287,7 +6368,7 @@ mod ui {
                             egui::Frame::NONE
                                 .fill(GLASS)
                                 .stroke(egui::Stroke::new(1.0_f32, EDGE))
-                                .corner_radius(14)
+                                .corner_radius(RADIUS)
                                 .inner_margin(egui::Margin::symmetric(10, 10))
                                 .show(ui, |ui| {
                                     // The wall lays its children out in a row;
@@ -6590,10 +6671,16 @@ mod ui {
                                 Tab::Shots => u.shots_title.to_string(),
                             };
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    disp(heading, 34.0)
-                                        .color(Color32::from_rgb(250, 244, 250)),
-                                );
+                                // El titulo de la instancia, recortado: con un
+                                // nombre largo empujaba la fila y dejaba un hueco.
+                                ui.add(
+                                    egui::Label::new(
+                                        disp(heading.clone(), 34.0)
+                                            .color(Color32::from_rgb(250, 244, 250)),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&heading);
                                 if let Some(n) = self.online.filter(|n| *n > 0) {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -6650,7 +6737,7 @@ mod ui {
                                             );
                                         });
                                     });
-                                ui.add_space(4.0);
+                                ui.add_space(GAP_XS);
                             }
                             if tab == Tab::Home {
                                 if let Some(inst) = self.instances.get(self.sel) {
@@ -6682,11 +6769,26 @@ mod ui {
                                     .max_height(home_h)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                                // One width for the whole view: the chips, the
+                                // texture card and the benchmark card all end on
+                                // the same x, which is what makes them read as a
+                                // column instead of three detached boxes.
+                                let content_w = ui.available_width();
+                                // Gestalt: la accion principal va sola y las
+                                // herramientas forman su propio grupo, mas cerca
+                                // entre si que de Play.
+                                ui.horizontal(|ui| {
                                     if hero_button(ui, t.play, 190.0, 54.0, !busy).clicked() {
                                         self.play();
                                     }
+                                    if busy {
+                                        ui.add_space(GAP_S);
+                                        ui.spinner();
+                                    }
+                                });
+                                ui.add_space(GAP_M);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(GAP_S, GAP_S);
                                     if plain_button(ui, t.refresh, 112.0, !busy).clicked() {
                                         self.refresh();
                                     }
@@ -6700,14 +6802,10 @@ mod ui {
                                             Some(t.how_text)
                                         };
                                     }
-                                    if busy {
-                                        ui.spinner();
-                                    }
                                 });
 
-                                ui.add_space(16.0);
-                                card(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                ui.add_space(GAP_L);
+                                panel(ui, content_w, egui::vec2(18.0, 14.0), |ui| {
                                     let (title, color) = if have {
                                         (t.found_title, GREEN)
                                     } else {
@@ -6765,30 +6863,34 @@ mod ui {
                                     }
                                 });
 
-                                ui.add_space(12.0);
+                                ui.add_space(GAP_M);
+                                // Las dos fichas comparten ancho: una fila
+                                // alineada se lee como un bloque, no como dos
+                                // cajas sueltas.
+                                // stat_card suma 16+16 de margen interno, asi
+                                // que el ancho pedido es el del contenido: sin
+                                // descontarlo, la fila se sale de la ventana.
+                                // The gap is set once as item spacing: adding
+                                // space on top of it made the row wider than the
+                                // column, which was the overflow.
+                                let chip_w = ((content_w - GAP_S) * 0.5).max(140.0);
                                 ui.horizontal(|ui| {
-                                    stat_card(ui, l_ver, self.opts.game.id(), TEXT, 140.0);
-                                    ui.add_space(10.0);
+                                    ui.spacing_mut().item_spacing.x = GAP_S;
+                                    stat_card(ui, l_ver, self.opts.game.id(), TEXT, chip_w);
                                     stat_card(
                                         ui,
                                         l_tex,
                                         if have { "Original" } else { "Custom" },
                                         if have { GREEN } else { AMBER },
-                                        170.0,
+                                        chip_w,
                                     );
                                 });
 
-                                ui.add_space(10.0);
+                                ui.add_space(GAP_M);
                                 // Rendimiento: dos medidores con la misma barra
                                 // redondeada del resto del launcher.
                                 {
-                                    egui::Frame::NONE
-                                        .fill(GLASS)
-                                        .stroke(egui::Stroke::new(1.0_f32, EDGE))
-                                        .corner_radius(14)
-                                        .inner_margin(egui::Margin::symmetric(16, 12))
-                                        .show(ui, |ui| {
-                                            ui.set_width((ui.available_width() - 32.0).max(320.0));
+                                    panel(ui, content_w, egui::vec2(16.0, 12.0), |ui| {
                                             let running = self.bench.is_some();
                                             let label = match &self.bench {
                                                 Some(run)
@@ -6827,7 +6929,7 @@ mod ui {
                                                     },
                                                 );
                                             });
-                                            ui.add_space(9.0);
+                                            ui.add_space(GAP_S);
                                             let meter_w =
                                                 ((ui.available_width() - 22.0) * 0.5).max(150.0);
                                             // Both bars share the bigger reading, rounded up
@@ -6847,7 +6949,7 @@ mod ui {
                                                     meter_w,
                                                     scale,
                                                 );
-                                                ui.add_space(22.0);
+                                                ui.add_space(GAP_L);
                                                 fps_meter(
                                                     ui,
                                                     "Rust",
@@ -7076,7 +7178,7 @@ mod ui {
                                         }
                                         for (i, (_when, kind, title, date, short, body, version, action, art)) in cards.iter().enumerate() {
                                             if i > 0 {
-                                                ui.add_space(12.0);
+                                                ui.add_space(GAP_M);
                                             }
                                             news_card(
                                                 ui,
@@ -7237,18 +7339,14 @@ mod ui {
         format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, (rem % 3600) / 60)
     }
 
+    /// `width` is the whole chip, its 16+16 side margins included, so a row of
+    /// chips can be sized straight from the column width.
     fn stat_card(ui: &mut egui::Ui, label: &str, value: &str, color: egui::Color32, width: f32) {
-        egui::Frame::NONE
-            .fill(GLASS)
-            .stroke(egui::Stroke::new(1.0_f32, EDGE))
-            .corner_radius(14)
-            .inner_margin(egui::Margin::symmetric(16, 12))
-            .show(ui, |ui| {
-                ui.set_width(width);
-                ui.label(disp(label, 11.5).color(MUTED));
-                ui.add_space(3.0);
-                ui.label(disp(value, 21.0).color(color));
-            });
+        panel(ui, width, egui::vec2(16.0, 12.0), |ui| {
+            ui.label(disp(label, 11.5).color(MUTED));
+            ui.add_space(3.0);
+            ui.label(disp(value, 21.0).color(color));
+        });
     }
 
     /// The picture used by the news card: the Rustium icon for launcher news
@@ -7866,11 +7964,17 @@ mod ui {
         let inner = egui::Frame::NONE
             .fill(if selected { SELECTED } else { GLASS })
             .stroke(egui::Stroke::new(1.0_f32, border))
-            .corner_radius(14)
+            .corner_radius(RADIUS)
             .inner_margin(egui::Margin::symmetric(14, 7))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(name).size(12.5).strong().color(TEXT));
+                // Un nombre largo no debe envolver la fila (dejaba un hueco
+                // negro debajo): se recorta y el completo sale al pasar el raton.
+                ui.add(
+                    egui::Label::new(RichText::new(name).size(12.5).strong().color(TEXT))
+                        .truncate(),
+                )
+                .on_hover_text(name);
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     let (rect, _) =

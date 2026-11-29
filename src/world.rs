@@ -73,6 +73,13 @@ impl BlockBox {
         b
     }
 
+    // AABB.intersects: dos cajas se solapan (bordes tocandose no cuentan).
+    pub fn intersects(&self, b: &BlockBox) -> bool {
+        self.x1 > b.x0 && self.x0 < b.x1
+            && self.y1 > b.y0 && self.y0 < b.y1
+            && self.z1 > b.z0 && self.z0 < b.z1
+    }
+
     pub fn move_by(&mut self, x: f32, y: f32, z: f32) {
         self.x0 += x;
         self.x1 += x;
@@ -480,6 +487,11 @@ impl Level {
 // Level de rd-132211/rd-132328 y el Nivel de la familia rd-160052..rd-161348.
 pub trait Mundo {
     fn cajas(&self, bb: &BlockBox) -> Vec<BlockBox>;
+    /// Level.containsAnyLiquid: hay agua o lava dentro de la caja. Los mundos
+    /// preclasicos no tienen liquidos, asi que por defecto nunca hay.
+    fn liquido(&self, _bb: &BlockBox) -> bool {
+        false
+    }
     /// (x, z horizontal, y vertical), the same order as the Classic level
     /// header. Los dos motores del port comparten esta interfaz para que las
     /// entidades puedan reaparecer en mundos de distinto tamano.

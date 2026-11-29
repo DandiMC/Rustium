@@ -8,6 +8,7 @@
 // G suelta un zombi, Enter guarda level.dat, clic derecho rompe (con 64
 // particulas) y el izquierdo coloca el bloque elegido.
 
+use super::item::Item;
 use super::level::Nivel;
 use super::mesh;
 use super::particula::{self, Particula};
@@ -41,8 +42,57 @@ fn smoke_frames() -> u32 {
         .unwrap_or(SMOKE_FRAMES)
 }
 
+/// Windows entrega tamanos virtualizados mientras el proceso no declara su
+/// DPI: con el escritorio al 125 %, la ventana acaba midiendo 1218x1299
+/// pixeles pero winit informa 974x1039, la swapchain solo cubre esa esquina
+/// (franja muerta a la derecha y abajo) y el HUD queda recortado por arriba.
+/// Declararse per-monitor hace que inner_size devuelva los pixeles reales.
+pub fn declarar_dpi_aware() {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
+            fn SetProcessDPIAware() -> i32;
+        }
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        const PER_MONITOR_V2: isize = -4;
+        // Si el sistema es anterior a Windows 10 1703, cae a la API de Vista.
+        unsafe {
+            if SetProcessDpiAwarenessContext(PER_MONITOR_V2) == 0 {
+                SetProcessDPIAware();
+            }
+        }
+    }
+}
+
+/// Caja del recorrido de una flecha en un tick, para el impacto contra
+/// entidades: Arrow se mueve en subpasos de 0.2 y usa `bb.expand`, asi que el
+/// barrido es la caja de la flecha (0.1 de medio lado) estirada entre las dos
+/// posiciones.
+fn barrido(x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32) -> BlockBox {
+    BlockBox {
+        x0: x0.min(x1) - 0.1,
+        x1: x0.max(x1) + 0.1,
+        y0: y0.min(y1) - 0.1,
+        y1: y0.max(y1) + 0.1,
+        z0: z0.min(z1) - 0.1,
+        z1: z0.max(z1) + 0.1,
+    }
+}
+
 // Altura de la superficie de una columna (primer bloque no aire + 1). Los mobs
 // de la familia legacy aparecen apoyados en el terreno.
+/// Quien mato al mob, o sea la `Entity` que llega a `Mob.die(entity)`: solo el
+/// jugador suma puntos (`Player.awardKillScore`); `Entity.awardKillScore` de un
+/// mob esta vacio y `die(null)` (lava, ahogo) no da nada.
+#[derive(Clone, Copy)]
+enum Asesino {
+    Nadie,
+    Jugador,
+    Mob,
+}
+
 fn altura_superficie(nivel: &Nivel, x: f32, y: f32) -> f32 {
     let (bx, by) = (x.floor() as i32, y.floor() as i32);
     let mut z = nivel.fondo as i32 - 1;
@@ -549,6 +599,11 @@ struct Jugador {
     // la reconocia como apoyo y el jugador se hundia un bloque entero a ciertas
     // alturas.
     bb: BlockBox,
+    // Entity.bbWidth/bbHeight y heightOffset. El jugador nace con 0.6 x 1.8 y el
+    // ojo a 1.62; al morir pasa a 0.2 x 0.2 con el ojo a 0.1 (Player.die).
+    bb_ancho: f32,
+    bb_alto: f32,
+    ojo: f32,
 }
 
 impl Jugador {
@@ -600,6 +655,9 @@ impl Jugador {
             x_rot,
             on_ground: false,
             bb: BlockBox { x0: 0.0, x1: 0.0, y0: 0.0, y1: 0.0, z0: 0.0, z1: 0.0 },
+            bb_ancho: 0.6,
+            bb_alto: 1.8,
+            ojo: 1.62,
         };
         j.set_pos(px, py, pz);
         j
@@ -611,11 +669,34 @@ impl Jugador {
         self.x = x;
         self.y = y;
         self.z = z;
+        let w = self.bb_ancho / 2.0;
         self.bb = BlockBox {
-            x0: x - 0.3, x1: x + 0.3,
-            y0: y - 0.3, y1: y + 0.3,
-            z0: z - 1.62, z1: z + 0.18,
+            x0: x - w, x1: x + w,
+            y0: y - w, y1: y + w,
+            z0: z - self.ojo, z1: z + (self.bb_alto - self.ojo),
         };
+    }
+
+    /// Player.die del jar: el cuerpo pasa a 0.2 x 0.2 (setSize), heightOffset
+    /// 0.1, setPos con la posicion actual (la caja queda centrada en el ojo),
+    /// salto de 0.1 y empujon de 0.1 en contra del agresor.
+    fn morir(&mut self, desde: Option<(f32, f32)>) {
+        self.bb_ancho = 0.2;
+        self.bb_alto = 0.2;
+        self.ojo = 0.1;
+        self.set_pos(self.x, self.y, self.z);
+        self.zd = 0.1;
+        match desde {
+            Some((dx, dy)) => {
+                let l = (dx * dx + dy * dy).sqrt().max(0.001);
+                self.xd = -(dx / l) * 0.1;
+                self.yd = -(dy / l) * 0.1;
+            }
+            None => {
+                self.xd = 0.0;
+                self.yd = 0.0;
+            }
+        }
     }
 
     fn bbox(&self) -> BlockBox {
@@ -675,7 +756,7 @@ impl Jugador {
         self.bb = bb;
         self.x = (bb.x0 + bb.x1) / 2.0;
         self.y = (bb.y0 + bb.y1) / 2.0;
-        self.z = bb.z0 + 1.62;
+        self.z = bb.z0 + self.ojo;
     }
 
     // Posicion de la camara con la fraccion de tick `a`, como
@@ -826,6 +907,7 @@ struct App {
     jugador: Jugador,
     zombis: Vec<Zombie>,
     particulas: Vec<Particula>,
+    items: Vec<Item>,
     keys: HashSet<String>,
     grabbed: bool,
     last: Instant,
@@ -866,6 +948,11 @@ struct App {
     // 0.0.19a: barra rapida de nueve bloques y la casilla activa.
     hotbar: [u8; 9],
     hotbar_sel: usize,
+    // Inventory.java de 0.24/0.25: bloque por casilla (-1 vacia), unidades que
+    // hay en cada una y el popTime de la animacion al recoger (5 ticks).
+    inv_slots: [i32; 9],
+    inv_count: [u32; 9],
+    inv_pop: [i32; 9],
     // 0.0.20a: inventario (B) y modo /solid.
     inventario_abierto: bool,
     inventario_sel: usize,
@@ -875,6 +962,10 @@ struct App {
     sonido: bool,
     pausa: bool,
     pausa_sel: usize,
+    /// Pagina del menu de pausa: 0 = "Game menu" del jar, 1 = "Options".
+    pausa_pagina: u8,
+    /// Posicion del cursor en pixeles de ventana (botones del menu 0.25).
+    raton: (f32, f32),
     distancia_corta: bool,
     // 0.24/0.25 Survival Test.
     salud: i32,
@@ -889,8 +980,9 @@ struct App {
     flechas: i32,
     puntuacion: i32,
     muerto: bool,
+    /// deathTime del jugador: la camara rueda con 40 - 8000/(deathTime+200).
+    death_t: i32,
     golpe_t: f32,
-    mob_respawn_t: f32,
     setas_marrons: i32,
     bloques: [u32; 256],
     // 0.0.19a limita el bucle a 100 fps.
@@ -899,6 +991,11 @@ struct App {
 
 impl App {
     fn new(version: &'static str, modo: Modo) -> Self {
+        declarar_dpi_aware();
+        if es_supervivencia(version) {
+            // 0.24/0.25: el atlas de 0.0.14a con el agua en el tile 14.
+            tiles::usar_atlas_025();
+        }
         if es_familia_014(version) {
             tiles::usar_atlas_014();
             mesh::usar_sombras_liquidos(version != "c0.0.14a");
@@ -1105,6 +1202,7 @@ impl App {
             spawn,
             zombis,
             particulas: Vec::new(),
+            items: Vec::new(),
             keys: HashSet::new(),
             grabbed: false,
             last: Instant::now(),
@@ -1134,6 +1232,9 @@ impl App {
             tab_lista: false,
             hotbar,
             hotbar_sel: 0,
+            inv_slots: [-1; 9],
+            inv_count: [0; 9],
+            inv_pop: [0; 9],
             inventario_abierto: false,
             inventario_sel: 0,
             inventario_ids,
@@ -1141,6 +1242,8 @@ impl App {
             sonido: true,
             pausa: false,
             pausa_sel: 0,
+            pausa_pagina: 0,
+            raton: (0.0, 0.0),
             distancia_corta: false,
             salud: 20,
             salud_previa: 20,
@@ -1150,8 +1253,8 @@ impl App {
             flechas: 20,
             puntuacion: 0,
             muerto: false,
+            death_t: 0,
             golpe_t: 0.0,
-            mob_respawn_t: 5.0,
             setas_marrons: 0,
             bloques: [0; 256],
             ultimo_frame: Instant::now(),
@@ -1165,6 +1268,32 @@ impl App {
             }
             if let Ok(comando) = std::env::var("RD_SMOKE_COMANDO") {
                 app.ejecutar_comando(&comando);
+            }
+            // Captura del menu de pausa sin tocar el teclado del equipo:
+            // RD_SMOKE_PAUSA abre "Game menu" y RD_SMOKE_PAGINA=1, "Options".
+            if std::env::var_os("RD_SMOKE_PAUSA").is_some() {
+                app.abrir_pausa();
+                if std::env::var("RD_SMOKE_PAGINA").ok().as_deref() == Some("1") {
+                    app.pausa_pagina = 1;
+                    app.pausa_sel = 0;
+                }
+            }
+            // Pantalla de muerte de c/p.java para las capturas: RD_SMOKE_MUERTO=1.
+            if std::env::var_os("RD_SMOKE_MUERTO").is_some() {
+                app.salud = 0;
+                app.muerto = true;
+                app.puntuacion = 0;
+            }
+            // Barra rapida con contenido para las capturas: RD_SMOKE_BARRA=1.
+            // Cinco bloques con 2, 3, 4, 5 y 6 unidades.
+            if std::env::var_os("RD_SMOKE_BARRA").is_some() {
+                for (i, id) in [1u8, 3, 4, 5, 10].iter().enumerate() {
+                    if let Some(s) = app.inv_add(*id) {
+                        app.inv_count[s] = i as u32 + 2;
+                    }
+                }
+                app.hotbar_sel = 0;
+                app.sincronizar_barra();
             }
         }
         app
@@ -1206,21 +1335,23 @@ impl App {
         if es_024(self.version) && self.muerto {
             lineas.push((format!("Score: {}", self.puntuacion), 2.0, 42.0));
         }
-        if self.muerto {
-            // Pantalla de muerte del jar (c/p.java): "Game over!" a doble tamano
-            // centrado arriba y "Score:" en el centro, sobre el velo oscuro.
-            let sw = self.tamano.0 as f32 * 240.0 / self.tamano.1.max(1) as f32;
-            lineas.push((
-                "Game over!".to_string(),
-                (sw / 2.0 - 40.0).max(2.0),
-                30.0,
-            ));
-            lineas.push((
-                format!("Score: {}", self.puntuacion),
-                (sw / 2.0 - 28.0).max(2.0),
-                100.0,
-            ));
-            lineas.push(("R para reiniciar.".to_string(), 2.0, 116.0));
+        // Pantalla de muerte del jar (c/p.java): velo en gradiente, "Game over!"
+        // a doble tamano en y=60 (30 con glScalef(2,2,2)), el Score en y=100 y
+        // dos botones a h/4+72 y h/4+96; el segundo, apagado sin sesion.
+        let mut grande = Vec::new();
+        if self.muerto && es_supervivencia(self.version) {
+            let (wg, hg) = self.tamano_gui();
+            grande.push(("Game over!".to_string(), wg / 2.0, 60.0));
+            // c/p.java: "Score: &e" + puntos, centrado con la fuente real.
+            let score = format!("Score: &e{}", self.puntuacion);
+            let ancho = self.ancho_hud(&score);
+            lineas.push((score, (wg / 2.0 - ancho / 2.0).max(2.0), 100.0));
+            let generar = "Generate new level...".to_string();
+            let ancho = self.ancho_hud(&generar);
+            lineas.push((generar, wg / 2.0 - ancho / 2.0, hg / 4.0 + 78.0));
+            let cargar = "&7Load level..".to_string();
+            let ancho = self.ancho_hud(&cargar);
+            lineas.push((cargar, wg / 2.0 - ancho / 2.0, hg / 4.0 + 102.0));
         }
         // 0.0.17a: la lista de jugadores aparece mientras se mantiene Tab.
         if self.tab_lista && es_lista_jugadores(self.version) {
@@ -1238,8 +1369,20 @@ impl App {
                 52.0,
             ));
         }
+        // 0.24/0.25: menu de pausa con los botones de gui.png (c/m.java).
+        if self.pausa && es_supervivencia(self.version) {
+            let (wg, _) = self.tamano_gui();
+            let titulo = if self.pausa_pagina == 1 { "Options" } else { "Game menu" };
+            let ancho_titulo = self.ancho_hud(titulo);
+            lineas.push((titulo.to_string(), wg / 2.0 - ancho_titulo / 2.0, 40.0));
+            for (i, texto) in self.etiquetas_pausa().iter().enumerate() {
+                let (bx, by) = self.boton_pausa_pos(i);
+                let ancho = self.ancho_hud(texto);
+                lineas.push((texto.clone(), bx + 100.0 - ancho / 2.0, by + 6.0));
+            }
+        }
         // 0.0.23a: menu de pausa con las opciones que la wiki documenta.
-        if self.pausa {
+        if self.pausa && !es_supervivencia(self.version) {
             let opciones = [
                 "Continuar".to_string(),
                 format!(
@@ -1284,10 +1427,33 @@ impl App {
                 lineas.push((format!("> {}_", self.chat_texto), 2.0, 228.0));
             }
         }
+        // Hud.a: el contador de la casilla va en su esquina inferior derecha y
+        // solo se dibuja cuando hay mas de una unidad.
+        if es_supervivencia(self.version) && self.hud_visible {
+            let (wg, _) = self.tamano_gui();
+            for i in 0..9usize {
+                if self.inv_slots[i] > 0 && self.inv_count[i] > 1 {
+                    let n = self.inv_count[i].to_string();
+                    let ancho = n.chars().count() as f32 * 6.0;
+                    lineas.push((
+                        n,
+                        wg / 2.0 - 90.0 + i as f32 * 20.0 + 19.0 - ancho,
+                        230.0,
+                    ));
+                }
+            }
+        }
+        let botones_hud = if self.muerto && es_supervivencia(self.version) {
+            self.botones_muerte_hud()
+        } else if self.pausa && es_supervivencia(self.version) {
+            self.botones_pausa_hud()
+        } else {
+            Vec::new()
+        };
         if let Some(r) = &mut self.renderer {
             r.hud_lineas = lineas;
             r.hud_derecha = if es_025(self.version) && self.hud_visible {
-                vec![format!("Score: {}", self.puntuacion)]
+                vec![format!("Score: &e{}", self.puntuacion)]
             } else {
                 Vec::new()
             };
@@ -1305,6 +1471,9 @@ impl App {
             } else {
                 [0.5, 0.8, 1.0]
             };
+            r.hud_botones = botones_hud;
+            r.hud_grande = grande;
+            r.hud_velo_muerte = self.muerto && es_supervivencia(self.version);
             r.hud_jar = es_supervivencia(self.version);
             r.hud_salud_previa = self.salud_previa;
             r.hud_invulnerable = self.invulnerable;
@@ -1627,6 +1796,16 @@ impl App {
         if self.salud <= 0 {
             self.salud = 0;
             self.muerto = true;
+            self.death_t = 0;
+            // La pantalla de muerte es un menu (c/p.java): el raton queda libre
+            // para poder pulsar "Generate new level...".
+            if let Some(w) = self.window.clone() {
+                let _ = w.set_cursor_grab(winit::window::CursorGrabMode::None);
+                w.set_cursor_visible(true);
+            }
+            self.grabbed = false;
+            // Player.die: cuerpo diminuto que sale empujado y sigue cayendo.
+            self.jugador.morir(desde);
             self.keys.clear();
         }
     }
@@ -1641,33 +1820,173 @@ impl App {
         self.puntuacion = 0;
         self.setas_marrons = 0;
         self.muerto = false;
+        self.death_t = 0;
         self.golpe_t = 0.0;
-        self.mob_respawn_t = 5.0;
         self.zombis.clear();
         let (sx, sy, sz) = self.spawn;
+        self.jugador.bb_ancho = 0.6;
+        self.jugador.bb_alto = 1.8;
+        self.jugador.ojo = 1.62;
         self.jugador.set_pos(sx, sy, sz + 2.0);
         self.particulas.clear();
+        self.items.clear();
         self.sembrar_mobs();
     }
 
-    fn recoger_bloques(&mut self) {
-        if !es_supervivencia(self.version) || self.muerto {
-            return;
-        }
-        let (px, py, pz) = (self.jugador.x, self.jugador.y, self.jugador.z);
-        for p in self.particulas.iter_mut() {
-            if let Some(id) = p.bloque {
-                let d2 = (p.x - px).powi(2) + (p.y - py).powi(2) + (p.z - pz).powi(2);
-                if d2 < 1.4 * 1.4 {
-                    self.bloques[id as usize] = self.bloques[id as usize].saturating_add(1);
-                    self.pintura = id;
-                    p.borrada = true;
+    /// Entity.isInWater/isInLava: `containsLiquid` sobre la caja encogida 0.4
+    /// por arriba y por abajo (en el port el eje vertical es `z`).
+    fn liquidos(&self, bb: &BlockBox) -> (bool, bool) {
+        let caja = bb.grown(0.0, 0.0, -0.4);
+        let (mut agua, mut lava) = (false, false);
+        let (x0, x1) = (caja.x0.floor() as i32, caja.x1.floor() as i32);
+        let (y0, y1) = (caja.y0.floor() as i32, caja.y1.floor() as i32);
+        let (z0, z1) = (caja.z0.floor() as i32, caja.z1.floor() as i32);
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    let id = self.nivel.get(x, y, z);
+                    if id == tiles::AGUA {
+                        agua = true;
+                    } else if id == tiles::LAVA {
+                        lava = true;
+                    }
                 }
             }
         }
+        (agua, lava)
+    }
+
+    /// BasicAI.tick: tras travel, empuja a las entidades (jugador incluido)
+    /// que solapan su caja crecida 0.2 en horizontal. Entity.push separa 0.05
+    /// por tick si estan a mas de 0.1; si coinciden no hace nada.
+    fn empujar(&mut self, i: usize) {
+        let bb = self.zombis[i].e.bb.grown(0.2, 0.2, 0.0);
+        let (mx, my) = (self.zombis[i].e.x, self.zombis[i].e.y);
+        let mut otros: Vec<(usize, f32, f32)> = Vec::new();
+        for (j, o) in self.zombis.iter().enumerate() {
+            if j == i || o.salud <= 0 || !o.e.bb.intersects(&bb) {
+                continue;
+            }
+            let (dx, dy) = (o.e.x - mx, o.e.y - my);
+            let d2 = dx * dx + dy * dy;
+            if d2 < 0.01 {
+                continue;
+            }
+            let d = d2.sqrt();
+            otros.push((j, dx / d * 0.05, dy / d * 0.05));
+        }
+        let jugador = if !self.muerto && self.jugador.bb.intersects(&bb) {
+            let (dx, dy) = (self.jugador.x - mx, self.jugador.y - my);
+            let d2 = dx * dx + dy * dy;
+            if d2 >= 0.01 {
+                let d = d2.sqrt();
+                Some((dx / d * 0.05, dy / d * 0.05))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        for (j, ux, uy) in &otros {
+            self.zombis[*j].e.xd += *ux;
+            self.zombis[*j].e.yd += *uy;
+            self.zombis[i].e.xd -= *ux;
+            self.zombis[i].e.yd -= *uy;
+        }
+        if let Some((ux, uy)) = jugador {
+            self.jugador.xd += ux;
+            self.jugador.yd += uy;
+            self.zombis[i].e.xd -= ux;
+            self.zombis[i].e.yd -= uy;
+        }
+    }
+
+    /// Player.aiStep: `findEntities(bb.grow(1, 0, 1))` y `Item.playerTouch`,
+    /// que llama a `addResource` y crea el TakeEntityAnim de 3 ticks.
+    fn recoger_items(&mut self) {
+        if !es_supervivencia(self.version) {
+            return;
+        }
+        let (px, py, pz) = (self.jugador.x, self.jugador.y, self.jugador.z);
+        let area = self.jugador.bb.grown(1.0, 1.0, 0.0);
+        let mut recogidos: Vec<u8> = Vec::new();
+        for it in self.items.iter_mut() {
+            // El TakeEntityAnim vuela igual aunque el jugador se muera.
+            if it.tomando >= 0 {
+                it.tick_tomar(px, py, pz);
+                continue;
+            }
+            // Player.aiStep solo recoge con health > 0.
+            if self.muerto || !it.caja().intersects(&area) {
+                continue;
+            }
+            // Las setas se comen (contador de siempre); el resto va a la barra.
+            match it.recurso {
+                tiles::CHAMPINON_MARRON | tiles::CHAMPINON_ROJO => {
+                    self.setas_marrons += 1;
+                }
+                id => {
+                    self.bloques[id as usize] = self.bloques[id as usize].saturating_add(1);
+                    // El inventario se toca despues del bucle: aqui `self.items`
+                    // esta prestado en exclusiva.
+                    recogidos.push(id);
+                }
+            }
+            it.tomar();
+        }
+        self.items.retain(|it| !it.borrado);
+        // Inventory.addResource + grabTexture del jar: el bloque va a la casilla
+        // donde ya estaba o a la primera libre, y pasa a ser el elegido.
+        if !recogidos.is_empty() {
+            for id in recogidos {
+                if let Some(i) = self.inv_add(id) {
+                    self.hotbar_sel = i;
+                }
+            }
+            self.sincronizar_barra();
+        }
+    }
+
+    /// Inventory.a(id): casilla en la que ya esta ese bloque, si la hay.
+    fn inv_slot(&self, id: u8) -> Option<usize> {
+        self.inv_slots.iter().position(|s| *s == id as i32)
+    }
+
+    /// Inventory.addResource: misma casilla si el bloque ya estaba y, si no, la
+    /// primera vacia; no entra nada sin hueco o con 99 unidades.
+    fn inv_add(&mut self, id: u8) -> Option<usize> {
+        let i = self
+            .inv_slot(id)
+            .or_else(|| self.inv_slots.iter().position(|s| *s < 0))?;
+        if self.inv_count[i] >= 99 {
+            return None;
+        }
+        self.inv_slots[i] = id as i32;
+        self.inv_count[i] += 1;
+        self.inv_pop[i] = 5;
+        Some(i)
+    }
+
+    /// Copia el inventario a la barra rapida que pinta el renderer y deja en la
+    /// mano el bloque de la casilla elegida (Inventory.getSelected).
+    fn sincronizar_barra(&mut self) {
+        for i in 0..9 {
+            self.hotbar[i] = if self.inv_slots[i] > 0 {
+                self.inv_slots[i] as u8
+            } else {
+                0
+            };
+        }
+        self.hotbar_sel = self.hotbar_sel.min(8);
+        self.pintura = self.hotbar[self.hotbar_sel];
     }
 
     fn sembrar_mobs(&mut self) {
+        // Level.maybeSpawnMobs es 0 en 0.24/0.25: el juego normal no coloca
+        // mobs. Se dejan solo para las pruebas (RD_MOBS=1).
+        if std::env::var_os("RD_MOBS").is_none() {
+            return;
+        }
         let tipos = [
             TipoMob::Zombi,
             TipoMob::Esqueleto,
@@ -1711,12 +2030,17 @@ impl App {
             d[1] * 1.2,
             d[2] * 1.2,
             true,
+            None,
+            1.2,
+            7,
         ));
         sonar_colocar(self.sonido && !es_supervivencia(self.version));
     }
 
-    /// Skeleton.shootArrow: el disparo sale hacia donde mira el esqueleto
-    /// (yRot) con ±22.5 de giro y +10..-35 de inclinacion, y velocidad 1.0.
+    /// Skeleton.shootArrow: flecha desde `this.y` (los pies + 1.62) hacia
+    /// `yRot + 180 +- 22.5` con inclinacion `xRot - (rnd*45 - 10)` y velocidad
+    /// 1.0. El constructor de Arrow invierte el signo de yRot, asi que el port
+    /// pasa (sin, cos) del giro ya con el signo bueno.
     fn disparar_mob(&mut self, i: usize) {
         if i >= self.zombis.len() {
             return;
@@ -1724,9 +2048,11 @@ impl App {
         let (mx, my, mz) = (
             self.zombis[i].e.x,
             self.zombis[i].e.y,
-            self.zombis[i].e.z + 1.2,
+            self.zombis[i].e.z + self.zombis[i].altura_jar(),
         );
-        let giro = self.zombis[i].rot + (randf() * 45.0 - 22.5).to_radians();
+        let id = self.zombis[i].id;
+        // yRot + 180 en el jar equivale a la direccion `rot - delta` del port.
+        let giro = self.zombis[i].rot - (randf() * 45.0 - 22.5).to_radians();
         let incl = self.zombis[i].x_rot - (randf() * 45.0 - 10.0);
         let (sy, cy) = giro.sin_cos();
         let (sp, cp) = incl.to_radians().sin_cos();
@@ -1738,6 +2064,9 @@ impl App {
             cy * cp,
             -sp,
             false,
+            Some(id),
+            1.0,
+            3,
         ));
     }
 
@@ -1792,28 +2121,45 @@ impl App {
             self.jugador.y - self.zombis[i].e.y,
         );
         self.zombis[i].hurt(4, Some((dx, dy)));
+        // BasicAttackAI.hurt: el jugador pasa a ser el objetivo (su clase no
+        // coincide con la del mob). El cerdo no tiene ataque.
+        if self.zombis[i].tipo != TipoMob::Cerdo {
+            self.zombis[i].atacando = true;
+            self.zombis[i].objetivo = None;
+        }
         self.zombis[i].golpe_t = 0.4;
         self.zombis[i].rot = dx.atan2(dy);
         sonar_romper(self.sonido && !es_supervivencia(self.version));
         if self.zombis[i].salud <= 0 {
-            self.matar_mob(i);
+            // Mob.hurt -> die(entity): el asesino es el jugador.
+            self.matar_mob(i, Asesino::Jugador);
         }
     }
 
     /// Mob.die del jar: solo el premio; el mob sigue 20 ticks tendido y es
     /// `before_remove` el que explota o suelta flechas.
-    fn matar_mob(&mut self, i: usize) {
+    fn matar_mob(&mut self, i: usize, asesino: Asesino) {
         if i >= self.zombis.len() || self.zombis[i].premiado {
             return;
         }
         let tipo = self.zombis[i].tipo;
-        self.puntuacion += match tipo {
-            TipoMob::Zombi | TipoMob::Esqueleto => 100,
-            TipoMob::Creeper => 250,
-            TipoMob::Cerdo => 10,
-        };
+        // Zombie/Pig/Creeper.die: `entity.awardKillScore(this, n)` y
+        // `Player.awardKillScore` es el unico que suma.
+        if matches!(asesino, Asesino::Jugador) {
+            self.puntuacion += match tipo {
+                TipoMob::Zombi | TipoMob::Esqueleto => 100,
+                TipoMob::Creeper => 250,
+                TipoMob::Cerdo => 10,
+            };
+        }
         if tipo == TipoMob::Cerdo {
-            self.setas_marrons += (randf() + randf() + 1.0) as i32;
+            // Pig.die: entre 1 y 3 Item de seta marron (a.T.X) en su posicion.
+            let n = (randf() + randf() + 1.0) as i32;
+            let (zx, zy, zz) = (self.zombis[i].e.x, self.zombis[i].e.y, self.zombis[i].e.z);
+            let tex = tiles::textura_particula(tiles::CHAMPINON_MARRON);
+            for _ in 0..n {
+                self.items.push(Item::nuevo(zx, zy, zz, tiles::CHAMPINON_MARRON, tex));
+            }
         }
         self.zombis[i].premiado = true;
         self.zombis[i].salud = 0;
@@ -1845,6 +2191,9 @@ impl App {
                         cy * cp * 0.4,
                         -sp * 0.4,
                         true,
+                        None,
+                        0.4,
+                        7,
                     ));
                 }
             }
@@ -1872,11 +2221,18 @@ impl App {
                     if id == tiles::AIRE || id == tiles::BEDROCK {
                         continue;
                     }
+                    // Level.explode: `Tile.a(this, x, y, z, 0.3f)`, es decir un
+                    // 30 % de probabilidad y el mismo punto al azar del bloque.
                     if self.nivel.set(bx, by, bz, tiles::AIRE) && randf() < 0.3 {
-                        self.particulas.push(Particula::nuevo_bloque(
-                            bx as f32 + 0.5,
-                            by as f32 + 0.5,
-                            bz as f32 + 0.5,
+                        let (fx, fy, fz) = (
+                            randf() * 0.7 + 0.15,
+                            randf() * 0.7 + 0.15,
+                            randf() * 0.7 + 0.15,
+                        );
+                        self.items.push(Item::nuevo(
+                            bx as f32 + fx,
+                            by as f32 + fy,
+                            bz as f32 + fz,
                             id,
                             tiles::textura_particula(id),
                         ));
@@ -1964,12 +2320,27 @@ impl App {
         if self.nivel.set(x, y, z, tiles::AIRE) {
             particula::destruir(tiles::textura_particula(id), x, y, z, &mut self.particulas);
             if es_supervivencia(self.version) && id != tiles::AIRE {
-                self.particulas.push(Particula::nuevo_bloque(
-                    x as f32 + 0.5,
-                    y as f32 + 0.5,
-                    z as f32 + 0.5,
-                    id,
-                    tiles::textura_particula(id),
+                // Tile.e: el Item aparece en un punto al azar dentro del bloque
+                // (f4/f5/f3 = rand*0.7 + 0.15).
+                let (fx, fy, fz) = (
+                    randf() * 0.7 + 0.15,
+                    randf() * 0.7 + 0.15,
+                    randf() * 0.7 + 0.15,
+                );
+                // Tile.g() de 0.25: el cesped suelta tierra, el tronco tablones
+                // y las hojas arbusto; el resto suelta su propio id.
+                let drop = match id {
+                    tiles::CESPED => tiles::TIERRA,
+                    tiles::TRONCO => tiles::MADERA,
+                    tiles::HOJAS => tiles::ARBUSTO,
+                    _ => id,
+                };
+                self.items.push(Item::nuevo(
+                    x as f32 + fx,
+                    y as f32 + fy,
+                    z as f32 + fz,
+                    drop,
+                    tiles::textura_particula(drop),
                 ));
             }
             sonar_romper(self.sonido && !es_supervivencia(self.version));
@@ -2004,6 +2375,7 @@ impl App {
     fn abrir_pausa(&mut self) {
         self.pausa = true;
         self.pausa_sel = 0;
+        self.pausa_pagina = 0;
         if let Some(w) = self.window.clone() {
             let _ = w.set_cursor_grab(winit::window::CursorGrabMode::None);
             w.set_cursor_visible(true);
@@ -2021,15 +2393,180 @@ impl App {
         }
     }
 
+    /// Ancho de un texto del HUD con la fuente real: los botones del jar van
+    /// centrados en su caja con la anchura medida, no con 6 px por letra.
+    fn ancho_hud(&self, texto: &str) -> f32 {
+        self.renderer
+            .as_ref()
+            .map(|r| r.ancho_texto_gui(texto))
+            .unwrap_or(texto.chars().count() as f32 * 6.0)
+    }
+
+    /// Tamano de la GUI del jar: alto 240 y ancho proporcional
+    /// (`l.java`: b = ancho*240/alto, c = 240).
+    fn tamano_gui(&self) -> (f32, f32) {
+        match &self.renderer {
+            Some(r) => {
+                let w = r.config.width.max(1) as f32;
+                let h = r.config.height.max(1) as f32;
+                (w * 240.0 / h, 240.0)
+            }
+            None => (320.0, 240.0),
+        }
+    }
+
+    /// Cursor en coordenadas de la GUI (el raton del jar se mide igual).
+    fn raton_gui(&self) -> (f32, f32) {
+        match &self.renderer {
+            Some(r) => {
+                let h = r.config.height.max(1) as f32;
+                (self.raton.0 * 240.0 / h, self.raton.1 * 240.0 / h)
+            }
+            None => (0.0, 0.0),
+        }
+    }
+
+    /// Botones del menu de pausa (c/m.java): 200x20 centrados, a h/4 y luego
+    /// cada 24; el de volver al juego va en h/4+120.
+    fn boton_pausa_pos(&self, i: usize) -> (f32, f32) {
+        let (wg, hg) = self.tamano_gui();
+        let y = if i == 0 {
+            hg / 4.0 + 120.0
+        } else {
+            hg / 4.0 + (i as f32 - 1.0) * 24.0
+        };
+        (wg / 2.0 - 100.0, y)
+    }
+
+    /// Etiquetas de los botones, copiadas del jar: c/m.java para el menu de
+    /// pausa y c/k.java para su pantalla de opciones. La geometria pone el
+    /// ultimo boton abajo del todo: indice 0.
+    fn etiquetas_pausa(&self) -> Vec<String> {
+        if self.pausa_pagina == 1 {
+            vec![
+                "Done".to_string(),
+                format!("Sound: {}", if self.sonido { "ON" } else { "OFF" }),
+                format!(
+                    "Invert mouse: {}",
+                    if self.invertir_y { "ON" } else { "OFF" }
+                ),
+                format!(
+                    "Render distance: {}",
+                    if self.distancia_corta { "SHORT" } else { "FAR" }
+                ),
+                format!("Show FPS: {}", if self.hud_visible { "ON" } else { "OFF" }),
+            ]
+        } else {
+            vec![
+                "Back to game".to_string(),
+                "Options...".to_string(),
+                "Generate new level...".to_string(),
+                // c/m.java: sin sesion de servidor, Save y Load van apagados y
+                // con la etiqueta en gris (&7); el texto es el del jar.
+                "&7Save level..".to_string(),
+                "&7Load level..".to_string(),
+            ]
+        }
+    }
+
+    fn boton_pausa_en(&self, mx: f32, my: f32) -> Option<usize> {
+        for i in 0..self.etiquetas_pausa().len() {
+            if self.pausa_pagina == 0 && (i == 3 || i == 4) {
+                continue;
+            }
+            let (bx, by) = self.boton_pausa_pos(i);
+            if mx >= bx && mx < bx + 200.0 && my >= by && my < by + 20.0 {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// Geometria de los botones para el pase de GUI: (x, y, 200, 20) y estado
+    /// de gui.png (1 normal, 2 con el raton encima).
+    /// Botones de la pantalla de muerte (c/p.java): "Generate new level..." en
+    /// h/4+72 y "Load level.." en h/4+96. Sin sesion de servidor el segundo va
+    /// apagado, como en el menu de pausa.
+    fn botones_muerte_hud(&self) -> Vec<([f32; 4], u8)> {
+        let (mx, my) = self.raton_gui();
+        let (wg, hg) = self.tamano_gui();
+        [72.0f32, 96.0]
+            .iter()
+            .enumerate()
+            .map(|(i, dy)| {
+                let bx = wg / 2.0 - 100.0;
+                let by = hg / 4.0 + *dy;
+                let dentro = mx >= bx && mx < bx + 200.0 && my >= by && my < by + 20.0;
+                let estado = if i == 1 {
+                    0
+                } else if dentro {
+                    2
+                } else {
+                    1
+                };
+                ([bx, by, 200.0, 20.0], estado)
+            })
+            .collect()
+    }
+
+    fn botones_pausa_hud(&self) -> Vec<([f32; 4], u8)> {
+        let (mx, my) = self.raton_gui();
+        (0..self.etiquetas_pausa().len())
+            .map(|i| {
+                let (bx, by) = self.boton_pausa_pos(i);
+                let dentro = mx >= bx && mx < bx + 200.0 && my >= by && my < by + 20.0;
+                // Estado 0 de gui.png = boton apagado.
+                let apagado = self.pausa_pagina == 0 && (i == 3 || i == 4);
+                let estado = if apagado {
+                    0
+                } else if dentro {
+                    2
+                } else {
+                    1
+                };
+                ([bx, by, 200.0, 20.0], estado)
+            })
+            .collect()
+    }
+
     fn accion_pausa(&mut self) {
+        if self.pausa_pagina == 1 {
+            match self.pausa_sel {
+                0 => {
+                    self.pausa_pagina = 0;
+                    self.pausa_sel = 0;
+                }
+                1 => self.sonido = !self.sonido,
+                2 => self.invertir_y = !self.invertir_y,
+                3 => self.distancia_corta = !self.distancia_corta,
+                4 => self.hud_visible = !self.hud_visible,
+                _ => {}
+            }
+            return;
+        }
         match self.pausa_sel {
             0 => self.cerrar_pausa(),
-            1 => self.hud_visible = !self.hud_visible,
-            2 => self.invertir_y = !self.invertir_y,
-            3 => self.distancia_corta = !self.distancia_corta,
-            4 => self.sonido = !self.sonido,
+            1 => {
+                self.pausa_pagina = 1;
+                self.pausa_sel = 0;
+            }
+            2 => self.generar_nivel_nuevo(),
             _ => {}
         }
+    }
+
+    /// "Generate new level..." del jar: mundo nuevo con otra semilla y el
+    /// jugador otra vez en el punto de aparicion, con la vida, las flechas y
+    /// los puntos de una partida recien empezada.
+    fn generar_nivel_nuevo(&mut self) {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(SPAWN_SEED);
+        self.nivel = Nivel::new_clasico_024(seed);
+        self.reiniciar_supervivencia();
+        self.reconstruir_todo();
+        self.cerrar_pausa();
     }
 
     fn elegir_del_inventario(&mut self) {
@@ -2230,7 +2767,14 @@ impl ApplicationHandler for App {
                     && matches!(&logical_key, Key::Named(NamedKey::Escape))
                 {
                     if self.pausa {
-                        self.cerrar_pausa();
+                        // En la pantalla de opciones, Escape vuelve al menu de
+                        // pausa; solo desde el menu se sale al juego.
+                        if self.pausa_pagina == 1 {
+                            self.pausa_pagina = 0;
+                            self.pausa_sel = 0;
+                        } else {
+                            self.cerrar_pausa();
+                        }
                     } else {
                         self.abrir_pausa();
                     }
@@ -2240,10 +2784,12 @@ impl ApplicationHandler for App {
                     if state == ElementState::Pressed && !repeat {
                         match &logical_key {
                             Key::Named(NamedKey::ArrowUp) => {
-                                self.pausa_sel = (self.pausa_sel + 4) % 5;
+                                let n = self.etiquetas_pausa().len().max(1);
+                                self.pausa_sel = (self.pausa_sel + n - 1) % n;
                             }
                             Key::Named(NamedKey::ArrowDown) => {
-                                self.pausa_sel = (self.pausa_sel + 1) % 5;
+                                let n = self.etiquetas_pausa().len().max(1);
+                                self.pausa_sel = (self.pausa_sel + 1) % n;
                             }
                             Key::Named(NamedKey::Enter) => self.accion_pausa(),
                             _ => {}
@@ -2407,8 +2953,8 @@ impl ApplicationHandler for App {
                                 ));
                                 return;
                             }
-                            // 0.0.19a: las teclas 1-9 eligen la barra rapida.
-                            if es_019a(self.version) {
+                            // 0.0.19a y 0.24/0.25: las teclas 1-9 eligen casilla.
+                            if es_019a(self.version) || es_supervivencia(self.version) {
                                 if let Ok(n) = c.parse::<usize>() {
                                     if (1..=9).contains(&n) {
                                         self.hotbar_sel = n - 1;
@@ -2469,7 +3015,39 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.raton = (position.x as f32, position.y as f32);
+            }
             WindowEvent::MouseInput { state, button, .. } => {
+                // Menu de pausa de 0.24/0.25: los botones se pulsan con el
+                // izquierdo, como c/n.java.
+                if self.pausa
+                    && es_supervivencia(self.version)
+                    && state == ElementState::Pressed
+                    && button == MouseButton::Left
+                {
+                    let (mx, my) = self.raton_gui();
+                    if let Some(i) = self.boton_pausa_en(mx, my) {
+                        self.pausa_sel = i;
+                        self.accion_pausa();
+                    }
+                    return;
+                }
+                // Pantalla de muerte (c/p.java): "Generate new level..." a
+                // h/4+72; el de cargar nivel va apagado.
+                if self.muerto
+                    && es_supervivencia(self.version)
+                    && state == ElementState::Pressed
+                    && button == MouseButton::Left
+                {
+                    let (mx, my) = self.raton_gui();
+                    let (wg, hg) = self.tamano_gui();
+                    let (bx, by) = (wg / 2.0 - 100.0, hg / 4.0 + 72.0);
+                    if mx >= bx && mx < bx + 200.0 && my >= by && my < by + 20.0 {
+                        self.generar_nivel_nuevo();
+                    }
+                    return;
+                }
                 if self.chat_abierto || self.inventario_abierto || self.pausa {
                     return;
                 }
@@ -2673,13 +3251,25 @@ impl ApplicationHandler for App {
             self.invulnerable = (self.invulnerable - 1).max(0);
             self.hurt_time = (self.hurt_time - 1).max(0);
             self.ticks = self.ticks.wrapping_add(1);
+            // Inventory.tick: popTime baja uno por tick.
+            for p in self.inv_pop.iter_mut() {
+                if *p > 0 {
+                    *p -= 1;
+                }
+            }
             // particulas
             for p in self.particulas.iter_mut() {
                 p.tick(&self.nivel);
             }
             self.particulas.retain(|p| !p.borrada);
-            // 0.24/0.25: los bloques rotos se recogen al pasar cerca.
-            self.recoger_bloques();
+            // 0.24/0.25: los objetos sueltos caen, giran y se recogen.
+            for it in self.items.iter_mut() {
+                if it.tomando < 0 {
+                    it.tick(&self.nivel);
+                }
+            }
+            self.items.retain(|it| !it.borrado);
+            self.recoger_items();
             // zombis y mobs de Survival Test
             self.golpe_t = (self.golpe_t - 1.0 / TPS).max(0.0);
             let mut i = 0;
@@ -2690,135 +3280,199 @@ impl ApplicationHandler for App {
                     i += 1;
                     continue;
                 }
-                if es_supervivencia(self.version) && !self.muerto {
-                    let (px, py, pz) = (self.jugador.x, self.jugador.y, self.jugador.z);
-                    // BasicAI + BasicAttackAI del jar (mob/ai/*.java).
-                    let (mx, my, mz) = (self.zombis[i].e.x, self.zombis[i].e.y, self.zombis[i].e.z);
-                    let vision = self.hay_linea_de_vista(
-                        mx,
-                        my,
-                        mz + 1.2,
-                        px,
-                        py,
-                        pz,
-                    );
-                    let (dx, dy, dz) = (px - mx, py - my, pz - mz);
-                    let dist2 = dx * dx + dy * dy + dz * dz;
-                    let dist = dist2.sqrt();
-                    let mut golpe: Option<(i32, f32, f32)> = None;
-                    let mut flecha = false;
-                    let mut huir = false;
-                    {
-                        let z = &mut self.zombis[i];
-                        z.no_action_time += 1;
-                        if z.attack_delay > 0 {
-                            z.attack_delay -= 1;
+                if es_supervivencia(self.version) {
+                    // Mob.tick + BasicAI: agua/lava por la caja encogida y
+                    // agua en la cara con el bloque a `y + 0.12` del jar.
+                    let bb = self.zombis[i].e.bb;
+                    let (agua, lava) = self.liquidos(&bb);
+                    let (mx, my, mz) =
+                        (self.zombis[i].e.x, self.zombis[i].e.y, self.zombis[i].e.z);
+                    let off = self.zombis[i].altura_jar();
+                    let bajo_agua = self.nivel.get(
+                        mx.floor() as i32,
+                        my.floor() as i32,
+                        (mz + off + 0.12).floor() as i32,
+                    ) == tiles::AGUA;
+                    if !self.muerto {
+                        let (px, py, pz) = (self.jugador.x, self.jugador.y, self.jugador.z);
+                        // attackTarget del jar: None = el jugador, Some(id) =
+                        // el mob que le pego. Si ya no existe, se suelta.
+                        let mut obj_idx = self.zombis[i].objetivo.and_then(|id| {
+                            self.zombis
+                                .iter()
+                                .position(|o| o.id == id && o.salud > 0)
+                        });
+                        if self.zombis[i].objetivo.is_some() && obj_idx.is_none() {
+                            self.zombis[i].objetivo = None;
+                            self.zombis[i].atacando = false;
                         }
-                        if z.salud <= 0 {
-                            z.jumping = false;
-                            z.xxa = 0.0;
-                            z.yya = 0.0;
-                            z.yrot_a = 0.0;
-                        } else {
-                            // BasicAI.update
-                            if randf() < 0.07 {
-                                z.xxa = (randf() - 0.5) * z.run_speed;
-                                z.yya = randf() * z.run_speed;
+                        let (tx, ty, tz, toff) = match obj_idx {
+                            Some(j) => {
+                                let o = &self.zombis[j];
+                                (o.e.x, o.e.y, o.e.z, o.altura_jar())
                             }
-                            z.jumping = randf() < 0.01;
-                            if randf() < 0.04 {
-                                z.yrot_a = (randf() - 0.5) * 60.0;
-                            }
-                            // yRot += yRotA (el port guarda -yRot en `rot`).
-                            z.rot -= z.yrot_a.to_radians();
-                            z.x_rot = z.default_look_angle;
-                            if z.atacando {
-                                z.yya = z.run_speed;
-                                z.jumping = randf() < 0.04;
-                            }
-                            // BasicAttackAI.doAttack
-                            if z.tipo != TipoMob::Cerdo {
-                                if dist2 < 16.0 * 16.0 {
-                                    z.atacando = true;
+                            None => (px, py, pz, 0.0),
+                        };
+                        let (tdx, tdy, tdz) = (tx - mx, ty - my, tz + toff - (mz + off));
+                        let tdist2 = tdx * tdx + tdy * tdy + tdz * tdz;
+                        let (pdx, pdy, pdz) = (px - mx, py - my, pz - (mz + off));
+                        let pdist2 = pdx * pdx + pdy * pdy + pdz * pdz;
+                        // attack(): level.clip entre los dos cuerpos.
+                        let vision =
+                            self.hay_linea_de_vista(mx, my, mz + off, tx, ty, tz + toff);
+                        let mut golpe: Option<i32> = None;
+                        let mut flecha = false;
+                        let mut huir = false;
+                        {
+                            let z = &mut self.zombis[i];
+                            z.no_action_time += 1;
+                            // BasicAI.tick: a los 600 ticks sin accion, uno de
+                            // cada 800 lo retira si el jugador esta a mas de 32
+                            // bloques; si esta cerca, reinicia el contador.
+                            if z.no_action_time > 600 && randf() * 800.0 < 1.0 {
+                                if pdist2 < 1024.0 {
+                                    z.no_action_time = 0;
+                                } else {
+                                    huir = true;
                                 }
-                                if z.atacando && dist2 > 16.0 * 16.0 * 4.0 && randf() < 0.01 {
-                                    z.atacando = false;
+                            }
+                            if z.attack_delay > 0 {
+                                z.attack_delay -= 1;
+                            }
+                            if z.salud <= 0 {
+                                z.jumping = false;
+                                z.xxa = 0.0;
+                                z.yya = 0.0;
+                                z.yrot_a = 0.0;
+                            } else {
+                                // BasicAI.update
+                                if randf() < 0.07 {
+                                    z.xxa = (randf() - 0.5) * z.run_speed;
+                                    z.yya = randf() * z.run_speed;
                                 }
+                                z.jumping = randf() < 0.01;
+                                if randf() < 0.04 {
+                                    z.yrot_a = (randf() - 0.5) * 60.0;
+                                }
+                                // yRot += yRotA (el port guarda -yRot en rot).
+                                z.rot -= z.yrot_a.to_radians();
+                                z.x_rot = z.default_look_angle;
                                 if z.atacando {
-                                    z.rot = dx.atan2(dz);
-                                    let plano = (dx * dx + dz * dz).sqrt();
-                                    z.x_rot = -(dy.atan2(plano)).to_degrees();
-                                    if dist < 2.0
-                                        && z.attack_delay == 0
-                                        && vision
+                                    z.yya = z.run_speed;
+                                    z.jumping = randf() < 0.04;
+                                }
+                                // En agua o lava salta el 80% de los ticks.
+                                if agua || lava {
+                                    z.jumping = randf() < 0.8;
+                                }
+                                // BasicAttackAI.doAttack; el cerdo solo tiene
+                                // la IA basica, sin ataque.
+                                if z.tipo != TipoMob::Cerdo && z.salud > 0 {
+                                    // f7 = 16: engancha al jugador a menos de
+                                    // 16 bloques y suelta a mas de 32 con 1%.
+                                    if !z.atacando && pdist2 < 256.0 {
+                                        z.atacando = true;
+                                    }
+                                    if z.atacando && tdist2 > 1024.0 && randf() < 0.01 {
+                                        z.atacando = false;
+                                        z.objetivo = None;
+                                        obj_idx = None;
+                                    }
+                                    if z.atacando {
+                                        let dist = tdist2.sqrt();
+                                        // yRot = atan2(dz,dx) - 90 y
+                                        // xRot = -atan2(dy, dist3D).
+                                        z.rot = tdx.atan2(tdz);
+                                        z.x_rot = -(tdy.atan2(dist)).to_degrees();
+                                        if dist < 2.0 && z.attack_delay == 0 && vision {
+                                            z.attack_time = 5;
+                                            z.attack_delay = 10 + (randf() * 20.0) as i32;
+                                            golpe = Some(
+                                                (((randf() + randf()) / 2.0) * z.damage as f32
+                                                    + 1.0) as i32,
+                                            );
+                                        }
+                                    }
+                                    // Skeleton$1.tick: flecha cada 30 ticks.
+                                    if z.tipo == TipoMob::Esqueleto
+                                        && z.salud > 0
+                                        && z.atacando
+                                        && randf() * 30.0 < 1.0
                                     {
-                                        z.attack_time = 5;
-                                        z.attack_delay = 10 + (randf() * 20.0) as i32;
-                                        let dano = (((randf() + randf()) / 2.0)
-                                            * z.damage as f32
-                                            + 1.0) as i32;
-                                        golpe = Some((dano, mx, my));
+                                        flecha = true;
                                     }
                                 }
                             }
                         }
-                        // Skeleton$1.tick: una flecha de cada 30 ticks.
-                        if z.tipo == TipoMob::Esqueleto
-                            && z.salud > 0
-                            && z.atacando
-                            && randf() * 30.0 < 1.0
-                        {
-                            flecha = true;
+                        if flecha {
+                            self.disparar_mob(i);
                         }
-                        // BasicAI: sin accion durante 600 ticks y a mas de 32
-                        // bloques, nextInt(800)==0 lo retira.
-                        if z.no_action_time > 600 && randf() * 800.0 < 1.0 {
-                            if dist2 < 1024.0 {
-                                z.no_action_time = 0;
-                            } else {
-                                huir = true;
+                        if let Some(dano) = golpe {
+                            match obj_idx {
+                                Some(j) => {
+                                    let (ox, oy) = (self.zombis[j].e.x, self.zombis[j].e.y);
+                                    self.zombis[j].hurt(dano, Some((mx - ox, my - oy)));
+                                    let (id_at, tipo_at) =
+                                        (self.zombis[i].id, self.zombis[i].tipo);
+                                    let tipo_vic = self.zombis[j].tipo;
+                                    // BasicAttackAI.hurt: si el agresor es de
+                                    // otra clase pasa a ser el objetivo (los
+                                    // esqueletos no se pelean entre si).
+                                    if tipo_at != tipo_vic && tipo_vic != TipoMob::Cerdo {
+                                        self.zombis[j].atacando = true;
+                                        self.zombis[j].objetivo = Some(id_at);
+                                    }
+                                    self.zombis[i].no_action_time = 0;
+                                    if self.zombis[j].salud <= 0 {
+                                        self.matar_mob(j, Asesino::Mob);
+                                    }
+                                }
+                                None => {
+                                    self.dano_jugador_desde(dano, Some((mx, my)));
+                                    self.zombis[i].no_action_time = 0;
+                                }
                             }
+                            // Creeper$1.attack: ademas del golpe se hace 6 de
+                            // dano a si mismo, empujado lejos de la victima.
+                            if self.zombis[i].tipo == TipoMob::Creeper {
+                                let (ox, oy) = match obj_idx {
+                                    Some(j) => (self.zombis[j].e.x, self.zombis[j].e.y),
+                                    None => (self.jugador.x, self.jugador.y),
+                                };
+                                self.zombis[i].hurt(6, Some((ox - mx, oy - my)));
+                                if self.zombis[i].salud <= 0 {
+                                    // El agresor del autogolpe es la victima.
+                                    self.matar_mob(
+                                        i,
+                                        if obj_idx.is_some() {
+                                            Asesino::Mob
+                                        } else {
+                                            Asesino::Jugador
+                                        },
+                                    );
+                                }
+                            }
+                            sonar_romper(self.sonido && !es_supervivencia(self.version));
+                        }
+                        if huir {
+                            self.zombis.swap_remove(i);
+                            continue;
                         }
                     }
-                    if flecha {
-                        self.disparar_mob(i);
-                    }
-                    if let Some((dano, ox, oy)) = golpe {
-                        self.dano_jugador_desde(dano, Some((ox, oy)));
-                        // Creeper$1.attack: ademas del golpe, el creeper se
-                        // hace 6 de daño a si mismo.
-                        if self.zombis[i].tipo == TipoMob::Creeper {
-                            self.zombis[i].salud -= 6;
-                        }
-                        sonar_romper(self.sonido && !es_supervivencia(self.version));
-                    }
-                    if huir {
-                        self.zombis.swap_remove(i);
-                        continue;
-                    }
-                }
-                if es_supervivencia(self.version) {
-                    // Mob.travel con el bloque de los pies (agua/lava).
-                    let id = self.nivel.get(
-                        self.zombis[i].e.x.floor() as i32,
-                        self.zombis[i].e.y.floor() as i32,
-                        self.zombis[i].e.z.floor() as i32,
-                    );
-                    self.zombis[i].tick_survival(
-                        &self.nivel,
-                        id == tiles::AGUA,
-                        id == tiles::LAVA,
-                    );
+                    self.zombis[i].tick_survival(&self.nivel, agua, lava, bajo_agua);
                     // Mob.hurt -> die: el premio se da al morir y el mob se
                     // queda 20 ticks tendido antes de beforeRemove.
                     if self.zombis[i].salud <= 0 && !self.zombis[i].premiado {
-                        self.matar_mob(i);
+                        // Muerte por lava o ahogo: hurt(null, n).
+                        self.matar_mob(i, Asesino::Nadie);
                     }
                     if self.zombis[i].salud <= 0 && self.zombis[i].death_time > 20 {
                         self.before_remove(i);
                         self.zombis.swap_remove(i);
                         continue;
                     }
+                    // BasicAI.tick: el empuje va despues de travel.
+                    self.empujar(i);
                 } else {
                     self.zombis[i].tick_con(&self.nivel, Fisica::ZOMBI_LEGACY);
                 }
@@ -2828,110 +3482,110 @@ impl ApplicationHandler for App {
                     i += 1;
                 }
             }
-            // Flechas: impacto en mobs (jugador) o en el jugador (esqueletos).
+            // Flechas (item/Arrow.java): danan a la primera entidad que tocan
+            // y las clavadas del jugador se recogen al pasar por encima.
             if es_supervivencia(self.version) {
                 let mut k = 0;
                 while k < self.particulas.len() {
-                    let (fx, fy, fz, dano, de_jugador, es_flecha) = {
+                    if !self.particulas[k].es_flecha || self.particulas[k].borrada {
+                        k += 1;
+                        continue;
+                    }
+                    let (fx, fy, fz, ox, oy, oz) = {
                         let p = &self.particulas[k];
-                        (p.x, p.y, p.z, p.dano, p.de_jugador, p.es_flecha)
+                        (p.x, p.y, p.z, p.xo, p.yo, p.zo)
                     };
-                    let mut impacto = false;
-                    if es_flecha && !self.particulas[k].borrada {
-                        if de_jugador {
-                            let mut j = 0;
-                            while j < self.zombis.len() {
-                                let (zx, zy, zz) = (
-                                    self.zombis[j].e.x,
-                                    self.zombis[j].e.y,
-                                    self.zombis[j].e.z + 0.9,
-                                );
-                                let d2 = (fx - zx).powi(2)
-                                    + (fy - zy).powi(2)
-                                    + (fz - zz).powi(2);
-                                if d2 < 0.8 * 0.8 {
-                                    self.zombis[j].hurt(dano, None);
-                                    if self.zombis[j].salud <= 0 {
-                                        self.matar_mob(j);
+                    let (dano, de_jugador, dueno, clavada, tiempo) = {
+                        let p = &self.particulas[k];
+                        (p.dano, p.de_jugador, p.dueno, p.clavada, p.tiempo())
+                    };
+                    let caja = barrido(ox, oy, oz, fx, fy, fz);
+                    // Arrow.playerTouch: solo las del jugador, ya clavadas.
+                    if clavada
+                        && de_jugador
+                        && !self.muerto
+                        && self.flechas < 99
+                        && self.jugador.bb.intersects(&caja)
+                    {
+                        self.flechas += 1;
+                        self.particulas[k].borrada = true;
+                        k += 1;
+                        continue;
+                    }
+                    if clavada {
+                        k += 1;
+                        continue;
+                    }
+                    // Primer mob al que toca; Arrow ignora a su dueno durante
+                    // los 5 primeros ticks.
+                    let mut golpeado = None;
+                    for (j, z) in self.zombis.iter().enumerate() {
+                        if z.salud <= 0 || (dueno == Some(z.id) && tiempo <= 5) {
+                            continue;
+                        }
+                        if z.e.bb.intersects(&caja) {
+                            golpeado = Some(j);
+                            break;
+                        }
+                    }
+                    if let Some(j) = golpeado {
+                        let (zx, zy) = (self.zombis[j].e.x, self.zombis[j].e.y);
+                        // hurt(flecha, damage): BasicAttackAI apunta al dueno.
+                        self.zombis[j].hurt(dano, Some((fx - zx, fy - zy)));
+                        let tipo_vic = self.zombis[j].tipo;
+                        if tipo_vic != TipoMob::Cerdo {
+                            match dueno {
+                                Some(id) => {
+                                    let tipo_at = self
+                                        .zombis
+                                        .iter()
+                                        .find(|o| o.id == id)
+                                        .map(|o| o.tipo);
+                                    if tipo_at != Some(tipo_vic) {
+                                        self.zombis[j].atacando = true;
+                                        self.zombis[j].objetivo = Some(id);
                                     }
-                                    impacto = true;
-                                    break;
                                 }
-                                j += 1;
-                            }
-                        } else {
-                            if !self.muerto {
-                                let (px, py, pz) = (
-                                    self.jugador.x,
-                                    self.jugador.y,
-                                    self.jugador.z + 1.0,
-                                );
-                                let d2 = (fx - px).powi(2)
-                                    + (fy - py).powi(2)
-                                    + (fz - pz).powi(2);
-                                if d2 < 0.9 * 0.9 {
-                                    self.dano_jugador(dano);
-                                    impacto = true;
-                                }
-                            }
-                            // 0.25: las flechas de esqueleto tambien enfadan a
-                            // otros monstruos; los esqueletos no se pelean entre si.
-                            if !impacto && es_025(self.version) {
-                                let mut j = 0;
-                                while j < self.zombis.len() {
-                                    if self.zombis[j].tipo != TipoMob::Esqueleto {
-                                        let (zx, zy, zz) = (
-                                            self.zombis[j].e.x,
-                                            self.zombis[j].e.y,
-                                            self.zombis[j].e.z + 0.9,
-                                        );
-                                        let d2 = (fx - zx).powi(2)
-                                            + (fy - zy).powi(2)
-                                            + (fz - zz).powi(2);
-                                        if d2 < 0.8 * 0.8 {
-                                            self.zombis[j].salud -= 1;
-                                            self.zombis[j].rot = (self.jugador.x
-                                                - self.zombis[j].e.x)
-                                                .atan2(self.jugador.y - self.zombis[j].e.y);
-                                            if self.zombis[j].salud <= 0 {
-                                                self.matar_mob(j);
-                                            }
-                                            impacto = true;
-                                            break;
-                                        }
+                                None => {
+                                    if tipo_vic != TipoMob::Cerdo {
+                                        self.zombis[j].atacando = true;
+                                        self.zombis[j].objetivo = None;
                                     }
-                                    j += 1;
                                 }
                             }
                         }
+                        if self.zombis[j].salud <= 0 {
+                            // Arrow.awardKillScore se lo pasa a su dueno.
+                            self.matar_mob(
+                                j,
+                                if dueno.is_some() {
+                                    Asesino::Mob
+                                } else {
+                                    Asesino::Jugador
+                                },
+                            );
+                        }
+                        self.particulas[k].borrada = true;
+                        k += 1;
+                        continue;
                     }
-                    if impacto {
+                    // El jugador (Player.isShootable): le da cualquier flecha
+                    // menos la suya propia en los 5 primeros ticks.
+                    if !self.muerto
+                        && !(de_jugador && tiempo <= 5)
+                        && self.jugador.bb.intersects(&caja)
+                    {
+                        self.dano_jugador_desde(dano, Some((fx, fy)));
                         self.particulas[k].borrada = true;
                     }
                     k += 1;
                 }
             }
-            if es_025(self.version) && !self.muerto {
-                self.mob_respawn_t -= 1.0 / TPS;
-                if self.mob_respawn_t <= 0.0 && self.zombis.len() < 6 {
-                    let tipos = [TipoMob::Zombi, TipoMob::Esqueleto, TipoMob::Creeper];
-                    let tipo = tipos[(randf() * 3.0) as usize % 3];
-                    let ang = randf() * 6.283;
-                    let x = self.jugador.x + ang.cos() * 14.0;
-                    let y = self.jugador.y + ang.sin() * 14.0;
-                    let mut z = Zombie::new_tipo(
-                        &self.nivel,
-                        x,
-                        y,
-                        altura_superficie(&self.nivel, x, y) + 0.1,
-                        tipo,
-                    );
-                    z.e.set_pos(x, y, altura_superficie(&self.nivel, x, y) + 0.1);
-                    self.zombis.push(z);
-                    self.mob_respawn_t = 7.0;
-                }
-            }
             if self.muerto {
+                // Player.die no para la fisica: el cadaver cae y se desliza, y
+                // la camara lo sigue (con la caja de 0.2 y el ojo a 0.1).
+                self.death_t += 1;
+                self.jugador.tick_con(&self.nivel, 0.0, 0.0, false, false, false, true);
                 if reset_mantenido {
                     self.reiniciar_supervivencia();
                 }
@@ -3014,6 +3668,18 @@ impl ApplicationHandler for App {
                 p.vertices(a, der, arr, &mut pv_fondo, &mut pi_fondo);
             }
         }
+        // Items: el cubo de 0.25 del jar, con su pase aditivo en otra lista.
+        let mut pv_brillo: Vec<Vertex> = Vec::new();
+        let mut pv_brillo_fondo: Vec<Vertex> = Vec::new();
+        for it in &self.items {
+            let (lista, lista_b) = if self.nivel.is_lit(it.x as i32, it.y as i32, it.z as i32) {
+                (&mut pv, &mut pv_brillo)
+            } else {
+                (&mut pv_fondo, &mut pv_brillo_fondo)
+            };
+            it.vertices(a, false, lista);
+            it.vertices(a, true, lista_b);
+        }
 
         // Zombis con el modelo de la piel, separados por luz como el original:
         // los claros van antes de la capa 1 y los oscuros dentro de su niebla.
@@ -3075,13 +3741,26 @@ impl ApplicationHandler for App {
         let fps = if self.show_fps { Some(self.fps) } else { None };
         let yaw = self.jugador.y_rot.to_radians();
         let pitch = self.jugador.x_rot.to_radians();
+        // La swapchain y la GUI tienen que medir lo mismo que la ventana. Si el
+        // evento Resized no llega (DPI al 125 %, maximizar, cambio de escala),
+        // el HUD se colocaba con un alto que no era el del lienzo y la barra
+        // rapida quedaba fuera de la pantalla. Aqui se corrige antes de pintar.
+        if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
+            let size = w.inner_size();
+            let (nw, nh) = (size.width.max(1), size.height.max(1));
+            if nw != r.config.width || nh != r.config.height {
+                r.config.width = nw;
+                r.config.height = nh;
+                r.surface.configure(&r.device, &r.config);
+            }
+        }
         // El HUD de Classic se refresca cada frame: las coordenadas del extra
         // tienen que seguir al jugador, no esperar al contador de medio segundo.
         if self.modo == Modo::Clasico {
             self.actualizar_hud();
         }
         if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
-            r.set_particulas(&pv, &pv_fondo);
+            r.set_particulas(&pv, &pv_fondo, &pv_brillo, &pv_brillo_fondo);
             // 0.0.14a base: plano de nubes a nivel.alto+2 (Level.depth+2 en el
             // original, donde depth es la altura). La extension del plano usa
             // el fondo del mundo. _08 no cambio las nubes.
@@ -3103,7 +3782,44 @@ impl ApplicationHandler for App {
             let es_014 = es_familia_014(self.version);
             let niebla_blanca =
                 es_familia_014(self.version) && self.version != "c0.0.14a";
-            if es_13a(self.version) || es_014 {
+            if es_supervivencia(self.version) {
+                // 0.24/0.25 (l.java): fogColor 0xFFFFFF mezclado hacia
+                // skyColor 0x99CCFF con 1-(1/(4-e))^0.25, niebla lineal de 0 a
+                // 512>>(e<<1) y el cielo pintado con ese mismo color
+                // (glClearColor). Agua y lava: color propio y GL_EXP 0.1/2.0.
+                let e = if self.distancia_corta { 1.0 } else { 0.0 };
+                let fin = 512.0 / (1u32 << ((e as u32) << 1)) as f32;
+                let f5 = 1.0 - (1.0f32 / (4.0 - e)).powf(0.25);
+                let mut color = [
+                    1.0 + (0.6 - 1.0) * f5,
+                    1.0 + (0.8 - 1.0) * f5,
+                    1.0,
+                    1.0,
+                ];
+                let liquido = self.jugador.liquido(&self.nivel);
+                if liquido == Some(tiles::AGUA) {
+                    color = [0.02, 0.02, 0.2, 1.0];
+                } else if liquido == Some(tiles::LAVA) {
+                    color = [0.6, 0.1, 0.0, 1.0];
+                }
+                r.cielo = [color[0], color[1], color[2]];
+                r.fog_color = color;
+                r.fog_color_principal = color;
+                if liquido.is_some() {
+                    let densidad = if liquido == Some(tiles::AGUA) { 0.1 } else { 2.0 };
+                    r.fog_densidad = densidad;
+                    r.fog_densidad_principal = densidad;
+                    r.fog_exp_principal = 1.0;
+                    r.fog_linear_principal = 0.0;
+                } else {
+                    r.fog_densidad = 0.0;
+                    r.fog_densidad_principal = 0.0;
+                    r.fog_exp_principal = 0.0;
+                    r.fog_linear_principal = 1.0;
+                    r.fog_start_principal = 0.0;
+                    r.fog_end_principal = fin;
+                }
+            } else if es_13a(self.version) || es_014 {
                 match self.jugador.liquido(&self.nivel) {
                     Some(tiles::AGUA) => {
                         // 0.0.16a_02 cambio la niebla submarina de blanca a
@@ -3195,6 +3911,17 @@ impl ApplicationHandler for App {
             {
                 r.pedir_captura = true;
             }
+            // RD_SMOKE_CAPTURA_CADA=N: serie de capturas cada N frames, para
+            // ver la IA en movimiento (persecucion, golpes y flechas).
+            if smoke && std::env::var_os("RD_SMOKE_CAPTURA_CADA").is_some() {
+                let n = std::env::var("RD_SMOKE_CAPTURA_CADA")
+                    .ok()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .unwrap_or(0);
+                if n > 0 && self.smoke_frames % n == 0 {
+                    r.pedir_captura = true;
+                }
+            }
             // El original siempre enseña el bloque elegido en la esquina; desde
             // 0.0.19a ese hueco lo ocupa la barra rapida.
             r.hud_bloque = if self.hud_visible
@@ -3226,7 +3953,23 @@ impl ApplicationHandler for App {
             } else {
                 r.set_inventario(&[], 0, false);
             }
-            r.render(eye, yaw, pitch, hit, fps, &mv, &mv_fondo);
+            // Player.die: la camara rueda 40 - 8000/(deathTime + a + 200) sobre
+            // el eje de la vista (a/d.java, antes de las rotaciones de mirada).
+            let roll = if self.muerto && es_supervivencia(self.version) {
+                let d = self.death_t as f32 + a;
+                (40.0 - 8000.0 / (d + 200.0)).to_radians()
+            } else {
+                0.0
+            };
+            // popTime del inventario con la fraccion de tick, como Hud.a.
+            r.hotbar_pop = std::array::from_fn(|i| {
+                if self.inv_pop[i] > 0 {
+                    ((self.inv_pop[i] as f32 - a) / 5.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            });
+            r.render(eye, yaw, pitch, roll, hit, fps, &mv, &mv_fondo);
             w.request_redraw();
             if smoke {
                 self.smoke_frames += 1;
@@ -3379,13 +4122,13 @@ mod tests {
         app.nivel.set(x, y, z, tiles::PIEDRA);
         assert_eq!(app.nivel.get(x, y, z), tiles::PIEDRA);
         assert!(app.romper(x, y, z));
-        assert!(app.particulas.iter().any(|p| p.bloque == Some(tiles::PIEDRA)));
-        if let Some(p) = app.particulas.iter_mut().find(|p| p.bloque == Some(tiles::PIEDRA)) {
-            p.x = app.jugador.x;
-            p.y = app.jugador.y;
-            p.z = app.jugador.z;
-        }
-        app.recoger_bloques();
+        assert!(app.items.iter().any(|p| p.recurso == tiles::PIEDRA));
+        // El bloque suelto cae en la casilla rota; aqui se pone encima del
+        // jugador para recorrer la recogida.
+        let (px, py, pz) = (app.jugador.x, app.jugador.y, app.jugador.z);
+        app.items.clear();
+        app.items.push(Item::nuevo(px, py, pz, tiles::PIEDRA, tiles::textura_particula(tiles::PIEDRA)));
+        app.recoger_items();
         assert_eq!(app.bloques[tiles::PIEDRA as usize], 1);
         assert_eq!(app.pintura, tiles::PIEDRA);
     }
@@ -3431,6 +4174,149 @@ mod tests {
         // retira 20 ticks despues (Skeleton$1.beforeRemove).
         app.before_remove(i);
         assert!(app.flechas >= antes + 4 && app.flechas <= antes + 9);
+    }
+
+    #[test]
+    fn el_item_del_jar_cae_rebota_y_se_recoge() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.sonido = false;
+        let tex = tiles::textura_particula(tiles::PIEDRA);
+        let mut it = Item::nuevo(80.5, 80.5, 70.0, tiles::PIEDRA, tex);
+        // Item: setSize(0.25, 0.25) y el cubo de 6 caras.
+        assert!((it.caja().x1 - it.caja().x0 - 0.25).abs() < 1e-3);
+        let mut verts = Vec::new();
+        it.vertices(0.0, false, &mut verts);
+        assert_eq!(verts.len(), 24);
+        // El pase aditivo lleva el alfa del jar (sen^4 * 0.4), no el color plano.
+        let mut brillo = Vec::new();
+        it.vertices(0.0, true, &mut brillo);
+        assert_eq!(brillo.len(), 24);
+        assert!(brillo[0].shade <= 0.4 && verts[0].shade == 1.0);
+        // Gravedad 0.04 y rebote en el suelo: acaba parado, sin hundirse.
+        let z0 = it.z;
+        for _ in 0..200 {
+            it.tick(&app.nivel);
+        }
+        assert!(it.z < z0);
+        let z1 = it.z;
+        for _ in 0..40 {
+            it.tick(&app.nivel);
+        }
+        assert!(it.z <= z1 + 1e-3 && !it.borrado);
+        // Caduca a los 6000 ticks.
+        for _ in 0..6000 {
+            it.tick(&app.nivel);
+        }
+        assert!(it.borrado);
+
+        // Recogida: solo dentro de bb.grow(1, 0, 1) del jugador.
+        let (px, py, pz) = (app.jugador.x, app.jugador.y, app.jugador.z);
+        app.items.push(Item::nuevo(px + 3.0, py, pz, tiles::PIEDRA, tex));
+        app.recoger_items();
+        assert_eq!(app.bloques[tiles::PIEDRA as usize], 0);
+        app.items.push(Item::nuevo(px + 1.2, py, pz, tiles::PIEDRA, tex));
+        app.recoger_items();
+        assert_eq!(app.bloques[tiles::PIEDRA as usize], 1);
+        // TakeEntityAnim: 3 ticks volando al jugador antes de desaparecer.
+        assert_eq!(app.items.len(), 2);
+        assert_eq!(app.items[1].tomando, 0);
+        app.recoger_items();
+        assert_eq!(app.items[1].tomando, 1);
+        app.recoger_items();
+        assert_eq!(app.items[1].tomando, 2);
+        app.recoger_items();
+        assert!(app.items.len() == 1);
+        // La seta del cerdo se come en vez de ir a la barra.
+        app.items.push(Item::nuevo(
+            px, py, pz,
+            tiles::CHAMPINON_MARRON,
+            tiles::textura_particula(tiles::CHAMPINON_MARRON),
+        ));
+        let setas = app.setas_marrons;
+        app.recoger_items();
+        assert_eq!(app.setas_marrons, setas + 1);
+    }
+
+    #[test]
+    fn el_bloque_roto_suelta_un_item_dentro_del_bloque() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let (x, y, z) = (
+            app.jugador.x.floor() as i32 + 1,
+            app.jugador.y.floor() as i32,
+            (app.jugador.z.floor() as i32 - 1).clamp(1, 62),
+        );
+        app.items.clear();
+        app.nivel.set(x, y, z, tiles::PIEDRA);
+        assert!(app.romper(x, y, z));
+        let it = app.items.iter().find(|i| i.recurso == tiles::PIEDRA).unwrap();
+        // Tile.e: el Item nace en un punto al azar dentro del bloque, nunca en
+        // el centro fijo ni fuera de la casilla (0.15 .. 0.85).
+        assert!(it.x > x as f32 + 0.15 && it.x < x as f32 + 0.85);
+        assert!(it.y > y as f32 + 0.15 && it.y < y as f32 + 0.85);
+        assert!(it.z > z as f32 + 0.15 && it.z < z as f32 + 0.85);
+        // La caja mide 0.25 y el item no ha volado todavia.
+        assert!((it.caja().z1 - it.caja().z0 - 0.25).abs() < 1e-3);
+        assert_eq!(it.tomando, -1);
+    }
+
+    #[test]
+    fn la_puntuacion_solo_cuenta_si_mata_el_jugador() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.sonido = false;
+        // Muerte entre mobs: Zombie.die(entity) le pasa el premio al asesino,
+        // pero Entity.awardKillScore de un mob esta vacio.
+        let i = app.zombis.iter().position(|z| z.tipo == TipoMob::Zombi).unwrap();
+        app.zombis[i].salud = 1;
+        app.zombis[i].invulnerable = 0;
+        app.zombis[i].hurt(5, None);
+        app.matar_mob(i, Asesino::Mob);
+        assert_eq!(app.puntuacion, 0);
+        // Lava o ahogo: hurt(null, n), nadie suma.
+        let j = app.zombis.iter().position(|z| z.tipo == TipoMob::Creeper).unwrap();
+        app.zombis[j].salud = 1;
+        app.zombis[j].invulnerable = 0;
+        app.zombis[j].hurt(10, None);
+        app.matar_mob(j, Asesino::Nadie);
+        assert_eq!(app.puntuacion, 0);
+        // El jugador si: Player.awardKillScore es el unico que suma.
+        let k = app
+            .zombis
+            .iter()
+            .position(|z| z.tipo == TipoMob::Zombi && z.salud > 0 && !z.premiado)
+            .unwrap();
+        app.matar_mob(k, Asesino::Jugador);
+        assert_eq!(app.puntuacion, 100);
+    }
+
+    #[test]
+    fn al_morir_el_cuerpo_pasa_a_0_2_y_el_ojo_baja() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        assert!((app.jugador.ojo - 1.62).abs() < 1e-6);
+        let z0 = app.jugador.z;
+        app.dano_jugador(20);
+        assert!(app.muerto);
+        // Player.die: setSize(0.2, 0.2), heightOffset 0.1 y salto de 0.1.
+        assert!((app.jugador.bb_ancho - 0.2).abs() < 1e-6);
+        assert!((app.jugador.bb_alto - 0.2).abs() < 1e-6);
+        assert!((app.jugador.ojo - 0.1).abs() < 1e-6);
+        // Tolerancia de milesima: a estas coordenadas el f32 redondea.
+        assert!((app.jugador.bb.x1 - app.jugador.bb.x0 - 0.2).abs() < 1e-3);
+        assert!((app.jugador.bb.z1 - app.jugador.bb.z0 - 0.2).abs() < 1e-3);
+        assert!((app.jugador.zd - 0.1).abs() < 1e-6);
+        assert!((app.jugador.z - z0).abs() < 1e-6);
+        // El cadaver sigue cayendo: el primer tick sube los 0.1 del salto y a
+        // partir de ahi la gravedad lo baja.
+        let antes = app.jugador.z;
+        for _ in 0..20 {
+            app.jugador.tick_con(&app.nivel, 0.0, 0.0, false, false, false, true);
+        }
+        assert!(app.jugador.z < antes);
+        // Player.die (40 - 8000/(deathTime+200)): plana al morir y rodando
+        // despues, sin pasar de 40 grados.
+        let rodar = |d: f32| 40.0 - 8000.0 / (d + 200.0);
+        assert!(rodar(0.0).abs() < 1e-6);
+        assert!(rodar(20.0) > 0.0 && rodar(20.0) < rodar(200.0));
+        assert!(rodar(100000.0) < 40.0);
     }
 
     #[test]
