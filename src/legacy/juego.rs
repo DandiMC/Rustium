@@ -163,7 +163,14 @@ pub fn correr(version: &'static str) {
 /// con NoiseMap, y los clics funcionan como alli (el izquierdo rompe o pinta
 /// segun el modo que cambia el derecho).
 pub fn correr_clasico(version: &'static str) {
-    correr_clasico_con(version, 1024, 768, true);
+    // c0.0.11a abre a 854x480: el main del jar hace
+    // `new Minecraft(null, 854, 480, false)`. 0.0.12a es una reconstruccion y
+    // conserva el tamano que ya usaba el port.
+    if version == "c0.0.11a" {
+        correr_clasico_con(version, 854, 480, true);
+    } else {
+        correr_clasico_con(version, 1024, 768, true);
+    }
 }
 
 /// c0.0.14a: misma ventana que 0.0.13a (854x480), pero con el atlas nuevo,
@@ -2377,22 +2384,9 @@ impl App {
     /// Tile.a(Level,x,y,z,cara,ParticleEngine): una particula de polvo pegada
     /// a la cara que se pica, con d = 0.1 y el resto del bloque al azar.
     fn particula_picado(&mut self, (bx, by, bz): (i32, i32, i32), n: (i32, i32, i32), tex: u32) {
-        let d = 0.1f32;
-        let azar = 1.0 - d * 2.0;
-        let mut x = bx as f32 + randf() * azar + d;
-        let mut y = by as f32 + randf() * azar + d;
-        let mut z = bz as f32 + randf() * azar + d;
-        match n {
-            (-1, 0, 0) => x = bx as f32 - d,
-            (1, 0, 0) => x = bx as f32 + 1.0 + d,
-            (0, -1, 0) => y = by as f32 - d,
-            (0, 1, 0) => y = by as f32 + 1.0 + d,
-            (0, 0, -1) => z = bz as f32 - d,
-            (0, 0, 1) => z = bz as f32 + 1.0 + d,
-            _ => {}
-        }
+        let p = particula::polvo_en_cara(bx, by, bz, n, [randf(), randf(), randf()]);
         self.particulas
-            .push(particula::Particula::nueva_grieta(x, y, z, tex));
+            .push(particula::Particula::nueva_grieta(p[0], p[1], p[2], tex));
     }
 
     /// SurvivalMode.a(x,y,z,cara) por cada tick con el boton izquierdo pulsado:
@@ -2441,10 +2435,11 @@ impl App {
             // ParticleEngine) y su variante de caras no tienen llamadores en el
             // jar; solo la explosion del creeper crea particulas. Las builds
             // anteriores conservan las 64 de siempre.
-            // Las builds RubyDung (rd-*) no tenian motor de particulas: el
-            // original solo borraba el bloque. Desde Classic 0.0.11a si suelta
-            // las 64 particulas de Tile.destroy.
-            if !es_supervivencia(self.version) && !self.version.starts_with("rd-") {
+            // RubyDung rd-160052, rd-20090515 y rd-161348 ya traen
+            // ParticleEngine y Tile.destroy suelta sus 4x4x4 = 64 particulas
+            // (las de rd-132211/rd-132328 son otra pareja de ejecutables, que no
+            // pasan por aqui).
+            if !es_supervivencia(self.version) {
                 particula::destruir(tiles::textura_particula(id), x, y, z, &mut self.particulas);
             }
             if es_supervivencia(self.version) && id != tiles::AIRE {
@@ -2777,6 +2772,17 @@ impl ApplicationHandler for App {
                 )
                 .unwrap(),
         );
+        // rd-160052 arranca a pantalla completa: su RubyDung.java tiene
+        // FULLSCREEN_MODE = true y llama a Display.setFullscreen(true), y de
+        // ahi saca el tamano de la GUI. El arnes y una instancia con tamano
+        // propio (RD_WIDTH/RD_HEIGHT) se quedan en ventana.
+        if self.version == "rd-160052"
+            && !smoke
+            && std::env::var_os("RD_WIDTH").is_none()
+            && std::env::var_os("RD_HEIGHT").is_none()
+        {
+            window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        }
         // Atlas y piel de ESTA version (los tiles no son los de rd-132211)
         std::env::set_var("RD_ATLAS_VERSION", self.version);
         let mut renderer = pollster::block_on(Renderer::new(window.clone()));
@@ -2822,6 +2828,10 @@ impl ApplicationHandler for App {
             crate::entity::fijar_ancho_piel(ancho);
         }
         renderer.mostrar_cruz = true;
+        // rd-160052 pinta la GUI en pixeles (glOrtho(0, width, height, 0)): el
+        // cubo va en (width-48, 48) a escala 48 y la cruz mide 17 px, no los 9
+        // del espacio de 240 de alto de rd-20090515/rd-161348.
+        renderer.hud_rd160052 = self.version == "rd-160052";
         // setupFog(1) de esta familia: GL_EXP densidad 0.06 con el color casi
         // negro para las caras a oscuras; su renderHit usa medio alfa.
         renderer.fog_densidad = 0.06;
@@ -4089,7 +4099,9 @@ impl ApplicationHandler for App {
                     }
                     _ => {
                         r.fog_color = [14.0 / 255.0, 11.0 / 255.0, 10.0 / 255.0, 1.0];
-                        r.fog_densidad = if es_014 { 0.01 } else { 0.06 };
+                        // 0.0.13a_03 usa 0.01 en el pase iluminado (antes el
+                        // port le ponia 0.06).
+                        r.fog_densidad = 0.01;
                         r.fog_densidad_principal = 0.0;
                         if es_014 {
                             r.fog_color_principal = if niebla_blanca {
@@ -4110,7 +4122,9 @@ impl ApplicationHandler for App {
                 }
             } else {
                 r.fog_color = [14.0 / 255.0, 11.0 / 255.0, 10.0 / 255.0, 1.0];
-                r.fog_densidad = 0.06;
+                // setupFog(1) de c0.0.11a, c0.0.12a_03 y c0.0.13a_03: 0.01 (el
+                // port usaba 0.06, la densidad de las builds RubyDung).
+                r.fog_densidad = 0.01;
                 r.fog_densidad_principal = 0.0;
                 r.fog_color_principal = r.fog_color;
                 r.fog_exp_principal = 1.0;
@@ -4368,10 +4382,12 @@ fn mano_brazo(
 ) {
     let ancho = crate::entity::ancho_piel() as f32;
     let s = 0.0625f32;
-    // d.h: brazo en la caja (-1,-2,-2) de 4x12x4, piel en 40,16 y desplazado a
-    // (5,2,0). Se arma con el mismo Cube.add_box que el resto de modelos para
-    // que las UV y el sentido de las caras salgan como en el jar: escritas a
-    // mano quedaban espejadas y el brazo se veia del reves.
+    // d.h: brazo en la caja (-1,-2,-2) de 4x12x4 con piel en 40,16. El jar
+    // llama directamente a la display list del brazo (glCallList(j2.g)), sin
+    // pasar por j.a(), asi que NO aplica el pivote (5,2,0) del modelo: la mano
+    // usa la caja centrada en el origen. Se arma con el mismo Cube.add_box que
+    // el resto de modelos para que las UV y el sentido de las caras salgan como
+    // en el jar: escritas a mano quedaban espejadas y el brazo del reves.
     let mut brazo = crate::entity::Cube::new(0.0, 0.0);
     brazo.add_box(-1.0, -2.0, -2.0, 4, 12, 4, 40.0, 16.0);
     let (sr, cr) = (-120.0f32).to_radians().sin_cos();
@@ -4379,13 +4395,9 @@ fn mano_brazo(
         let mut pos = [[0.0f32; 3]; 4];
         let mut tex = [[0.0f32; 2]; 4];
         for (i, v) in poly.vertices.iter().enumerate() {
-            // Orden del jar: Rz(-120) sobre (vertice + pivote)*0.0625, despues
-            // glTranslatef(0,0.2,0) y por fuera glScalef(1,-1,-1).
-            let (vx, vy, vz) = (
-                (v.pos.x + 5.0) * s,
-                (v.pos.y + 2.0) * s,
-                v.pos.z * s,
-            );
+            // Orden del jar: Rz(-120) sobre el vertice*0.0625 (sin pivote),
+            // despues glTranslatef(0,0.2,0) y por fuera glScalef(1,-1,-1).
+            let (vx, vy, vz) = (v.pos.x * s, v.pos.y * s, v.pos.z * s);
             let rx = vx * cr - vy * sr;
             let ry = vx * sr + vy * cr;
             let m = [rx, -(ry + 0.2), -vz];
@@ -4680,6 +4692,34 @@ mod tests {
         // La caja mide 0.25 y el item no ha volado todavia.
         assert!((it.caja().z1 - it.caja().z0 - 0.25).abs() < 1e-3);
         assert_eq!(it.tomando, -1);
+    }
+
+    #[test]
+    fn ruby_dung_suelta_las_64_particulas_del_jar() {
+        // rd-160052, rd-20090515 y rd-161348 ya traen ParticleEngine: al romper,
+        // Tile.destroy suelta 4x4x4 = 64 particulas con su this.tex y el color
+        // 0.8 de ParticleEngine.render.
+        let mut app = App::new("rd-20090515", Modo::Clasico);
+        let (x, y, z) = (
+            app.jugador.x.floor() as i32 + 1,
+            app.jugador.y.floor() as i32,
+            (app.jugador.z.floor() as i32 - 1).clamp(1, 62),
+        );
+        app.particulas.clear();
+        app.nivel.set(x, y, z, tiles::PIEDRA);
+        assert!(app.romper(x, y, z));
+        assert_eq!(app.particulas.len(), 64);
+        for p in &app.particulas {
+            assert!(p.x >= x as f32 && p.x <= x as f32 + 1.0);
+            assert!(p.y >= y as f32 && p.y <= y as f32 + 1.0);
+            assert!(p.z >= z as f32 && p.z <= z as f32 + 1.0);
+        }
+        // La 0.25 no las suelta: Tile.a(...) no tiene llamadores en su jar.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.particulas.clear();
+        app.nivel.set(x, y, z, tiles::PIEDRA);
+        assert!(app.romper(x, y, z));
+        assert!(app.particulas.is_empty());
     }
 
     #[test]

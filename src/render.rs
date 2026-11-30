@@ -1094,6 +1094,31 @@ fn cruz_quads(width: u32, height: u32) -> Vec<f32> {
     out
 }
 
+// rd-160052 no normaliza la GUI a 240 de alto: su drawGui hace
+// glOrtho(0, width, height, 0), asi que las unidades son pixeles y la cruz
+// mide 17 (dos barras de 1 px de hc-8 a hc+9 y de wc-8 a wc+9).
+fn cruz_quads_px(width: u32, height: u32, largo: f32) -> Vec<f32> {
+    let (sw, sh) = (width as f32, height as f32);
+    // El jar calcula wc/hc con division entera de la pantalla.
+    let wc = (width / 2) as f32;
+    let hc = (height / 2) as f32;
+    let antes = (largo - 1.0) * 0.5;
+    let mut out: Vec<f32> = Vec::new();
+    let mut quad = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let c = |px: f32, py: f32| [2.0 * px / sw - 1.0, 1.0 - 2.0 * py / sh, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let (a, b, d, e) = (c(x0, y0), c(x1, y0), c(x1, y1), c(x0, y1));
+        out.extend_from_slice(&a);
+        out.extend_from_slice(&b);
+        out.extend_from_slice(&d);
+        out.extend_from_slice(&a);
+        out.extend_from_slice(&d);
+        out.extend_from_slice(&e);
+    };
+    quad(wc, hc - antes, wc + 1.0, hc + antes + 1.0);
+    quad(wc - antes, hc, wc + antes + 1.0, hc + 1.0);
+    out
+}
+
 // Cubo del bloque elegido, como en RubyDung.drawGui: en la ortografica de 240 de
 // alto (esquina superior derecha), girado 30 y 45 grados y espejado en x e y.
 // Cada cara se emite con los dos sentidos de vertices porque el espejo cambia la
@@ -1228,7 +1253,135 @@ fn hud_cruz_vertices(
 }
 
 fn hud_cubo_vertices(id: u8, width: u32, height: u32) -> Vec<Vertex> {
-    hud_cubo_vertices_en(id, width, height, 0.0, 0.0, 1.0, None)
+    // drawGui de rd-20090515/rd-161348: translate(screenWidth-16, 16) y escala
+    // 16 en el espacio de 240 de alto que esos jars usan para la GUI.
+    let sw = width as f32 * 240.0 / height.max(1) as f32;
+    hud_cubo_vertices_en(id, width, height, sw - 16.0, 16.0, 1.0, None)
+}
+
+// (factor de luz, cara, 4 vertices: x, y, z, u01, v01) tal cual los manda
+// Tile.renderFace para el bloque en (x=-2, y=0, z=0), el que pinta el drawGui.
+const CARAS_CUBO: [(f32, usize, [[f32; 5]; 4]); 6] = [
+    (1.0, 0, [[-2.0, 0.0, 1.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 1.0, 0.0], [-1.0, 0.0, 1.0, 1.0, 1.0]]),
+    (1.0, 1, [[-1.0, 1.0, 1.0, 1.0, 1.0], [-1.0, 1.0, 0.0, 1.0, 0.0], [-2.0, 1.0, 0.0, 0.0, 0.0], [-2.0, 1.0, 1.0, 0.0, 1.0]]),
+    (0.8, 2, [[-2.0, 1.0, 0.0, 1.0, 0.0], [-1.0, 1.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 1.0, 1.0]]),
+    (0.8, 3, [[-2.0, 1.0, 1.0, 0.0, 0.0], [-2.0, 0.0, 1.0, 0.0, 1.0], [-1.0, 0.0, 1.0, 1.0, 1.0], [-1.0, 1.0, 1.0, 1.0, 0.0]]),
+    (0.6, 4, [[-2.0, 1.0, 1.0, 1.0, 0.0], [-2.0, 1.0, 0.0, 0.0, 0.0], [-2.0, 0.0, 0.0, 0.0, 1.0], [-2.0, 0.0, 1.0, 1.0, 1.0]]),
+    (0.6, 5, [[-1.0, 0.0, 1.0, 0.0, 1.0], [-1.0, 0.0, 0.0, 1.0, 1.0], [-1.0, 1.0, 0.0, 1.0, 0.0], [-1.0, 1.0, 1.0, 0.0, 0.0]]),
+];
+
+// drawGui de rd-160052: la GUI va en pixeles, el cubo en (width-48, 48) con
+// escala 48 y la cadena de matrices es giro 30 en X, giro 45 en Y y
+// translate(1.5, -0.5, -0.5), SIN el espejo scale(-1,-1,1) que anadio
+// rd-20090515. Por eso el cubo de esta build se ve con la cara contraria.
+fn proyeccion_160052(p: [f32; 3], sw: f32, sh: f32) -> [f32; 3] {
+    let (mut x, mut y, mut z) = (p[0] + 1.5, p[1] - 0.5, p[2] - 0.5);
+    let (s45, c45) = 45.0f32.to_radians().sin_cos();
+    let (nx, nz) = (x * c45 + z * s45, -x * s45 + z * c45);
+    x = nx;
+    z = nz;
+    let (s30, c30) = 30.0f32.to_radians().sin_cos();
+    let (ny, nz2) = (y * c30 - z * s30, y * s30 + z * c30);
+    y = ny;
+    z = nz2;
+    x = x * 48.0 + (sw - 48.0);
+    y = y * 48.0 + 48.0;
+    // La z del cubo son 48 unidades de GUI: se comprime para que quepa en el
+    // rango de profundidad y solo mande el orden entre caras.
+    [2.0 * x / sw - 1.0, 1.0 - 2.0 * y / sh, 0.5 + z * 48.0 * 0.004]
+}
+
+fn hud_cubo_160052(id: u8, width: u32, height: u32) -> Vec<Vertex> {
+    let (sw, sh) = (width as f32, height as f32);
+    let duv = 0.0624375f32;
+    let mut out = Vec::with_capacity(HUD_VERTS);
+    for (factor, cara, vs) in CARAS_CUBO.iter() {
+        let tex = hud_textura(id, *cara);
+        let u0 = (tex % 16) as f32 / 16.0;
+        let v0 = (tex / 16) as f32 / 16.0;
+        let mut p = [[0.0f32; 3]; 4];
+        let mut uv = [[0.0f32; 2]; 4];
+        for (i, v) in vs.iter().enumerate() {
+            p[i] = proyeccion_160052([v[0], v[1], v[2]], sw, sh);
+            uv[i] = [u0 + v[3] * duv, v0 + v[4] * duv];
+        }
+        for e in [0usize, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2] {
+            out.push(Vertex {
+                pos: p[e],
+                uv: uv[e],
+                shade: *factor,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod hud_rd_tests {
+    use super::*;
+
+    /// Lleva una posicion en clip space a pixeles de la GUI (y hacia abajo).
+    fn a_px(v: &Vertex, w: f32, h: f32) -> (f32, f32) {
+        ((v.pos[0] + 1.0) * 0.5 * w, (1.0 - v.pos[1]) * 0.5 * h)
+    }
+
+    fn caja(vs: &[Vertex], w: f32, h: f32) -> (f32, f32, f32, f32) {
+        let mut c = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for v in vs {
+            let (x, y) = a_px(v, w, h);
+            c.0 = c.0.min(x);
+            c.1 = c.1.max(x);
+            c.2 = c.2.min(y);
+            c.3 = c.3.max(y);
+        }
+        c
+    }
+
+    // rd-160052: drawGui en pixeles, cruz de dos barras de 1 px que van de
+    // hc-8 a hc+9 y de wc-8 a wc+9.
+    #[test]
+    fn la_cruz_de_rd160052_mide_17_px() {
+        let q = cruz_quads_px(640, 480, 17.0);
+        assert_eq!(q.len(), 12 * 7);
+        let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for v in q.chunks(7) {
+            let x = (v[0] + 1.0) * 0.5 * 640.0;
+            let y = (1.0 - v[1]) * 0.5 * 480.0;
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+        }
+        assert!((x0 - 312.0).abs() < 0.01, "x0 {x0}");
+        assert!((x1 - 329.0).abs() < 0.01, "x1 {x1}");
+        assert!((y0 - 232.0).abs() < 0.01, "y0 {y0}");
+        assert!((y1 - 249.0).abs() < 0.01, "y1 {y1}");
+    }
+
+    // El cubo de rd-160052 va a escala 48 (el de 20090515 es de 16) y en la
+    // esquina superior derecha, en (width-48, 48).
+    #[test]
+    fn el_cubo_de_rd160052_va_en_la_esquina_a_escala_48() {
+        let vs = hud_cubo_160052(1, 640, 480);
+        let (x0, x1, y0, y1) = caja(&vs, 640.0, 480.0);
+        let (ancho, alto) = (x1 - x0, y1 - y0);
+        assert!((55.0..=80.0).contains(&ancho), "ancho {ancho}");
+        assert!((55.0..=80.0).contains(&alto), "alto {alto}");
+        let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        assert!((cx - (640.0 - 48.0)).abs() < 20.0, "centro x {cx}");
+        assert!((cy - 48.0).abs() < 30.0, "centro y {cy}");
+    }
+
+    // rd-20090515/rd-161348: el cubo de 16 va en el espacio de 240 de alto, en
+    // la esquina superior derecha; antes el port lo dibujaba en (0,0).
+    #[test]
+    fn el_cubo_de_rd20090515_va_en_la_esquina_derecha() {
+        let vs = hud_cubo_vertices(1, 1024, 768);
+        let (x0, x1, y0, y1) = caja(&vs, 320.0, 240.0);
+        let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        assert!(cx > 200.0 && cx < 320.0, "centro x {cx}");
+        assert!(cy < 60.0, "centro y {cy}");
+    }
 }
 
 fn hud_cubo_vertices_en(
@@ -1248,16 +1401,7 @@ fn hud_cubo_vertices_en(
     let sh = 240.0f32;
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     let duv = 0.0624375f32;
-    // (factor de luz, cara, 4 vertices: x, y, z, u01, v01) tal cual los manda
-    // Tile.renderFace para el bloque en (x=-2, y=0, z=0).
-    let caras: [(f32, usize, [[f32; 5]; 4]); 6] = [
-        (1.0, 0, [[-2.0, 0.0, 1.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 1.0, 0.0], [-1.0, 0.0, 1.0, 1.0, 1.0]]),
-        (1.0, 1, [[-1.0, 1.0, 1.0, 1.0, 1.0], [-1.0, 1.0, 0.0, 1.0, 0.0], [-2.0, 1.0, 0.0, 0.0, 0.0], [-2.0, 1.0, 1.0, 0.0, 1.0]]),
-        (0.8, 2, [[-2.0, 1.0, 0.0, 1.0, 0.0], [-1.0, 1.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 1.0, 1.0]]),
-        (0.8, 3, [[-2.0, 1.0, 1.0, 0.0, 0.0], [-2.0, 0.0, 1.0, 0.0, 1.0], [-1.0, 0.0, 1.0, 1.0, 1.0], [-1.0, 1.0, 1.0, 1.0, 0.0]]),
-        (0.6, 4, [[-2.0, 1.0, 1.0, 1.0, 0.0], [-2.0, 1.0, 0.0, 0.0, 0.0], [-2.0, 0.0, 0.0, 0.0, 1.0], [-2.0, 0.0, 1.0, 1.0, 1.0]]),
-        (0.6, 5, [[-1.0, 0.0, 1.0, 0.0, 1.0], [-1.0, 0.0, 0.0, 1.0, 1.0], [-1.0, 1.0, 0.0, 1.0, 0.0], [-1.0, 1.0, 1.0, 0.0, 0.0]]),
-    ];
+    let caras = CARAS_CUBO;
     let mut out = Vec::with_capacity(HUD_VERTS);
     for (factor, cara, vs) in caras.iter() {
         let tex = hud_textura(id, *cara);
@@ -1719,6 +1863,11 @@ pub struct Renderer {
     pub toast_pipeline: wgpu::RenderPipeline,
     // Cubo del bloque elegido en la esquina (RubyDung.drawGui)
     pub hud_bloque: Option<u8>,
+    /// rd-160052 dibuja su GUI en pixeles de la ventana (glOrtho(0, width,
+    /// height, 0)): el cubo va en (width-48, 48) a escala 48 y la cruz mide 17
+    /// px. rd-20090515 y rd-161348 usan el espacio de 240 de alto, con el cubo
+    /// de 16 y la cruz de 9.
+    pub hud_rd160052: bool,
     // 0.0.19a: barra rapida de nueve bloques. Vacia en las versiones anteriores.
     pub hotbar: Vec<u8>,
     pub hotbar_sel: usize,
@@ -3202,6 +3351,7 @@ impl Renderer {
             toast_verts: 0,
             toast_pipeline,
             hud_bloque: None,
+            hud_rd160052: false,
             hotbar: Vec::new(),
             hotbar_sel: 0,
             inventario: Vec::new(),
@@ -3577,6 +3727,9 @@ impl Renderer {
                     self.hud_icons_tam[1],
                     hud_sw,
                 );
+            } else if self.hud_rd160052 {
+                // rd-160052: la GUI va en pixeles y su cruz mide 17 px.
+                ui_verts.extend(cruz_quads_px(self.config.width, self.config.height, 17.0));
             } else {
                 ui_verts.extend(cruz_quads(self.config.width, self.config.height));
             }
@@ -3936,7 +4089,12 @@ impl Renderer {
         // 0.0.19a, los nueve iconos de la barra rapida.
         let mut hud_verts = Vec::new();
         if let Some(id) = self.hud_bloque {
-            hud_verts.extend(hud_cubo_vertices(id, self.config.width, self.config.height));
+            let (w, h) = (self.config.width, self.config.height);
+            hud_verts.extend(if self.hud_rd160052 {
+                hud_cubo_160052(id, w, h)
+            } else {
+                hud_cubo_vertices(id, w, h)
+            });
         }
         if !self.hotbar.is_empty() {
             hud_verts.extend(hud_hotbar_vertices(

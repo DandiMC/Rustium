@@ -26,6 +26,9 @@ pub struct Particula {
     age: i32,
     lifetime: i32,
     size: f32,
+    /// Color del quad. RubyDung dibuja las particulas a 0.8 y 0.24/0.25 a
+    /// 0.6 * getBrightness; el polvo de picado usa el brillo de su build.
+    brillo: f32,
     pub borrada: bool,
     // 0.24/0.25: flechas como quads de tile completo con dano propio.
     full_tile: bool,
@@ -58,10 +61,11 @@ impl Particula {
             age: 0,
             lifetime: 0,
             size: 1.0,
+            brillo: 0.8,
             borrada: false,
             full_tile: false,
             sprite_alto: 1.0,
-            medio: [0.1, 0.1],
+            medio: [1.0, 1.0],
             dano: 0,
             de_jugador: false,
             es_flecha: false,
@@ -78,9 +82,12 @@ impl Particula {
         p.zd = za + (r3 * 2.0 - 1.0) * 0.4;
         let speed = (randf() + randf() + 1.0) * 0.15;
         let dd = (p.xd * p.xd + p.yd * p.yd + p.zd * p.zd).sqrt();
+        // `this.yd = ... + 0.1` del jar: el empuje vertical va en el eje de
+        // altura, que en el port es la z (en tick la gravedad tambien resta en
+        // zd). Antes se sumaba a yd, que aqui es el fondo.
         p.xd = p.xd / dd * speed * 0.4;
-        p.yd = p.yd / dd * speed * 0.4 + 0.1;
-        p.zd = p.zd / dd * speed * 0.4;
+        p.yd = p.yd / dd * speed * 0.4;
+        p.zd = p.zd / dd * speed * 0.4 + 0.1;
         p.uo = randf() * 3.0;
         p.vo = randf() * 3.0;
         p.size = randf() * 0.5 + 0.5;
@@ -98,14 +105,12 @@ impl Particula {
         p.xd *= 0.2;
         p.yd *= 0.2;
         p.zd = (p.zd - 0.1) * 0.2 + 0.1;
-        // Particle.scale(0.6): setSize(0.12, 0.12) y size *= 0.6.
+        // Particle.scale(0.6): setSize(0.12, 0.12) y size *= 0.6. La caja de
+        // colision no se toca: el jar no vuelve a llamar a setPos tras scale(),
+        // asi que sigue siendo la de 0.2 del constructor y solo cambia el dibujo.
         p.size *= 0.6;
-        let w = 0.06f32;
-        p.bb = BlockBox {
-            x0: p.x - w, x1: p.x + w,
-            y0: p.y - w, y1: p.y + w,
-            z0: p.z - w, z1: p.z + w,
-        };
+        // ParticleEngine.render de 0.25: glColor4f(0.6 * getBrightness).
+        p.brillo = 0.6;
         p
     }
 
@@ -277,7 +282,7 @@ impl Particula {
                     cy + der[2] * r * sd + arr[2] * ra * sa,
                 ],
                 uv: uvs[i],
-                shade: 0.8,
+                shade: self.brillo,
             });
         }
         // De doble cara: el original nunca activa GL_CULL_FACE, asi que el quad
@@ -316,6 +321,31 @@ fn randf() -> f32 {
     crate::entity::randf()
 }
 
+/// Punto donde Tile.a(Level,x,y,z,cara,ParticleEngine) crea el polvo de picado.
+/// `r` son tres aleatorios en [0,1) y la normal viene en ejes del port
+/// (x, fondo, alto). El jar recorre las caras en el orden y- (0), y+ (1),
+/// z- (2), z+ (3), x- (4), x+ (5); aqui la y del jar es la altura, o sea la z
+/// del port, y su z es el fondo, o sea la y del port.
+pub fn polvo_en_cara(bx: i32, by: i32, bz: i32, n: (i32, i32, i32), r: [f32; 3]) -> [f32; 3] {
+    let d = 0.1f32;
+    let azar = 1.0 - d * 2.0;
+    let mut p = [
+        bx as f32 + r[0] * azar + d,
+        by as f32 + r[1] * azar + d,
+        bz as f32 + r[2] * azar + d,
+    ];
+    match n {
+        (-1, 0, 0) => p[0] = bx as f32 - d,
+        (1, 0, 0) => p[0] = bx as f32 + 1.0 + d,
+        (0, -1, 0) => p[1] = by as f32 - d,
+        (0, 1, 0) => p[1] = by as f32 + 1.0 + d,
+        (0, 0, -1) => p[2] = bz as f32 - d,
+        (0, 0, 1) => p[2] = bz as f32 + 1.0 + d,
+        _ => {}
+    }
+    p
+}
+
 // Tabla de 4x4x4 = 64 particulas, como Tile.destroy.
 pub fn destruir(nivel_id_tex: u32, x: i32, y: i32, z: i32, out: &mut Vec<Particula>) {
     const SD: i32 = 4;
@@ -332,6 +362,81 @@ pub fn destruir(nivel_id_tex: u32, x: i32, y: i32, z: i32, out: &mut Vec<Particu
                     zp - z as f32 - 0.5,
                     nivel_id_tex,
                 ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn el_empuje_vertical_del_constructor_va_en_el_alto() {
+        // Particle.<init>: `yd = ... + 0.1` con la y vertical del jar. En el
+        // port la vertical es z, asi que el fondo (yd) ha de quedar centrado.
+        let mut alto = 0.0;
+        let mut fondo = 0.0;
+        for _ in 0..400 {
+            let p = Particula::new(8.0, 8.0, 8.0, 0.0, 0.0, 0.0, 3);
+            alto += p.zd;
+            fondo += p.yd;
+        }
+        assert!(alto / 400.0 > 0.09, "la vertical media fue {}", alto / 400.0);
+        assert!((fondo / 400.0).abs() < 0.02, "el fondo medio fue {}", fondo / 400.0);
+    }
+
+    #[test]
+    fn el_polvo_del_jar_sube_poco_y_sale_chico() {
+        // setPower(0.2): la vertical se queda pegada al 0.1 del constructor y
+        // scale(0.6) deja el quad en 0.06-0.12 bloques de lado.
+        for _ in 0..400 {
+            let p = Particula::nueva_grieta(8.0, 8.0, 8.0, 3);
+            assert!(p.zd > 0.06 && p.zd < 0.15, "zd {}", p.zd);
+            assert!(p.yd.abs() < 0.04, "yd {}", p.yd);
+            assert!(p.xd.abs() < 0.04, "xd {}", p.xd);
+            let radio = 0.1 * p.size;
+            assert!(radio > 0.029 && radio < 0.061, "radio {}", radio);
+        }
+    }
+
+    #[test]
+    fn las_particulas_normales_miden_lo_que_el_jar() {
+        // Particle.render: r = 0.1 * size, con size en 0.5..1. El `medio` solo
+        // es mayor en la flecha (4.5 x 1.40625).
+        let p = Particula::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3);
+        let mut verts = Vec::new();
+        let mut idx = Vec::new();
+        p.vertices(0.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &mut verts, &mut idx);
+        let ancho = (verts[2].pos[0] - verts[0].pos[0]).abs();
+        let alto = (verts[1].pos[1] - verts[0].pos[1]).abs();
+        assert!((ancho - 0.2 * p.size).abs() < 1e-5, "ancho {}", ancho);
+        assert!((alto - 0.2 * p.size).abs() < 1e-5, "alto {}", alto);
+    }
+
+    #[test]
+    fn el_polvo_nace_en_la_cara_apuntada() {
+        // Las seis caras de Tile.a(...,cara,...) con la conversion de ejes del
+        // port: 0 = abajo, 1 = arriba, 2 = fondo-, 3 = fondo+, 4 = x-, 5 = x+.
+        let (bx, by, bz) = (10, 20, 30);
+        let casos = [
+            ((0, 0, -1), 2, bz as f32 - 0.1),
+            ((0, 0, 1), 2, bz as f32 + 1.1),
+            ((0, -1, 0), 1, by as f32 - 0.1),
+            ((0, 1, 0), 1, by as f32 + 1.1),
+            ((-1, 0, 0), 0, bx as f32 - 0.1),
+            ((1, 0, 0), 0, bx as f32 + 1.1),
+        ];
+        for (normal, eje, esperado) in casos {
+            for r in [[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [0.999, 0.999, 0.999]] {
+                let p = polvo_en_cara(bx, by, bz, normal, r);
+                assert!((p[eje] - esperado).abs() < 1e-5, "{:?} -> {:?}", normal, p);
+                // En los otros dos ejes queda dentro del bloque (con el d=0.1).
+                for (i, base) in [(0usize, bx as f32), (1, by as f32), (2, bz as f32)] {
+                    if i != eje {
+                        assert!(p[i] >= base + 0.1 - 1e-4 && p[i] <= base + 0.9 + 1e-4);
+                    }
+                }
             }
         }
     }

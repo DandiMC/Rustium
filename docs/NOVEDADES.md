@@ -3,6 +3,41 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
+## 0.3.19
+
+**La esquina de las primeras builds, medida en el original.** La interfaz de
+RubyDung no es la misma en todas sus versiones, y ahora cada una la dibuja como
+su `.jar`:
+
+- `rd-160052` arranca a pantalla completa (su programa tiene
+  `FULLSCREEN_MODE = true`) y mide la interfaz en píxeles: el cubo del bloque
+  elegido va a 48 píxeles de la esquina superior derecha y la cruz mide 17.
+  Antes se quedaba en ventana y con la cruz pequeña.
+- `rd-20090515` y `rd-161348` sí normalizan la interfaz a 240 de alto, pero el
+  cubo estaba pegado a la esquina izquierda: ahora va a la derecha, donde lo
+  pinta su `drawGui`.
+
+**`c0.0.11a` abre como el original**: ventana de 854x480 en vez de 1024x768, y
+su niebla es la suave de las Classic (densidad 0.01; el port arrastraba la 0.06
+de las builds de RubyDung). Lo mismo para `0.0.12a_03` y `0.0.13a_03` al aire
+libre.
+
+**Romper en RubyDung ya suelta lo que suelta el original**: las tres builds que
+conservan su `.jar` (`rd-160052`, `rd-20090515`, `rd-161348`) traen motor de
+partículas y su `Tile.destroy` lanza las 64 partículas del bloque. El port no
+lanzaba ninguna.
+
+**El polvo de picar, en su sitio.** El empuje inicial sube por el eje vertical
+(estaba en el eje de profundidad), cada mota mide lo que el original (0.06 a
+0.12 bloques) en vez de una caja de colisión de 0.06, y el polvo se dibuja al
+brillo de su build: 0.8 en RubyDung y 0.6 por la luz del bloque en 0.24/0.25.
+
+**El brazo en primera persona** ya no lleva el pivote del modelo: el original
+llama directo a la lista del brazo, así que la mano sale de la caja centrada y
+no desplazada 5 píxeles.
+
+---
+
 ## 0.3.18
 
 **Los mundos de 0.24 y 0.25 son ahora los del original.** El generador de
