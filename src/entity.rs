@@ -19,6 +19,12 @@ pub fn fijar_ancho_piel(ancho: u32) {
     ANCHO_PIEL.store(ancho, Ordering::Relaxed);
 }
 
+/// Ancho de la tira de pieles; lo usan las UV de los modelos (y el brazo de la
+/// mano de 0.24/0.25).
+pub fn ancho_piel() -> u32 {
+    ANCHO_PIEL.load(Ordering::Relaxed)
+}
+
 // ---------------------------------------------------------------- modelos
 
 #[derive(Clone, Copy)]

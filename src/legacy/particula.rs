@@ -88,8 +88,29 @@ impl Particula {
         p
     }
 
+    /// Tile.a(Level,x,y,z,face,ParticleEngine) de 0.25: el polvo que suelta
+    /// cada tick de picado. El jar crea Particle(level,x,y,z,0,0,0,tile) con
+    /// setPower(0.2f) y scale(0.6f), o sea velocidad casi nula y quad chico.
+    pub fn nueva_grieta(x: f32, y: f32, z: f32, tex: u32) -> Self {
+        let mut p = Particula::new(x, y, z, 0.0, 0.0, 0.0, tex);
+        // Particle.setPower(0.2): xd*=f, zd*=f y la vertical pasa por el 0.1
+        // de empuje del constructor (aqui la vertical es la z).
+        p.xd *= 0.2;
+        p.yd *= 0.2;
+        p.zd = (p.zd - 0.1) * 0.2 + 0.1;
+        // Particle.scale(0.6): setSize(0.12, 0.12) y size *= 0.6.
+        p.size *= 0.6;
+        let w = 0.06f32;
+        p.bb = BlockBox {
+            x0: p.x - w, x1: p.x + w,
+            y0: p.y - w, y1: p.y + w,
+            z0: p.z - w, z1: p.z + w,
+        };
+        p
+    }
+
     /// Flecha de 0.24/0.25: viaja recta, cae poco y hace 3 de dano. El dibujo
-    /// sale de `item/arrows.png` del jar (tile 87 el del jugador, 88 el del
+    /// sale de `item/arrows.png` del jar (tile 90 el del jugador, 91 el del
     /// esqueleto); en el original la silueta ocupa 16x5 px, que con su
     /// glScalef(0.05625) son 0.9 x 0.28125 bloques.
     pub fn nueva_flecha(
@@ -104,8 +125,10 @@ impl Particula {
         velocidad: f32,
         dano: i32,
     ) -> Self {
-        // 87 = flecha normal; 88 = flecha morada de los esqueletos en 0.25.
-        let tex = if de_jugador { 87 } else { 88 };
+        // 90 = flecha normal; 91 = flecha morada de los esqueletos en 0.25.
+        // Son tiles que el jar deja de relleno, para no pisar ningun pixel de
+        // terrain.png que el original si tenga (87/88 incluidos).
+        let tex = if de_jugador { 90 } else { 91 };
         let mut p = Particula::new(x, y, z, 0.0, 0.0, 0.0, tex);
         p.xd = xd;
         p.yd = yd;

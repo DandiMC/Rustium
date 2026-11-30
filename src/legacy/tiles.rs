@@ -104,6 +104,25 @@ pub fn textura_con_025(id: u8, cara: usize) -> u32 {
     textura_en_atlas(id, cara, true, true)
 }
 
+/// Tile.h() de 0.25: dureza en ticks (segundos * 20, como `ab = (int)(d*20)`
+/// en Tile.a(SoundType, vol, pitch, dureza)). 0 = se rompe al primer clic.
+pub fn dureza(id: u8) -> i32 {
+    match id {
+        ARBUSTO | DENTELEON | ROSA | CHAMPINON_MARRON | CHAMPINON_ROJO => 0,
+        HOJAS => 4,
+        CRISTAL => 6,
+        TIERRA | ARENA => 10,
+        CESPED | GRAVA | ESPONJA => 12,
+        TELA_BLANCA..=TELA_ROSA => 16,
+        PIEDRA => 20,
+        LADRILLO | MADERA => 40,
+        TRONCO => 50,
+        MENA_ORO | MENA_HIERRO | MENA_CARBON | ORO => 60,
+        BEDROCK | AGUA | LAVA => 2000,
+        _ => 0,
+    }
+}
+
 pub fn textura_en_atlas(id: u8, cara: usize, atlas014: bool, atlas025: bool) -> u32 {
     match id {
         PIEDRA => 1,

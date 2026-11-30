@@ -254,6 +254,43 @@ fn hit_cube_vertices((bx, by, bz): (i32, i32, i32), bloque: Option<u8>) -> [Vert
     out
 }
 
+// Cubo del overlay de rotura: las 6 caras con la misma textura de grieta,
+// escaladas 1.01 alrededor del centro del bloque, como el glScalef(1.01) del
+// jar. El brillo por cara es el mismo de la malla del terreno.
+fn crack_cube_vertices((bx, by, bz): (i32, i32, i32), tex: u32) -> [Vertex; 36] {
+    let esquinas: [[[f32; 3]; 4]; 6] = [
+        [[0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0]],
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+        [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [1.0, 0.0, 1.0]],
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]],
+        [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]],
+        [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+    ];
+    let duv = 0.0624375f32;
+    let u0 = (tex % 16) as f32 / 16.0;
+    let v0 = (tex / 16) as f32 / 16.0;
+    let mut out = [Vertex { pos: [0.0; 3], uv: [0.0, 0.0], shade: 1.0 }; 36];
+    for (fi, c) in esquinas.iter().enumerate() {
+        for (vi, p) in c.iter().enumerate() {
+            out[fi * 6 + vi] = Vertex {
+                pos: [
+                    bx as f32 + 0.5 + (p[0] - 0.5) * 1.01,
+                    bz as f32 + 0.5 + (p[1] - 0.5) * 1.01,
+                    by as f32 + 0.5 + (p[2] - 0.5) * 1.01,
+                ],
+                uv: [
+                    u0 + HIT_CARA_UV[fi][vi][0] * duv,
+                    v0 + HIT_CARA_UV[fi][vi][1] * duv,
+                ],
+                shade: HIT_CARA_BRILLO[fi],
+            };
+        }
+        out[fi * 6 + 4] = out[fi * 6];
+        out[fi * 6 + 5] = out[fi * 6 + 2];
+    }
+    out
+}
+
 // El arbusto no es un cubo: Bush.render son dos planos cruzados. El preview de
 // colocacion llama al mismo render, asi que tiene que salir la planta y no una
 // cara de bloque con hojas. Se emiten los dos sentidos de cada plano porque el
@@ -671,6 +708,37 @@ fn ui_rect(out: &mut Vec<f32>, x: f32, y: f32, w: f32, h: f32, color: [f32; 4], 
     let y1 = 1.0 - (y + h) * dy;
     let v = |px: f32, py: f32| [px, py, 0.0, color[0], color[1], color[2], color[3]];
     let (a, b, d, e) = (v(x0, y0), v(x1, y0), v(x1, y1), v(x0, y1));
+    out.extend_from_slice(&a);
+    out.extend_from_slice(&b);
+    out.extend_from_slice(&d);
+    out.extend_from_slice(&a);
+    out.extend_from_slice(&d);
+    out.extend_from_slice(&e);
+}
+
+// Igual que `ui_rect`, pero con un color arriba y otro abajo: el velo de
+// muerte del jar es un solo quad con gradiente, y pintarlo por bandas dejaba
+// una costura de 1 px visible en cada union.
+fn ui_rect_grad(
+    out: &mut Vec<f32>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    arriba: [f32; 4],
+    abajo: [f32; 4],
+    width: u32,
+    height: u32,
+) {
+    let dx = 2.0 / width.max(1) as f32;
+    let dy = 2.0 / height.max(1) as f32;
+    let x0 = -1.0 + x * dx;
+    let x1 = -1.0 + (x + w) * dx;
+    let y0 = 1.0 - y * dy;
+    let y1 = 1.0 - (y + h) * dy;
+    let v = |px: f32, py: f32, c: [f32; 4]| [px, py, 0.0, c[0], c[1], c[2], c[3]];
+    let (a, b) = (v(x0, y0, arriba), v(x1, y0, arriba));
+    let (d, e) = (v(x1, y1, abajo), v(x0, y1, abajo));
     out.extend_from_slice(&a);
     out.extend_from_slice(&b);
     out.extend_from_slice(&d);
@@ -1554,6 +1622,13 @@ pub struct Renderer {
     pub hit_preview_pipeline: wgpu::RenderPipeline,
     pub hit_uniform: wgpu::Buffer,
     pub hit_bind_group: wgpu::BindGroup,
+    // Rotura (SurvivalMode -> LevelRenderer.h): las 6 caras del bloque con la
+    // textura de grieta 240 + (int)(progreso * 10), multiplicando el color.
+    pub crack_pipeline: wgpu::RenderPipeline,
+    pub crack_uniform: wgpu::Buffer,
+    pub crack_bg: wgpu::BindGroup,
+    pub crack_vbuf: wgpu::Buffer,
+    pub destroy: Option<((i32, i32, i32), u32)>,
     pub ui_pipeline: wgpu::RenderPipeline,
     // HUD de Classic con la fuente default.gif del jar.
     pub hud_fuente: Option<([u8; 128], f32, f32)>,
@@ -2351,6 +2426,23 @@ impl Renderer {
             layout: &hit_bgl,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: hit_uniform.as_entire_binding() }],
         });
+        let crack_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("crack uniform"),
+            size: 144,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let crack_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("crack bg"),
+            layout: &hit_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: crack_uniform.as_entire_binding() }],
+        });
+        let crack_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("crack vbuf"),
+            size: (36 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let hit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hit pipeline"),
             layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2456,6 +2548,61 @@ impl Renderer {
                 // El bloque del preview se tapa a si mismo: sin esto, las caras
                 // del fondo se mezclaban sobre las de delante y parecia hueco.
                 depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        // Rotura: el jar pone glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR), es decir
+        // dst*src + src*src sobre el color ya dibujado: el bloque se oscurece y
+        // las grietas quedan mas marcadas.
+        let crack_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("crack pipeline"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("crack pl"),
+                bind_group_layouts: &[&hit_bgl, &hit_tex_bgl],
+                push_constant_ranges: &[],
+            })),
+            vertex: wgpu::VertexState {
+                module: &hit_shader,
+                entry_point: Some("vs"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &hit_shader,
+                entry_point: Some("fs"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Src,
+                            dst_factor: wgpu::BlendFactor::Dst,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        // El alfa del destino se conserva.
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                front_face: wgpu::FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
                 depth_compare: wgpu::CompareFunction::GreaterEqual,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
@@ -2998,6 +3145,11 @@ impl Renderer {
             hit_preview_pipeline,
             hit_uniform,
             hit_bind_group,
+            crack_pipeline,
+            crack_uniform,
+            crack_bg,
+            crack_vbuf,
+            destroy: None,
             ui_pipeline,
             hud_fuente,
             text_pipeline,
@@ -3438,30 +3590,24 @@ impl Renderer {
             self.ui_velo_ini = (ui_verts.len() / 7) as u32;
             let (tw, th) = (self.hud_gui_tam[0], self.hud_gui_tam[1]);
             if self.hud_velo_muerte {
-                // c/p.java: a(0, 0, w, h, 0x60500000, 0xA0803030). El pase de
-                // UI lleva un solo color por draw, asi que el gradiente va en
-                // 16 bandas horizontales.
-                let alto = self.config.height as f32;
-                let mut y = 0.0f32;
-                for b in 0..16 {
-                    let t = (b as f32 + 0.5) / 16.0;
-                    let a = (0x60 as f32 + (0xA0 - 0x60) as f32 * t) / 255.0;
-                    let r = (0x50 as f32 + (0x80 - 0x50) as f32 * t) / 255.0;
-                    let g = (0x00 as f32 + (0x30 - 0x00) as f32 * t) / 255.0;
-                    let bl = (0x00 as f32 + (0x30 - 0x00) as f32 * t) / 255.0;
-                    let y1 = alto * (b + 1) as f32 / 16.0;
-                    ui_rect(
-                        &mut ui_verts,
-                        0.0,
-                        y,
-                        self.config.width as f32,
-                        y1 - y + 1.0,
-                        [r, g, bl, a],
-                        self.config.width,
-                        self.config.height,
-                    );
-                    y = y1;
-                }
+                // c/p.java: a(0, 0, w, h, 0x60500000, 0xA0803030), un solo quad
+                // con el color interpolado de arriba abajo (ARGB).
+                ui_rect_grad(
+                    &mut ui_verts,
+                    0.0,
+                    0.0,
+                    self.config.width as f32,
+                    self.config.height as f32,
+                    [0x50 as f32 / 255.0, 0.0, 0.0, 0x60 as f32 / 255.0],
+                    [
+                        0x80 as f32 / 255.0,
+                        0x30 as f32 / 255.0,
+                        0x30 as f32 / 255.0,
+                        0xA0 as f32 / 255.0,
+                    ],
+                    self.config.width,
+                    self.config.height,
+                );
             } else {
                 ui_rect(
                     &mut ui_verts,
@@ -4057,6 +4203,38 @@ impl Renderer {
                 pass.set_bind_group(0, &self.hit_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.hit_face_vbuf.slice(..));
                 pass.draw(0..verts.len() as u32, 0..1);
+            }
+            // Overlay de rotura del jar: cubo entero con la textura de grieta
+            // mientras se pica (h = (f + parcial - 1) / dureza).
+            if let Some((dpos, dtex)) = self.destroy {
+                #[repr(C)]
+                struct CrackU {
+                    view_proj: [[f32; 4]; 4],
+                    model: [[f32; 4]; 4],
+                    color: [f32; 4],
+                }
+                let cu = CrackU {
+                    view_proj,
+                    model: [
+                        [1.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0],
+                        [0.0, 0.0, 0.0, 1.0],
+                    ],
+                    color: [1.0, 1.0, 1.0, 1.0],
+                };
+                self.queue.write_buffer(&self.crack_uniform, 0, unsafe {
+                    std::slice::from_raw_parts(&cu as *const CrackU as *const u8, std::mem::size_of::<CrackU>())
+                });
+                let cv = crack_cube_vertices(dpos, dtex);
+                self.queue.write_buffer(&self.crack_vbuf, 0, unsafe {
+                    std::slice::from_raw_parts(cv.as_ptr() as *const u8, std::mem::size_of_val(&cv[..]))
+                });
+                pass.set_pipeline(&self.crack_pipeline);
+                pass.set_bind_group(0, &self.crack_bg, &[]);
+                pass.set_bind_group(1, &self.hit_tex_bg, &[]);
+                pass.set_vertex_buffer(0, self.crack_vbuf.slice(..));
+                pass.draw(0..36, 0..1);
             }
             // Bloque sostenido: mismo pipeline y atlas que la GUI, con la
             // matriz identidad del HUD. Va antes de corazones/hotbar.
@@ -4997,13 +5175,15 @@ pub fn parchear_atlas_014(data: &mut [u8]) {
 /// `Arrow.render$2a8c5a` dibuja el arma con dos siluetas de 16x5 px dentro de ese
 /// PNG: las filas 0-4 son la flecha del jugador (type 0) y las filas 10-14 la
 /// del esqueleto (type 1), con v = (5 + 10 * type) / 32. Se copian tal cual, sin
-/// recolorear, a los tiles 87 y 88; el resto del tile queda vacio porque el UV
-/// de la particula solo cubre esas cinco filas.
+/// recolorear, a los tiles 90 y 91; el resto del tile queda vacio porque el UV
+/// de la particula solo cubre esas cinco filas. Los tiles 87/88 son de relleno
+/// en 0.25 y se dejan como estan en el jar: el atlas solo difiere donde viven
+/// las flechas, que ningun bloque de esa version usa.
 fn importar_flechas_del_jar(data: &mut [u8], img_w: usize, img_h: usize, src: &[u8]) {
     if data.len() < ATLAS_SIZE * ATLAS_SIZE * 4 || src.len() < img_w * img_h * 4 {
         return;
     }
-    for (fila0, tile) in [(0usize, 87usize), (10, 88)] {
+    for (fila0, tile) in [(0usize, 90usize), (10, 91)] {
         let tx = tile % TILES_PER_ROW;
         let ty = tile / TILES_PER_ROW;
         for py in 0..TILE {

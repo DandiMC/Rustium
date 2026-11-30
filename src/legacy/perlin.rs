@@ -31,6 +31,16 @@ impl JavaRandom {
         (self.next(24) as f32) / ((1u32 << 24) as f32)
     }
 
+    /// Semilla interna (48 bits), para comparar el consumo de RNG con el jar.
+    pub fn estado(&self) -> u64 {
+        self.seed
+    }
+
+    /// java.util.Random.nextInt(): 32 bits con signo, sin limite.
+    pub fn next_int_unbounded(&mut self) -> i32 {
+        self.next(32) as i32
+    }
+
     pub fn next_int(&mut self, bound: i32) -> i32 {
         if bound & -bound == bound {
             (((bound as i64) * (self.next(31) as i64)) >> 31) as i32

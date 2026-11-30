@@ -208,17 +208,24 @@ impl Nivel {
         n
     }
 
-    /// 0.0.24_SURVIVAL_TEST: el mundo de 0.0.23a con flores y setas naturales.
-    /// Las flores salen en la hierba y las setas en cuevas; desde esta build
-    /// las plantas ya no se marchitan a oscuras.
+    /// 0.0.24_SURVIVAL_TEST: el mundo de 0.0.24/0.25 con flores y setas
+    /// naturales. Usa el generador propio de esa build (`generar_024`), el
+    /// mismo que se carea contra el jar; antes era 0.0.23a + `sembrar_plantas`.
     pub fn new_clasico_024(seed: i64) -> Self {
-        let existente = Path::new("level.dat").exists();
-        let mut n = Self::new_clasico_023(seed);
+        Self::generar_024(seed)
+    }
+
+    /// El mundo de 0.0.24/0.25 generado desde la semilla, sin leer `level.dat`.
+    /// Es el mismo que `new_clasico_024` cuando no hay nivel guardado; existe
+    /// para que el careo contra el jar pueda fijar la semilla.
+    pub fn generar_024(seed: i64) -> Self {
+        let mut n = Self::vacio(seed, WIDTH, HEIGHT, DEPTH, Formato::Cabecera13a);
+        n.lava_cada = 3;
         n.plantas_no_decauen = true;
-        if !existente {
-            n.sembrar_plantas(seed);
-            n.volcar_si_toca();
-        }
+        super::gen025::generar(&mut n, seed);
+        n.liquidos.clear();
+        n.calc_light(0, 0, n.ancho, n.alto);
+        n.volcar_si_toca();
         n
     }
 
@@ -239,6 +246,18 @@ impl Nivel {
         if n.load().is_none() {
             n.generar_clasico_014_con(seed, copa, grava_sumergida);
         }
+        n.liquidos.clear();
+        n.calc_light(0, 0, n.ancho, n.alto);
+        n.volcar_si_toca();
+        n
+    }
+
+    /// Igual que `new_clasico_014_con` pero siempre genera desde la semilla, sin
+    /// mirar `level.dat`. Lo usa el careo del terreno contra el jar 0.25.
+    fn generar_014_con(seed: i64, copa: Copa, grava_sumergida: bool, lava_lenta: bool) -> Self {
+        let mut n = Self::vacio(seed, WIDTH, HEIGHT, DEPTH, Formato::Cabecera13a);
+        n.lava_lenta = lava_lenta;
+        n.generar_clasico_014_con(seed, copa, grava_sumergida);
         n.liquidos.clear();
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
@@ -1225,6 +1244,10 @@ fn id_desde_java(id: u8) -> u8 {
         16 => tiles::MENA_CARBON,
         17 => tiles::TRONCO,
         18 => tiles::HOJAS,
+        37 => tiles::DENTELEON,
+        38 => tiles::ROSA,
+        39 => tiles::CHAMPINON_MARRON,
+        40 => tiles::CHAMPINON_ROJO,
         _ => id,
     }
 }
@@ -1240,6 +1263,10 @@ fn id_a_java(id: u8) -> u8 {
         tiles::MENA_CARBON => 16,
         tiles::TRONCO => 17,
         tiles::HOJAS => 18,
+        tiles::DENTELEON => 37,
+        tiles::ROSA => 38,
+        tiles::CHAMPINON_MARRON => 39,
+        tiles::CHAMPINON_ROJO => 40,
         _ => id,
     }
 }
@@ -1739,6 +1766,139 @@ impl Nivel {
         for l in &self.light {
             luces.extend_from_slice(&l.to_be_bytes());
         }
-        let _ = std::fs::write("luces_port.raw", &luces);
+                let _ = std::fs::write("luces_port.raw", &luces);
     }
 }
+
+/// Careo del terreno 0.25 contra el jar original, bloque a bloque.
+///
+/// Los volcados se generan con `tmp/careo025/Dump025.java` (ver ese archivo) y
+/// se leen de `tmp/careo025/jar_a.bin` y `jar_b.bin`; sin ellos el test no
+/// falla, solo avisa. El jar parcheado con `SeedLevel.java` fija tambien el
+/// `Random` del Level (los arboles), asi que las dos corridas dan lo mismo y se
+/// puede exigir `RD_CAREO025_STRICT=1` al 100%. Los ids del jar se normalizan
+/// con `id_desde_java` (agua y lava en reposo/en movimiento, plantas).
+#[cfg(test)]
+mod careo_025_jar {
+    use super::*;
+    use std::path::Path;
+
+    /// Formato de Dump025.java: "J025", ancho, alto, fondo, agua, n, bloques.
+    fn leer_jar(ruta: &Path) -> (usize, usize, usize, i32, Vec<u8>) {
+        let d = std::fs::read(ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
+        assert_eq!(&d[0..4], b"J025");
+        let le = |o: usize| i32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        let (w, h, p) = (le(4) as usize, le(8) as usize, le(12) as usize);
+        let agua = le(16);
+        assert_eq!(le(20) as usize, d.len() - 24);
+        (w, h, p, agua, d[24..].to_vec())
+    }
+
+    #[test]
+    fn el_terreno_025_se_compara_con_el_jar_bloque_a_bloque() {
+        let dir = std::env::var("RD_CAREO025").unwrap_or_else(|_| "tmp/careo025".into());
+        let (ra, rb) = (Path::new(&dir).join("jar_a.bin"), Path::new(&dir).join("jar_b.bin"));
+        if !ra.exists() || !rb.exists() {
+            eprintln!("careo 0.25: faltan los volcados del jar en {dir}");
+            return;
+        }
+        let (w, h, p, agua, ja) = leer_jar(&ra);
+        let (_, _, _, _, jb) = leer_jar(&rb);
+        let jb: Vec<u8> = jb.iter().map(|&b| id_desde_java(b)).collect();
+        let semilla: i64 = std::env::var("RD_CAREO025_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1234567);
+        let nivel = Nivel::generar_024(semilla);
+        assert_eq!((nivel.ancho, nivel.alto, nivel.fondo), (w, h, p));
+        assert_eq!(ja.len(), nivel.blocks.len());
+        let ja: Vec<u8> = ja.iter().map(|&b| id_desde_java(b)).collect();
+        if std::env::var("RD_CAREO025_DEBUG").is_ok() {
+            let _ = std::fs::write(Path::new(&dir).join("port.bin"), &nivel.blocks);
+        }
+
+        let mut nucleo = 0usize;
+        let mut iguales = 0usize;
+        let mut distintos = 0usize;
+        let mut pares: std::collections::HashMap<(u8, u8), usize> = Default::default();
+        let mut capas = vec![(0usize, 0usize); p];
+        let mut muestra = Vec::new();
+        for i in 0..ja.len() {
+            if ja[i] != jb[i] {
+                continue;
+            }
+            nucleo += 1;
+            capas[i / (w * h)].0 += 1;
+            if ja[i] == nivel.blocks[i] {
+                iguales += 1;
+            } else {
+                distintos += 1;
+                capas[i / (w * h)].1 += 1;
+                *pares.entry((ja[i], nivel.blocks[i])).or_insert(0) += 1;
+                if muestra.len() < 12 {
+                    muestra.push((i % w, (i / w) % h, i / (w * h), ja[i], nivel.blocks[i]));
+                }
+            }
+        }
+
+        let pct = |n: usize| n as f64 * 100.0 / nucleo as f64;
+        println!("careo 0.25, semilla {semilla}: jar {w}x{h}x{p}, agua {agua}");
+        println!(
+            "nucleo determinista (igual en las 2 corridas del jar): {nucleo} de {} ({:.2}%)",
+            ja.len(),
+            nucleo as f64 * 100.0 / ja.len() as f64
+        );
+        println!("bloques iguales al jar: {iguales} ({:.2}%)", pct(iguales));
+        println!("bloques distintos: {distintos} ({:.2}%)", pct(distintos));
+
+        let mut top: Vec<_> = pares.iter().collect();
+        top.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        for ((jar, port), n) in top.iter().take(10) {
+            println!("  jar {jar:3} -> port {port:3}: {n} celdas ({:.2}%)", pct(**n));
+        }
+        println!("primeras diferencias (x, y, z, jar, port): {muestra:?}");
+
+        // Columnas enteras identicas y desvio de la cota superior: un bloque de
+        // desnivel cambia 2 celdas por columna, y eso no es "otro terreno".
+        let mut col_iguales = 0usize;
+        let mut cota_iguales = 0usize;
+        let mut suma_desvio = 0i64;
+        for x in 0..w {
+            for z in 0..h {
+                let mut igual = true;
+                let (mut cj, mut cp) = (-1i32, -1i32);
+                for y in (0..p).rev() {
+                    let i = (y * h + z) * w + x;
+                    igual &= ja[i] == nivel.blocks[i];
+                    if cj < 0 && ja[i] != 0 {
+                        cj = y as i32;
+                    }
+                    if cp < 0 && nivel.blocks[i] != 0 {
+                        cp = y as i32;
+                    }
+                }
+                col_iguales += igual as usize;
+                let d = (cj - cp).abs();
+                cota_iguales += (d == 0) as usize;
+                suma_desvio += d as i64;
+            }
+        }
+        println!(
+            "columnas de {}x{}: {col_iguales} identicas ({:.2}%), cota igual en {cota_iguales} ({:.2}%), desvio medio de cota {:.2} bloques",
+            w, h,
+            col_iguales as f64 * 100.0 / (w * h) as f64,
+            cota_iguales as f64 * 100.0 / (w * h) as f64,
+            suma_desvio as f64 / (w * h) as f64
+        );
+        for (z, (n, m)) in capas.iter().enumerate() {
+            if *m > 0 {
+                println!("  capa {z:2}: {n} celdas del nucleo, {m} distintas ({:.2}%)", pct(*m));
+            }
+        }
+
+        if std::env::var("RD_CAREO025_STRICT").is_ok() {
+            assert_eq!(distintos, 0, "el terreno del port no coincide con el jar 0.25");
+        }
+    }
+}
+

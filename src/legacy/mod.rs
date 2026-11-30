@@ -4,6 +4,7 @@
 
 pub mod item;
 pub mod juego;
+pub mod gen025;
 pub mod level;
 pub mod noisemap;
 pub mod mesh;

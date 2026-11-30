@@ -433,77 +433,6 @@ fn paleta_020() -> Vec<u8> {
     v
 }
 
-// 0.0.22a: sonidos basicos sin dependencias. Se sintetiza un WAV corto en
-// memoria y se reproduce con PlaySound (winmm). En otros sistemas no suena.
-#[cfg(windows)]
-fn reproducir_wav(wav: &'static [u8]) {
-    #[link(name = "winmm")]
-    extern "system" {
-        fn PlaySound(data: *const u8, module: usize, flags: u32) -> i32;
-    }
-    const SND_ASYNC: u32 = 0x0001;
-    const SND_NODEFAULT: u32 = 0x0002;
-    const SND_MEMORY: u32 = 0x0004;
-    unsafe {
-        PlaySound(wav.as_ptr(), 0, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
-    }
-}
-
-#[cfg(not(windows))]
-fn reproducir_wav(_wav: &'static [u8]) {}
-
-fn wav_tono(freq: f32, ms: u32, ruido: bool) -> Vec<u8> {
-    let rate = 22_050u32;
-    let n = (rate * ms / 1000).max(1);
-    let mut out = Vec::with_capacity(44 + (n as usize) * 2);
-    let data_len = n * 2;
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_len).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&rate.to_le_bytes());
-    out.extend_from_slice(&(rate * 2).to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_len.to_le_bytes());
-    let mut semilla = 0x1234_5678u32;
-    for i in 0..n {
-        let t = i as f32 / rate as f32;
-        let env = (1.0 - i as f32 / n as f32).powf(2.0);
-        let s = if ruido {
-            semilla = semilla.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (semilla >> 16) as f32 / 32_768.0 - 1.0
-        } else {
-            (std::f32::consts::TAU * freq * t).sin()
-        };
-        let v = (s * env * 0.22 * 32_767.0) as i16;
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out
-}
-
-fn sonar_colocar(activo: bool) {
-    // 0.24/0.25 no traen ningun sample de sonido en el jar: el original de esas
-    // builds no reproduce nada al colocar, asi que no se sintetiza un tono.
-    if !activo {
-        return;
-    }
-    static WAV: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    reproducir_wav(WAV.get_or_init(|| wav_tono(520.0, 45, false)));
-}
-
-fn sonar_romper(activo: bool) {
-    // Igual que colocar: en 0.24/0.25 el jar no tiene samples, solo silencio.
-    if !activo {
-        return;
-    }
-    static WAV: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    reproducir_wav(WAV.get_or_init(|| wav_tono(180.0, 70, true)));
-}
-
 /// 0.0.16a estreno la consola de chat y los comandos de servidor. En el port
 /// se conserva como consola de un solo jugador.
 fn es_chat(version: &str) -> bool {
@@ -965,6 +894,18 @@ struct App {
     // 0.0.14a: mantener el boton repite la accion cada 0,25 s.
     mouse_repeat: Option<winit::event::MouseButton>,
     repeat_acc: f32,
+    // 0.24/0.25: objeto en la mano (a/h del jar). `c`/`d` son la subida
+    // interpolada, `e`/`f` el vaiven de 7 ticks y `mano_tile` el bloque que se
+    // dibuja (0 = brazo).
+    mano_c: f32,
+    mano_d: f32,
+    mano_e: i32,
+    mano_f: bool,
+    mano_tile: u8,
+    // 0.24/0.25: romper a mano avanza un tick por vez (SurvivalMode.a(x,y,z,cara)).
+    romper_pos: Option<(i32, i32, i32)>,
+    romper_prog: i32,
+    romper_espera: i32,
     // 0.0.16a: consola de chat y comandos adaptados a un solo jugador.
     chat_abierto: bool,
     chat_texto: String,
@@ -988,6 +929,8 @@ struct App {
     inventario_ids: Vec<u8>,
     solid: bool,
     // 0.0.22a: sonido (M lo silencia) y 0.0.23a: menu de opciones con Escape.
+    // La opcion existe en el jar, pero el audio no: el original reproduce
+    // muestras /sound/*.wav que no tenemos, y no se inventan tonos.
     sonido: bool,
     pausa: bool,
     pausa_sel: usize,
@@ -1246,7 +1189,13 @@ impl App {
             grabbed: false,
             last: Instant::now(),
             tick_acc: 0.0,
-            pintura: if es_019a(version) { hotbar[0] } else { tiles::PIEDRA },
+            // 0.24/0.25 tambien arrancan con lo que haya en la casilla elegida
+            // (Inventory.getSelected): barra vacia = mano vacia, no piedra.
+            pintura: if es_019a(version) || es_supervivencia(version) {
+                hotbar[0]
+            } else {
+                tiles::PIEDRA
+            },
             fps_frames: 0,
             fps_t: Instant::now(),
             fps: 0,
@@ -1264,6 +1213,14 @@ impl App {
             smoke_frames: 0,
             mouse_repeat: None,
             repeat_acc: 0.0,
+            mano_c: 0.0,
+            mano_d: 0.0,
+            mano_e: 0,
+            mano_f: false,
+            mano_tile: 0,
+            romper_pos: None,
+            romper_prog: 0,
+            romper_espera: 0,
             chat_abierto: false,
             chat_texto: String::new(),
             chat_log: Vec::new(),
@@ -1331,6 +1288,14 @@ impl App {
                         app.inv_count[s] = i as u32 + 2;
                     }
                 }
+                app.hotbar_sel = 0;
+                app.sincronizar_barra();
+            }
+            // Barra VACIA para la captura de la mano sin bloque (el brazo):
+            // RD_SMOKE_VACIA=1.
+            if std::env::var_os("RD_SMOKE_VACIA").is_some() {
+                app.inv_slots = [-1; 9];
+                app.inv_count = [0; 9];
                 app.hotbar_sel = 0;
                 app.sincronizar_barra();
             }
@@ -2073,7 +2038,6 @@ impl App {
             1.2,
             7,
         ));
-        sonar_colocar(self.sonido && !es_supervivencia(self.version));
     }
 
     /// Skeleton.shootArrow: flecha desde `this.y` (los pies + 1.62) hacia
@@ -2168,7 +2132,6 @@ impl App {
         }
         self.zombis[i].golpe_t = 0.4;
         self.zombis[i].rot = dx.atan2(dy);
-        sonar_romper(self.sonido && !es_supervivencia(self.version));
         if self.zombis[i].salud <= 0 {
             // Mob.hurt -> die(entity): el asesino es el jugador.
             self.matar_mob(i, Asesino::Jugador);
@@ -2351,19 +2314,122 @@ impl App {
             let n = self.nivel.absorber_esponja(x, y, z);
             if n > 0 {
                 self.chat(format!("La esponja absorbe {n} bloques de agua."));
-                sonar_colocar(self.sonido && !es_supervivencia(self.version));
                 return true;
             }
         }
         let puesto = self.nivel.set(x, y, z, id);
         if puesto {
-            sonar_colocar(self.sonido && !es_supervivencia(self.version));
         }
         puesto
     }
 
     /// Rompe un bloque. Desde 0.0.20a el bedrock es irrompible, incluso en el
     /// modo de construccion.
+    /// SurvivalMode.a(Player, int): usar el bloque elegido con el derecho.
+    /// La seta marron (Tile.T) cura 5 y la roja (Tile.U) hace 3 de dano; en
+    /// los dos casos se consume una unidad y no se coloca nada.
+    fn usar_seleccionado(&mut self) -> bool {
+        let id = self.pintura;
+        let cura = match id {
+            tiles::CHAMPINON_MARRON => 5,
+            tiles::CHAMPINON_ROJO => -3,
+            _ => return false,
+        };
+        if !self.inv_quitar(id) {
+            return false;
+        }
+        if cura > 0 {
+            self.salud = (self.salud + cura).min(20);
+        } else {
+            self.dano_jugador(-cura);
+        }
+        // l.java b(1): al usar el objeto la mano baja (h.c = 0).
+        self.mano_c = 0.0;
+        true
+    }
+
+    /// Clic con el izquierdo sobre un bloque: l.java b(0) -> SurvivalMode.a(III).
+    /// En 0.24/0.25 solo se rompe al instante si el tile no tiene dureza
+    /// (Tile.h() == 0); el resto empieza a picarse y avanza con el boton
+    /// mantenido en `avanzar_romper`.
+    fn empezar_romper(&mut self, bx: i32, by: i32, bz: i32) {
+        let id = self.nivel.get(bx, by, bz);
+        if !es_supervivencia(self.version) || tiles::dureza(id) == 0 {
+            self.romper(bx, by, bz);
+        } else {
+            self.romper_pos = Some((bx, by, bz));
+            self.romper_prog = 0;
+        }
+    }
+
+    /// Textura del overlay de rotura. El jar guarda h = (f + parcial - 1) / g
+    /// (SurvivalMode.a(float)) y dibuja la grieta 240 + (int)(h * 10) mientras
+    /// h > 0.
+    fn grieta_textura(prog: i32, parcial: f32, dureza: i32) -> Option<u32> {
+        let p = (prog as f32 + parcial - 1.0) / dureza.max(1) as f32;
+        if p > 0.0 {
+            Some(240 + (p * 10.0) as u32)
+        } else {
+            None
+        }
+    }
+
+    /// Tile.a(Level,x,y,z,cara,ParticleEngine): una particula de polvo pegada
+    /// a la cara que se pica, con d = 0.1 y el resto del bloque al azar.
+    fn particula_picado(&mut self, (bx, by, bz): (i32, i32, i32), n: (i32, i32, i32), tex: u32) {
+        let d = 0.1f32;
+        let azar = 1.0 - d * 2.0;
+        let mut x = bx as f32 + randf() * azar + d;
+        let mut y = by as f32 + randf() * azar + d;
+        let mut z = bz as f32 + randf() * azar + d;
+        match n {
+            (-1, 0, 0) => x = bx as f32 - d,
+            (1, 0, 0) => x = bx as f32 + 1.0 + d,
+            (0, -1, 0) => y = by as f32 - d,
+            (0, 1, 0) => y = by as f32 + 1.0 + d,
+            (0, 0, -1) => z = bz as f32 - d,
+            (0, 0, 1) => z = bz as f32 + 1.0 + d,
+            _ => {}
+        }
+        self.particulas
+            .push(particula::Particula::nueva_grieta(x, y, z, tex));
+    }
+
+    /// SurvivalMode.a(x,y,z,cara) por cada tick con el boton izquierdo pulsado:
+    /// suma uno al progreso sobre el mismo bloque, lo rompe al llegar a
+    /// dureza+1 y deja 5 ticks de espera (campo h del jar).
+    fn avanzar_romper(&mut self) {
+        if self.romper_espera > 0 {
+            self.romper_espera -= 1;
+            return;
+        }
+        let Some(((bx, by, bz), normal)) = self.raycast(self.jugador.camara(1.0)) else {
+            // El jar llama a SurvivalMode.a() cada tick en que no hay bloque
+            // apuntado: f y la espera vuelven a cero.
+            self.romper_pos = None;
+            self.romper_prog = 0;
+            self.romper_espera = 0;
+            return;
+        };
+        if self.romper_pos != Some((bx, by, bz)) {
+            self.romper_prog = 0;
+            self.romper_pos = Some((bx, by, bz));
+            return;
+        }
+        let id = self.nivel.get(bx, by, bz);
+        if id == tiles::AIRE {
+            return;
+        }
+        // Tile.a(Level,x,y,z,cara,particles): el polvo de cada tick de picado.
+        self.particula_picado((bx, by, bz), normal, tiles::textura_particula(id));
+        self.romper_prog += 1;
+        if self.romper_prog == tiles::dureza(id) + 1 {
+            self.romper(bx, by, bz);
+            self.romper_prog = 0;
+            self.romper_espera = 5;
+        }
+    }
+
     fn romper(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.nivel.get(x, y, z);
         if es_020a(self.version) && id == tiles::BEDROCK {
@@ -2375,34 +2441,44 @@ impl App {
             // ParticleEngine) y su variante de caras no tienen llamadores en el
             // jar; solo la explosion del creeper crea particulas. Las builds
             // anteriores conservan las 64 de siempre.
-            if !es_supervivencia(self.version) {
+            // Las builds RubyDung (rd-*) no tenian motor de particulas: el
+            // original solo borraba el bloque. Desde Classic 0.0.11a si suelta
+            // las 64 particulas de Tile.destroy.
+            if !es_supervivencia(self.version) && !self.version.starts_with("rd-") {
                 particula::destruir(tiles::textura_particula(id), x, y, z, &mut self.particulas);
             }
             if es_supervivencia(self.version) && id != tiles::AIRE {
-                // Tile.e: el Item aparece en un punto al azar dentro del bloque
-                // (f4/f5/f3 = rand*0.7 + 0.15).
-                let (fx, fy, fz) = (
-                    randf() * 0.7 + 0.15,
-                    randf() * 0.7 + 0.15,
-                    randf() * 0.7 + 0.15,
-                );
-                // Tile.g() de 0.25: el cesped suelta tierra, el tronco tablones
-                // y las hojas arbusto; el resto suelta su propio id.
+                // Tile.g() de 0.25 manda el id que suelta: el cesped tierra y
+                // el resto su propio id (el tronco ya no aparece porque suelta
+                // tablones por f()). Tile.f() es cuantos: uno por defecto, tres
+                // el tronco y NINGUNO las hojas, asi que estas no sueltan nada.
                 let drop = match id {
                     tiles::CESPED => tiles::TIERRA,
                     tiles::TRONCO => tiles::MADERA,
-                    tiles::HOJAS => tiles::ARBUSTO,
                     _ => id,
                 };
-                self.items.push(Item::nuevo(
-                    x as f32 + fx,
-                    y as f32 + fy,
-                    z as f32 + fz,
-                    drop,
-                    tiles::textura_particula(drop),
-                ));
+                let cuantos = match id {
+                    tiles::TRONCO => 3,
+                    tiles::HOJAS => 0,
+                    _ => 1,
+                };
+                for _ in 0..cuantos {
+                    // a(Level,x,y,z,1.0f): un Item por unidad, cada uno en un
+                    // punto propio del bloque (rand*0.7 + 0.15).
+                    let (ix, iy, iz) = (
+                        x as f32 + randf() * 0.7 + 0.15,
+                        y as f32 + randf() * 0.7 + 0.15,
+                        z as f32 + randf() * 0.7 + 0.15,
+                    );
+                    self.items.push(Item::nuevo(
+                        ix,
+                        iy,
+                        iz,
+                        drop,
+                        tiles::textura_particula(drop),
+                    ));
+                }
             }
-            sonar_romper(self.sonido && !es_supervivencia(self.version));
             true
         } else {
             false
@@ -2641,9 +2717,23 @@ impl App {
     /// original. Solo se repite el izquierdo; el derecho cambia de modo.
     fn repetir_clic(&mut self) {
         let a = (self.tick_acc * TPS).clamp(0.0, 1.0);
+        // 0.24/0.25: el izquierdo golpea al mob apuntado o rompe, y el derecho
+        // coloca, igual que la pulsacion inicial.
+        if es_supervivencia(self.version) && self.mouse_repeat == Some(MouseButton::Left) {
+            if let Some(i) = self.mob_apuntado() {
+                self.golpear_mob(i);
+                self.reconstruir_cambios();
+                return;
+            }
+        }
         if let Some(((bx, by, bz), normal)) = self.raycast(self.jugador.camara(a)) {
-            if self.edit_mode == 0 {
-                self.romper(bx, by, bz);
+            let colocar = if es_supervivencia(self.version) {
+                self.mouse_repeat == Some(MouseButton::Right)
+            } else {
+                self.edit_mode != 0
+            };
+            if !colocar {
+                self.empezar_romper(bx, by, bz);
             } else {
                 let (nx, ny, nz) = (bx + normal.0, by + normal.1, bz + normal.2);
                 if self.casilla_libre(nx, ny, nz) {
@@ -3112,6 +3202,9 @@ impl ApplicationHandler for App {
                 }
                 if state == ElementState::Released && self.mouse_repeat == Some(button) {
                     self.mouse_repeat = None;
+                    self.romper_pos = None;
+                    self.romper_prog = 0;
+                    self.romper_espera = 0;
                 }
                 if state == ElementState::Pressed {
                     if !self.grabbed {
@@ -3136,12 +3229,27 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    if self.modo == Modo::Clasico
-                        && es_familia_014(self.version)
-                        && button == MouseButton::Left
-                    {
+                    // 0.0.14a repite solo el izquierdo, cada 0,25 s.
+                    // 0.24/0.25 (c/l.java) repiten los dos con `(L - N) /
+                    // timer.a >= 4.0f` y el Timer vale 20 tps: 80 ticks = 4 s.
+                    // Tenerlo a 0,25 s hacia que mantener pulsado arrasara
+                    // bloques (el "instamine" que se notaba al jugar).
+                    let repite = match button {
+                        MouseButton::Left => {
+                            es_familia_014(self.version) || es_supervivencia(self.version)
+                        }
+                        MouseButton::Right => es_supervivencia(self.version),
+                        _ => false,
+                    };
+                    if self.modo == Modo::Clasico && repite {
                         self.mouse_repeat = Some(button);
                         self.repeat_acc = 0.0;
+                    }
+                    // l.java b(0): el golpe arranca el vaiven del objeto en la
+                    // mano (e = -1 para que el primer tick lo suba a 0).
+                    if es_supervivencia(self.version) && button == MouseButton::Left {
+                        self.mano_e = -1;
+                        self.mano_f = true;
                     }
                     if self.modo == Modo::Clasico && !self.modo_edicion {
                         // c0.0.3a, antes del modo que anadio 0.0.9a: el
@@ -3168,16 +3276,20 @@ impl ApplicationHandler for App {
                                 } else if let Some(((bx, by, bz), _)) =
                                     self.raycast(self.jugador.camara(a))
                                 {
-                                    self.romper(bx, by, bz);
+                                    self.empezar_romper(bx, by, bz);
                                 }
                             }
                             MouseButton::Right => {
-                                if let Some(((bx, by, bz), normal)) =
-                                    self.raycast(self.jugador.camara(a))
-                                {
-                                    let (nx, ny, nz) =
-                                        (bx + normal.0, by + normal.1, bz + normal.2);
-                                    self.colocar(nx, ny, nz);
+                                // SurvivalMode.a(Player, elegido): si es una
+                                // seta se usa en vez de colocar el bloque.
+                                if !self.usar_seleccionado() {
+                                    if let Some(((bx, by, bz), normal)) =
+                                        self.raycast(self.jugador.camara(a))
+                                    {
+                                        let (nx, ny, nz) =
+                                            (bx + normal.0, by + normal.1, bz + normal.2);
+                                        self.colocar(nx, ny, nz);
+                                    }
                                 }
                             }
                             _ => {}
@@ -3267,11 +3379,20 @@ impl ApplicationHandler for App {
         };
         let dt = now.duration_since(self.last).as_secs_f32().min(tope);
         self.last = now;
-        if es_familia_014(self.version) {
+        if es_familia_014(self.version) || es_supervivencia(self.version) {
+            // Con una pantalla delante (pausa, muerte, inventario, consola) el
+            // jar deja de repetir porque no lee el raton; el port tiene que
+            // soltarlo el mismo o seguiria rompiendo a escondidas.
+            if self.pausa || self.muerto || self.chat_abierto || self.inventario_abierto {
+                self.mouse_repeat = None;
+            }
             if self.mouse_repeat.is_some() {
+                // 0.24/0.25: (L - N) / 20 >= 4.0 -> 80 ticks. El resto de
+                // versiones con repeticion usan 0,25 s.
+                let intervalo = if es_supervivencia(self.version) { 4.0 } else { 0.25 };
                 self.repeat_acc += dt;
-                if self.repeat_acc >= 0.25 {
-                    self.repeat_acc -= 0.25;
+                if self.repeat_acc >= intervalo {
+                    self.repeat_acc -= intervalo;
                     self.repetir_clic();
                 }
             } else {
@@ -3321,6 +3442,32 @@ impl ApplicationHandler for App {
                 p.tick(&self.nivel);
             }
             self.particulas.retain(|p| !p.borrada);
+            // l.java: la mano sube o baja 0,4 por tick hasta 1/0 y el vaiven
+            // dura 7 ticks; el bloque solo cambia cuando ya esta abajo.
+            // Romper mantenido: un paso por tick sobre el bloque apuntado.
+            if es_supervivencia(self.version)
+                && self.mouse_repeat == Some(MouseButton::Left)
+                && !self.pausa
+                && !self.muerto
+            {
+                self.avanzar_romper();
+                self.reconstruir_cambios();
+            }
+            if es_supervivencia(self.version) {
+                self.mano_d = self.mano_c;
+                if self.mano_f {
+                    self.mano_e += 1;
+                    if self.mano_e == 7 {
+                        self.mano_e = 0;
+                        self.mano_f = false;
+                    }
+                }
+                let objetivo = if self.pintura == self.mano_tile { 1.0 } else { 0.0 };
+                self.mano_c += (objetivo - self.mano_c).clamp(-0.4, 0.4);
+                if self.mano_c < 0.1 {
+                    self.mano_tile = self.pintura;
+                }
+            }
             // 0.24/0.25: los objetos sueltos caen, giran y se recogen.
             for it in self.items.iter_mut() {
                 if it.tomando < 0 {
@@ -3511,7 +3658,6 @@ impl ApplicationHandler for App {
                                     );
                                 }
                             }
-                            sonar_romper(self.sonido && !es_supervivencia(self.version));
                         }
                         if huir {
                             self.zombis.swap_remove(i);
@@ -3762,6 +3908,31 @@ impl ApplicationHandler for App {
         }
         let mut mv: Vec<[f32; 5]> = Vec::new();
         let mut mv_fondo: Vec<[f32; 5]> = Vec::new();
+        // 0.24/0.25: el objeto en la mano. En el jar se dibuja despues del
+        // mundo con la MISMA matriz de camara, que alli va 0.3 bloques detras
+        // del ojo (glTranslatef(0,0,-0.3)), asi que se calcula desde `eye_gl`.
+        if es_supervivencia(self.version) {
+            let eye_gl = [
+                eye[0] - fwd[0] * 0.3,
+                eye[1] - fwd[1] * 0.3,
+                eye[2] - fwd[2] * 0.3,
+            ];
+            let cam = ManoCam::nuevo(self.mano_c, self.mano_d, self.mano_e, self.mano_f, a);
+            let luz = if self.nivel.is_lit(
+                self.jugador.x as i32,
+                self.jugador.y as i32,
+                self.jugador.z as i32,
+            ) {
+                1.0
+            } else {
+                0.5
+            };
+            if self.mano_tile == 0 {
+                mano_brazo(&cam, eye_gl, der, arr, fwd, &mut mv);
+            } else {
+                mano_bloque(self.mano_tile, &cam, eye_gl, der, arr, fwd, luz, &mut pv, &mut pi);
+            }
+        }
         // 0.24/0.25 dibujan el modelo del jar (Mob.render + d/h, d/d, d/c, d/k);
         // las preclasicas conservan la ruta de siempre.
         let superv = es_supervivencia(self.version);
@@ -3946,6 +4117,22 @@ impl ApplicationHandler for App {
                 r.fog_linear_principal = 0.0;
             }
             r.hit_preview = preview;
+            // Overlay de rotura: la grieta es (f + parcial - 1) / dureza y el
+            // jar dibuja la textura 240 + (int)(h * 10) mientras se pica.
+            r.destroy = None;
+            if es_supervivencia(self.version) {
+                if let Some((dx, dy, dz)) = self.romper_pos {
+                    let parcial = (self.tick_acc * TPS).clamp(0.0, 1.0);
+                    let tex = App::grieta_textura(
+                        self.romper_prog,
+                        parcial,
+                        tiles::dureza(self.nivel.get(dx, dy, dz)),
+                    );
+                    if let Some(t) = tex {
+                        r.destroy = Some(((dx, dy, dz), t));
+                    }
+                }
+            }
             // Extras de instancia: coordenadas en las versiones sin HUD propio
             // (F3) y captura de pantalla (F2).
             r.coords = if self.modo != Modo::Clasico && self.show_fps && self.extra_coords {
@@ -4038,6 +4225,180 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                 }
             }
+        }
+    }
+}
+
+// ------------------------------------------- 0.24/0.25: objeto en la mano
+
+/// Estado de `a/h` interpolado para un frame: traslacion y giros en el espacio
+/// de la camara, tal como los aplica l.java (glTranslatef/glRotatef).
+struct ManoCam {
+    tx: f32,
+    ty: f32,
+    tz: f32,
+    rx: f32,
+    ry: f32,
+}
+
+impl ManoCam {
+    fn nuevo(c: f32, d: f32, e: i32, vaiven: bool, a: f32) -> Self {
+        let parcial = d + (c - d) * a;
+        let f22 = 0.8f32;
+        let mut m = ManoCam {
+            tx: 0.0,
+            ty: 0.0,
+            tz: 0.0,
+            rx: 0.0,
+            ry: 45.0,
+        };
+        if vaiven {
+            let f23 = (e as f32 + a) / 7.0;
+            let s1 = (f23 * std::f32::consts::PI).sin();
+            let s2 = (f23.sqrt() * std::f32::consts::PI).sin();
+            m.tx = -s2 * 0.4;
+            m.ty = (f23.sqrt() * std::f32::consts::PI * 2.0).sin() * 0.2;
+            m.tz = -s1 * 0.2;
+            m.ry += s2 * 80.0;
+            m.rx = -s1 * 20.0;
+        }
+        m.tx += 0.7 * f22;
+        // El descenso de la mano (glTranslatef del jar) va en Y, no en Z:
+        // 0.7*0.8, -0.65*0.8 - 0.6*(1-parcial), -0.9*0.8.
+        m.ty += -0.65 * f22 - (1.0 - parcial) * 0.6;
+        m.tz += -0.9 * f22;
+        m
+    }
+
+    /// Punto del modelo -> espacio de camara (x derecha, y arriba, -z delante).
+    fn punto(&self, p: [f32; 3]) -> [f32; 3] {
+        let (sx, cx) = self.rx.to_radians().sin_cos();
+        let y = p[1] * cx - p[2] * sx;
+        let z = p[1] * sx + p[2] * cx;
+        let (sy, cy) = self.ry.to_radians().sin_cos();
+        [
+            p[0] * cy + z * sy + self.tx,
+            y + self.ty,
+            -p[0] * sy + z * cy + self.tz,
+        ]
+    }
+}
+
+/// Espacio de camara -> coordenadas de render (x, arriba, fondo).
+fn mano_a_mundo(
+    p: [f32; 3],
+    eye: [f32; 3],
+    der: [f32; 3],
+    arr: [f32; 3],
+    fwd: [f32; 3],
+) -> [f32; 3] {
+    [
+        eye[0] + der[0] * p[0] + arr[0] * p[1] - fwd[0] * p[2],
+        eye[1] + der[1] * p[0] + arr[1] * p[1] - fwd[1] * p[2],
+        eye[2] + der[2] * p[0] + arr[2] * p[1] - fwd[2] * p[2],
+    ]
+}
+
+// Caras del cubo en el orden de Tile.render (arriba, abajo, +x, -x, +z, -z).
+const MANO_ESQ: [[[f32; 3]; 4]; 6] = [
+    [[0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0]],
+    [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+    [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [1.0, 0.0, 1.0]],
+    [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]],
+    [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]],
+    [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+];
+const MANO_CARA_TILE: [usize; 6] = [1, 0, 5, 4, 3, 2];
+const MANO_CARA_BRILLO: [f32; 6] = [1.0, 1.0, 0.6, 0.6, 0.8, 0.8];
+const MANO_CARA_UV: [[[f32; 2]; 4]; 6] = [
+    [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+    [[1.0, 1.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]],
+    [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+    [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+    [[1.0, 1.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]],
+];
+
+/// El bloque de la mano: `glScalef(0.4); glTranslatef(-0.5,-0.5,-0.5)` y el
+/// `Tile.render` de siempre con la textura del atlas del terreno.
+#[allow(clippy::too_many_arguments)]
+fn mano_bloque(
+    tile: u8,
+    cam: &ManoCam,
+    eye: [f32; 3],
+    der: [f32; 3],
+    arr: [f32; 3],
+    fwd: [f32; 3],
+    luz: f32,
+    verts: &mut Vec<Vertex>,
+    idx: &mut Vec<u32>,
+) {
+    let duv = 0.0624375f32;
+    for (fi, cara) in MANO_ESQ.iter().enumerate() {
+        let tex = tiles::textura_con_025(tile, MANO_CARA_TILE[fi]);
+        let u0 = (tex % 16) as f32 / 16.0;
+        let v0 = (tex / 16) as f32 / 16.0;
+        let base = verts.len() as u32;
+        for (vi, p) in cara.iter().enumerate() {
+            let local = [p[0] * 0.4 - 0.2, p[1] * 0.4 - 0.2, p[2] * 0.4 - 0.2];
+            let cc = cam.punto(local);
+            verts.push(Vertex {
+                pos: mano_a_mundo(cc, eye, der, arr, fwd),
+                uv: [
+                    u0 + MANO_CARA_UV[fi][vi][0] * duv,
+                    v0 + MANO_CARA_UV[fi][vi][1] * duv,
+                ],
+                shade: luz * MANO_CARA_BRILLO[fi],
+            });
+        }
+        idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// El brazo cuando no hay bloque: `Player.getModel().f` (caja -1,-2,-2 de
+/// 4x12x4 con piel en 40,16 y pivote 5,2,0) bajo glScalef(1,-1,-1),
+/// glTranslatef(0,0.2,0) y glRotatef(-120,0,0,1).
+fn mano_brazo(
+    cam: &ManoCam,
+    eye: [f32; 3],
+    der: [f32; 3],
+    arr: [f32; 3],
+    fwd: [f32; 3],
+    out: &mut Vec<[f32; 5]>,
+) {
+    let ancho = crate::entity::ancho_piel() as f32;
+    let s = 0.0625f32;
+    // d.h: brazo en la caja (-1,-2,-2) de 4x12x4, piel en 40,16 y desplazado a
+    // (5,2,0). Se arma con el mismo Cube.add_box que el resto de modelos para
+    // que las UV y el sentido de las caras salgan como en el jar: escritas a
+    // mano quedaban espejadas y el brazo se veia del reves.
+    let mut brazo = crate::entity::Cube::new(0.0, 0.0);
+    brazo.add_box(-1.0, -2.0, -2.0, 4, 12, 4, 40.0, 16.0);
+    let (sr, cr) = (-120.0f32).to_radians().sin_cos();
+    for poly in brazo.polygons.iter() {
+        let mut pos = [[0.0f32; 3]; 4];
+        let mut tex = [[0.0f32; 2]; 4];
+        for (i, v) in poly.vertices.iter().enumerate() {
+            // Orden del jar: Rz(-120) sobre (vertice + pivote)*0.0625, despues
+            // glTranslatef(0,0.2,0) y por fuera glScalef(1,-1,-1).
+            let (vx, vy, vz) = (
+                (v.pos.x + 5.0) * s,
+                (v.pos.y + 2.0) * s,
+                v.pos.z * s,
+            );
+            let rx = vx * cr - vy * sr;
+            let ry = vx * sr + vy * cr;
+            let m = [rx, -(ry + 0.2), -vz];
+            pos[i] = mano_a_mundo(cam.punto(m), eye, der, arr, fwd);
+            tex[i] = [v.u / ancho, v.v / 32.0];
+        }
+        // Los dos sentidos: glScalef(1,-1,-1) voltea la cara y el pipeline
+        // descarta las traseras.
+        for i in [0usize, 1, 2, 0, 2, 3] {
+            out.push([pos[i][0], pos[i][1], pos[i][2], tex[i][0], tex[i][1]]);
+        }
+        for i in [2usize, 1, 0, 3, 2, 0] {
+            out.push([pos[i][0], pos[i][1], pos[i][2], tex[i][0], tex[i][1]]);
         }
     }
 }
@@ -4536,4 +4897,99 @@ mod tests {
         assert_eq!(bloque_para_tecla("c0.0.14a", "8"), Some(tiles::TRONCO));
         assert_eq!(bloque_para_tecla("c0.0.14a", "9"), Some(tiles::HOJAS));
     }
+    #[test]
+    fn la_dureza_sale_del_jar() {
+        // Tile.h() de 0.25: segundos * 20 en el constructor de cada tile.
+        assert_eq!(tiles::dureza(tiles::PIEDRA), 20);
+        assert_eq!(tiles::dureza(tiles::CESPED), 12);
+        assert_eq!(tiles::dureza(tiles::TIERRA), 10);
+        assert_eq!(tiles::dureza(tiles::GRAVA), 12);
+        assert_eq!(tiles::dureza(tiles::HOJAS), 4);
+        assert_eq!(tiles::dureza(tiles::CRISTAL), 6);
+        assert_eq!(tiles::dureza(tiles::MADERA), 40);
+        assert_eq!(tiles::dureza(tiles::TRONCO), 50);
+        assert_eq!(tiles::dureza(tiles::MENA_CARBON), 60);
+        assert_eq!(tiles::dureza(tiles::ROSA), 0);
+    }
+
+    #[test]
+    fn la_piedra_no_se_rompe_de_un_clic() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let (x, y, z) = (128, 128, 60);
+        app.nivel.set(x, y, z, tiles::PIEDRA);
+        // SurvivalMode.a(III): con dureza solo fija el objetivo, no rompe.
+        app.empezar_romper(x, y, z);
+        assert_eq!(app.nivel.get(x, y, z), tiles::PIEDRA);
+        assert_eq!(app.romper_pos, Some((x, y, z)));
+        assert_eq!(app.romper_prog, 0);
+        // Una seta (dureza 0) si cae al primer clic.
+        app.nivel.set(x, y, z, tiles::CHAMPINON_MARRON);
+        app.empezar_romper(x, y, z);
+        assert_eq!(app.nivel.get(x, y, z), tiles::AIRE);
+    }
+
+    #[test]
+    fn las_setas_se_usan_con_el_derecho() {
+        // SurvivalMode.a(Player, elegido): marron cura 5, roja hace 3.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.inv_add(tiles::CHAMPINON_MARRON);
+        app.inv_count[0] = 1;
+        app.hotbar_sel = 0;
+        app.sincronizar_barra();
+        app.salud = 10;
+        assert!(app.usar_seleccionado());
+        assert_eq!(app.salud, 15);
+        assert_eq!(app.inv_count[0], 0);
+
+        app.inv_add(tiles::CHAMPINON_ROJO);
+        app.inv_count[0] = 1;
+        app.hotbar_sel = 0;
+        app.sincronizar_barra();
+        app.salud = 20;
+        app.invulnerable = 0;
+        assert!(app.usar_seleccionado());
+        assert_eq!(app.salud, 17);
+
+        // Sin setas en la mano no hay uso.
+        app.sincronizar_barra();
+        app.pintura = tiles::PIEDRA;
+        assert!(!app.usar_seleccionado());
+    }
+
+    #[test]
+    fn la_grieta_avanza_con_el_progreso() {
+        // h = (f + parcial - 1) / dureza, textura 240 + (int)(h * 10).
+        assert_eq!(App::grieta_textura(0, 0.5, 20), None);
+        assert_eq!(App::grieta_textura(1, 0.5, 20), Some(240));
+        assert_eq!(App::grieta_textura(10, 0.5, 20), Some(244));
+        assert_eq!(App::grieta_textura(19, 1.0, 20), Some(249));
+        // En el ultimo tick de las hojas (4) h vale 1 y el jar llega a la 250.
+        assert_eq!(App::grieta_textura(3, 0.5, 4), Some(246));
+        assert_eq!(App::grieta_textura(4, 1.0, 4), Some(250));
+    }
+
+    #[test]
+    fn los_drops_siguen_tile_f_y_g() {
+        // Tile.e: suelta Tile.f() copias de Tile.g(). El tronco, tres tablones;
+        // las hojas, nada; el cesped, una tierra.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let (x, y, z) = (128, 128, 60);
+        app.items.clear();
+        app.nivel.set(x, y, z, tiles::TRONCO);
+        assert!(app.romper(x, y, z));
+        assert_eq!(app.items.len(), 3);
+        assert!(app.items.iter().all(|i| i.recurso == tiles::MADERA));
+
+        app.items.clear();
+        app.nivel.set(x, y, z, tiles::HOJAS);
+        assert!(app.romper(x, y, z));
+        assert!(app.items.is_empty());
+
+        app.items.clear();
+        app.nivel.set(x, y, z, tiles::CESPED);
+        assert!(app.romper(x, y, z));
+        assert_eq!(app.items.len(), 1);
+        assert_eq!(app.items[0].recurso, tiles::TIERRA);
+    }
+
 }
