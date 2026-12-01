@@ -17,5 +17,5 @@ mod crash;
 
 fn main() {
     crash::install();
-    legacy::juego::correr_clasico_con("c0.0.12a_03", 1024, 768, true);
+    legacy::juego::correr_clasico_con("c0.0.12a_03", 640, 480, true);
 }

@@ -164,10 +164,16 @@ pub fn correr(version: &'static str) {
 /// segun el modo que cambia el derecho).
 pub fn correr_clasico(version: &'static str) {
     // c0.0.11a abre a 854x480: el main del jar hace
-    // `new Minecraft(null, 854, 480, false)`. 0.0.12a es una reconstruccion y
-    // conserva el tamano que ya usaba el port.
+    // `new Minecraft(null, 854, 480, false)`.
+    // 0.0.12a y sus reuploads abren a 640x480: el applet de _03 crea el
+    // lienzo con `new c(canvas, 640, 480, false)` y el constructor de c fija
+    // a=640 y b=480 sin mirar los argumentos; el jar de desarrollo tambien
+    // pide 640x480. (El main del jar de desarrollo usa 854x480, pero la
+    // version publicada solo se servia como applet.)
     if version == "c0.0.11a" {
         correr_clasico_con(version, 854, 480, true);
+    } else if es_012a(version) {
+        correr_clasico_con(version, 640, 480, true);
     } else {
         correr_clasico_con(version, 1024, 768, true);
     }
@@ -258,6 +264,30 @@ fn es_clasico_con_liquidos(version: &str) -> bool {
             | "c0.0.13a"
             | "c0.0.13a_03"
     )
+}
+
+/// 0.0.12a y sus reuploads: el primer Classic con agua y lava. Su applet
+/// abre a 640x480 y la niebla fina y naranja bajo la lava es de toda la
+/// familia: la wiki ya la describe para el 0.0.12a base, no solo para el
+/// reupload archivado.
+fn es_012a(version: &str) -> bool {
+    matches!(
+        version,
+        "c0.0.12a" | "c0.0.12a_01" | "c0.0.12a_02" | "c0.0.12a_03"
+    )
+}
+
+/// Niebla de lava de 0.0.12a: naranja y poco densa (0.5,0.3,0, densidad 0.2),
+/// no la roja y densa (0.6,0.1,0, 2.0) de 0.0.13a y la familia 0.0.14a. Los
+/// valores salen de _03, el unico jar de la familia que se conserva; la wiki
+/// documenta la misma niebla para el 0.0.12a base ("underneath lava, the mist
+/// is thin and orange in color").
+fn fog_lava(version: &str) -> (f32, [f32; 4]) {
+    if es_012a(version) {
+        (0.2, [0.5, 0.3, 0.0, 1.0])
+    } else {
+        (2.0, [0.6, 0.1, 0.0, 1.0])
+    }
 }
 
 /// 0.0.13a volvio al salto de 0.0.11a y cambio la fisica de agua/lava y los
@@ -4059,7 +4089,7 @@ impl ApplicationHandler for App {
                     r.fog_start_principal = 0.0;
                     r.fog_end_principal = fin;
                 }
-            } else if es_13a(self.version) || es_014 {
+            } else if es_13a(self.version) || es_014 || es_012a(self.version) {
                 match self.jugador.liquido(&self.nivel) {
                     Some(tiles::AGUA) => {
                         // 0.0.16a_02 cambio la niebla submarina de blanca a
@@ -4090,9 +4120,10 @@ impl ApplicationHandler for App {
                         r.fog_linear_principal = 0.0;
                     }
                     Some(tiles::LAVA) => {
-                        r.fog_color = [0.6, 0.1, 0.0, 1.0];
-                        r.fog_densidad = 2.0;
-                        r.fog_densidad_principal = 2.0;
+                        let (densidad, color) = fog_lava(self.version);
+                        r.fog_color = color;
+                        r.fog_densidad = densidad;
+                        r.fog_densidad_principal = densidad;
                         r.fog_color_principal = r.fog_color;
                         r.fog_exp_principal = 1.0;
                         r.fog_linear_principal = 0.0;
@@ -4937,6 +4968,17 @@ mod tests {
         assert_eq!(bloque_para_tecla("c0.0.14a", "8"), Some(tiles::TRONCO));
         assert_eq!(bloque_para_tecla("c0.0.14a", "9"), Some(tiles::HOJAS));
     }
+    #[test]
+    fn la_niebla_de_lava_de_012a_sale_del_jar() {
+        // _03 es el unico jar conservado de la familia; la wiki describe la
+        // misma niebla fina y naranja para el 0.0.12a base.
+        for v in ["c0.0.12a", "c0.0.12a_01", "c0.0.12a_02", "c0.0.12a_03"] {
+            assert_eq!(fog_lava(v), (0.2, [0.5, 0.3, 0.0, 1.0]), "{v}");
+        }
+        assert_eq!(fog_lava("c0.0.13a_03"), (2.0, [0.6, 0.1, 0.0, 1.0]));
+        assert_eq!(fog_lava("c0.0.14a"), (2.0, [0.6, 0.1, 0.0, 1.0]));
+    }
+
     #[test]
     fn la_dureza_sale_del_jar() {
         // Tile.h() de 0.25: segundos * 20 en el constructor de cada tile.
