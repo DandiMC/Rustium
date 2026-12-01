@@ -184,6 +184,9 @@ struct VOut {
 }
 @fragment fn fs(v: VOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, samp, v.uv);
+    // La piel del esqueleto trae el cuerpo transparente y el creeper trozos
+    // recortados: sin el corte de alfa el texel transparente sale negro.
+    if (c.a < 0.5) { discard; }
     let dist = max(v.fogz, 0.0);
     var fog = 1.0 - exp(-dist * dist * u.fog_density * u.fog_density);
     if (u.fog_exp > 0.5) {
@@ -4268,6 +4271,10 @@ impl Renderer {
                         pass.set_vertex_buffer(0, self.model_vbuf.slice(..));
                         pass.draw(lit_n as u32..(lit_n + fondo_n) as u32, 0..1);
                     }
+                    // Las particulas de fondo que vienen detras vuelven al
+                    // pipeline del terreno, que quiere su bind group en 0:
+                    // dejar el del modelo abortaba wgpu en el siguiente draw.
+                    pass.set_bind_group(0, &self.fog_bg, &[]);
                 }
                 if self.part_fondo_count > 0 {
                     pass.set_pipeline(&self.pipeline);
