@@ -336,3 +336,22 @@ paso.
 Pendiente y consciente: el spawn de 6 mobs sigue siendo un añadido del port (el jar no genera mobs
 solo), la cabeza/cuerpo del humanoide no lleva la capa de pelo/sombrero inflada al 0,5 de `d/h`, y el
 jugador no tiene la animación de caída de 20 ticks al morir.
+
+---
+
+## 11. Auditoría del 01-12-2026
+
+Pasada de verificación sobre el código ya cerrado, con el jar `c0.25_05_st` descompilado.
+
+| Punto | Comprobación | Resultado |
+|---|---|---|
+| Crash de wgpu | El error llegaba al dibujar partículas de fondo tras los mobs con niebla: el pipeline volvía al del terreno pero el bind group 0 seguía siendo `model fog bg`. Ahora se restaura `fog_bg` justo después del dibujo de los modelos. | Corregido; humo de `classic025` (`SMOKE OK lit=1368 fog=256`) sin pánicos. |
+| Esqueletos negros | `MODEL_SHADER` no tenía corte de alfa. En `mob/skeleton.png` el cuerpo tiene **63 de 96 texeles transparentes**, que salían negros. | `if (c.a < 0.5) { discard; }` en el shader de modelos. |
+| Cielo | `Level.skyColor` de 0.24/0.25 es `0x99CCFF` (0,6/0,8/1,0); `juego.rs` ya lo aplica solo a la familia Survival. | Igual, sin cambios. |
+| Minado | `com/mojang/minecraft/e/b.class` (SurvivalMode): `g = tile.h()`, un tick por clic mantenido, rompe en `f == g + 1` y deja `h = 5`; la grieta es `(f + parcial - 1)/g`. | El port hace lo mismo (`avanzar_romper`, `grieta_textura`). |
+| Alcance y ataque | `BasicAttackAI`: objetivo a 16, suelta a más de 32 con 1 %, golpe a menos de 2,0 con `level.clip`, recarga `rand(20)+10`, daño `(r+r)/2·damage+1`. | Igual desde el paso 6. |
+| Sonidos | El jar no trae `.ogg`; el único sonido de juego son los pasos (`"step." + SoundType`), muestreados de `minecraft.net/resources`. Sin esos samples el original calla. | 0.24/0.25 quedan en silencio, que es lo fiel a un jar solo. |
+
+Pendiente consciente, sin tocar en esta pasada: el spawn de seis mobs sigue siendo un añadido del
+port (el jar no genera ninguno), faltan el pulso de brillo del creeper (`Creeper.getBrightness`), el
+casco/armadura aleatorios del humanoide con `/armor/plate.png`, y la caída de 20 ticks al morir.

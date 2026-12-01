@@ -1,6 +1,6 @@
 # Rustium: comparación build por build
 
-**Estado: port experimental. Las seis preclásicas son el bloque 1:1 y no llevan BETA; Classic y Survival son las familias beta.** Este documento no vende Rustium como una recreación fiel. Recoge, una por una, qué se conserva, qué se reconstruyó y qué se sabe que está inventado o simplificado. El careo de las preclásicas con los jars originales está en `analisis/cinco/`.
+**Estado: port experimental. Las seis preclásicas son el bloque 1:1 y no llevan BETA; las dos Survival Test tampoco, porque se auditaron contra el jar de 0.25. La familia beta es Classic y las alpha.** Este documento no vende Rustium como una recreación fiel. Recoge, una por una, qué se conserva, qué se reconstruyó y qué se sabe que está inventado o simplificado. El careo de las preclásicas con los jars originales está en `analisis/cinco/`.
 
 ## Lo que corrigió la 0.3.12
 
@@ -48,10 +48,10 @@
 | `c0.0.9a` | REC | Modo construcción, velo blanco por seis caras, contador de fps/chunks, 640×480 y Escape cierra. | Reconstruida; la interfaz y el modo construcción no son los del jar original, que no se conserva. |
 | `c0.0.10a` | REC | Como `0.0.9a`, pero Escape solo suelta el ratón. | Solo se cambia Escape; el resto sigue siendo el motor reconstruido de `0.0.11a`. |
 | `c0.0.11a` | JAR | Primera Classic conservada: `NoiseMap`, cuevas, HUD de fps/chunks y modo pintar. | Es la build más cercana, pero el render, la física y el HUD son del port. No es el jar ejecutándose. |
-| `c0.0.12a` | REC | Océano, islas, lagos de lava, bedrock y natación. | Texturas base de `0.0.11a`; los tres tiles nuevos se importan de `0.0.13a_03` o se dibujan. **Si no está ese jar, la lava queda naranja plana**, no como el tile rojo/amarillo original. Generador aproximado. |
-| `c0.0.12a_01` | REC | Reinicio de mobs al crear un nivel. | No hay un sistema de mobs equivalente al original; el cambio es casi cosmético. Comparte todo el motor de `0.0.12a`. |
-| `c0.0.12a_02` | REC | Mejora de rendimiento, sin cambios de juego. | No se puede comparar el rendimiento con el build perdido; es el mismo `0.0.12a` del port. |
-| `c0.0.12a_03` | JAR | Reupload archivado: correcciones de guardado y rendimiento. | Usa el motor compartido de `0.0.12a`, no el código del jar. Arrastra las mismas texturas de respaldo y el mismo generador aproximado. |
+| `c0.0.12a` | REC | Abre a 640×480; océano, islas, lagos de lava, bedrock, natación y la niebla fina y naranja bajo la lava. | Texturas base de `0.0.11a`; los tres tiles nuevos se importan de `0.0.13a_03` o se dibujan. **Si no está ese jar, la lava queda naranja plana**, no como el tile rojo/amarillo original. Generador aproximado. |
+| `c0.0.12a_01` | REC | Reinicio de mobs al crear un nivel. | No hay un sistema de mobs equivalente al original; el cambio es casi cosmético. Comparte todo el motor de `0.0.12a`, incluidos el 640×480 y la niebla fina y naranja bajo la lava. |
+| `c0.0.12a_02` | REC | Mejora de rendimiento, sin cambios de juego. | No se puede comparar el rendimiento con el build perdido; es el mismo `0.0.12a` del port, con 640×480 y la niebla fina y naranja bajo la lava. |
+| `c0.0.12a_03` | JAR | Reupload archivado: abre a 640×480, su `c.java` fija la niebla fina y naranja bajo la lava, y trae correcciones de guardado y rendimiento. | Usa el motor compartido de `0.0.12a`, no el código del jar; de aquí salen los valores de niebla del resto de la familia. Arrastra las mismas texturas de respaldo y el mismo generador aproximado. |
 | `c0.0.13a` | DEV | 854×480, mundo plano 32×512×64, cuevas, lava subterránea y `level.dat` con cabecera de 0.0.13a. | Es la build de desarrollo, no la release perdida. Generador y cuevas son una reconstrucción; el guardado con cuenta no está. |
 | `c0.0.13a_03` | JAR | 854×480, sin lagos de lava sobre el nivel del mar y sin mobs naturales. | Motor compartido; el agua/lava se importan del jar, pero el HUD, la física y el render son del port. |
 | `c0.0.14a` | REC | Arena, grava, tres menas, árboles, bloques que caen, nubes, niebla lineal azul y paleta de nueve bloques. | Los tiles nuevos salen de `0.0.14a_08`. El generador, las vetas y los árboles son aproximaciones; la copa cuadrada se eligió por la wiki, no por un jar. |
@@ -88,4 +88,4 @@
 - No se han reescrito los 39 motores ni se han recuperado jars perdidos.
 - No se ha ejecutado una comparación visual de las 39 builds en esta pasada.
 - No se ha verificado el movimiento, la física, la IA ni el HUD contra el original fotograma a fotograma.
-- Las builds `REC` de Classic/Survival siguen siendo reconstrucciones y conservan el aviso **BETA**. Las seis preclásicas están fuera de ese aviso: su bloque 1:1 se apoya en los careos de `rd-132211` y `rd-20090515`.
+- Las builds `REC` siguen siendo reconstrucciones, pero eso no implica **BETA**: `0.24_SURVIVAL_TEST` conserva `REC` solo porque su jar no está archivado, y ya no lleva BETA; sus hermanas de Classic sí lo llevan, porque no se han auditado contra un jar. Las seis preclásicas están fuera de ambos avisos: su bloque 1:1 se apoya en los careos de `rd-132211` y `rd-20090515`.
