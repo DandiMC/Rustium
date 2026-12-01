@@ -33,7 +33,28 @@ atlas `terrain.png` de 16×16 tiles, geometría de cubo por bloque y un mundo pl
 No es una cuestión de tiempo: es **otro motor**. Meter la 26.3 en los mismos bins sería inventar
 contenido, que es justo lo que el proyecto evita.
 
-## 3. Opciones honestas, por orden de coste
+## 3. Auditoría medida del jar instalado
+
+El cliente `26.3` está instalado en este equipo, así que la fase 1 ya se ejecutó con
+`herramientas/auditar_263.py`. Lee el jar sin abrir el juego y cuenta lo que un motor
+tendría que consumir:
+
+| Dato | Valor |
+|---|---|
+| Blockstates | **1.288** archivos, **10.237** variantes (104 con `multipart`) |
+| Modelos de bloque | **4.192** (3.887 con `parent`) |
+| Texturas referenciadas por modelos | **2.234** |
+| Texturas de bloque | **1.300** (1.200 de 16×16; el resto, animadas o de varias capas) |
+| Texturas de item | **831** |
+| Claves de idioma (en_us) | **8.559** |
+| Tags de bloque / loot tables / recetas | **300 / 1.447 / 2.042** |
+| Entradas totales del jar | **34.227** |
+
+Para comparar: el motor actual dibuja **un** atlas de 16×16 tiles y un puñado de modelos de cubo.
+La 26.3 pide 4.192 modelos con herencia y 2.234 texturas distintas. Eso confirma que no es una
+versión más, sino otro motor; y da la lista exacta de lo que habría que implementar por fases.
+
+## 4. Opciones honestas, por orden de coste
 
 1. **Auditoría de assets (viable ya).** Una herramienta que abra un jar de cliente 26.3 y enumere
    sus registros, *blockstates* y modelos, con conteos y referencias. No dibuja nada ni promete
@@ -43,8 +64,9 @@ contenido, que es justo lo que el proyecto evita.
 3. **Motor nuevo (fuera de alcance).** Mundo, entidades, luz e interfaz modernos. Sería un proyecto
    aparte, no una versión de este.
 
-## 4. Decisión
+## 5. Decisión
 
-La 26.3 **no se añade como beta jugable** en esta pasada. Se documenta aquí y queda como fase 1
-(auditoría de assets) cuando el cliente 26.3 esté disponible en el equipo. Cualquier "beta" que
-dibujara un mundo 26.3 con el motor de 2009 sería una maqueta, no una reconstrucción.
+La 26.3 **no se añade como beta jugable** en esta pasada. La fase 1 (auditoría de assets) ya está
+hecha sobre el jar instalado y deja las cifras de arriba; las fases siguientes (visor de un bloque,
+y luego mundo y entidades) son trabajo de otro motor. Cualquier "beta" que dibujara un mundo 26.3
+con el motor de 2009 sería una maqueta, no una reconstrucción.
