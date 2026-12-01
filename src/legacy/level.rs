@@ -1903,5 +1903,19 @@ mod careo_025_jar {
             assert_eq!(distintos, 0, "el terreno del port no coincide con el jar 0.25");
         }
     }
+
+    #[test]
+    fn la_losa_de_027_devuelve_media_caja_de_colision() {
+        let mut n = Nivel::nuevo_vacio(0, 8, 8, 8);
+        n.set(2, 2, 2, tiles::LOSA_MITAD);
+        let bb = BlockBox { x0: 2.0, x1: 2.9, y0: 2.0, y1: 2.9, z0: 2.0, z1: 2.9 };
+        let cajas = n.cubes(&bb);
+        assert_eq!(cajas.len(), 1);
+        assert!((cajas[0].z1 - 2.5).abs() < 1e-5);
+        // La losa doble ocupa el cubo entero.
+        n.set(2, 2, 2, tiles::LOSA);
+        let cajas = n.cubes(&bb);
+        assert!((cajas[0].z1 - 3.0).abs() < 1e-5);
+    }
 }
 
