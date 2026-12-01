@@ -379,6 +379,8 @@ pub struct Zombie {
     pub x_rot_o: f32,
     pub attack_time: i32,
     pub hurt_time: i32,
+    /// Mob.hurtDir: direccion del golpe en grados, relativa al yaw.
+    pub hurt_dir: f32,
     pub death_time: i32,
     pub tick_count: i32,
     // --- BasicAI / BasicAttackAI ---
@@ -476,6 +478,7 @@ impl Zombie {
             x_rot_o: 0.0,
             attack_time: 0,
             hurt_time: 0,
+            hurt_dir: 0.0,
             death_time: 0,
             tick_count: 0,
             xxa: 0.0,
@@ -639,6 +642,18 @@ impl Zombie {
         }
         // BasicAI.hurt: cualquier golpe reinicia noActionTime.
         self.no_action_time = 0;
+        // Mob.hurt: hurtDir sale del atacante relativo al yaw; sin atacante
+        // (o con un golpe sin direccion) cae a 0 o 180 al azar.
+        self.hurt_dir = match desde {
+            Some((dx, dz)) => dz.atan2(dx).to_degrees() - self.yaw,
+            None => {
+                if randf() < 0.5 {
+                    0.0
+                } else {
+                    180.0
+                }
+            }
+        };
         if let Some((dx, dy)) = desde {
             let l = (dx * dx + dy * dy).sqrt().max(0.001);
             self.e.xd = self.e.xd / 2.0 - dx / l * 0.4;
@@ -893,6 +908,25 @@ impl Zombie {
         let pz = self.e.zo + (self.e.z - self.e.zo) * a + subida;
         let rot_y = (180.0 - yaw_cuerpo).to_radians();
         let (sr, cr) = rot_y.sin_cos();
+        // Mob.render: inclinacion por daño y caida al morir. `hurtDir` gira el
+        // eje del golpe y la caida llega a 90 grados a los ~6,7 ticks (f12^2 *
+        // 800 con deathTime/20), como en el jar.
+        let mut incl = 0.0f32;
+        if self.hurt_time as f32 - a > 0.0 || self.salud <= 0 {
+            let mut h = (self.hurt_time as f32 - a).max(0.0) / 10.0;
+            if h > 0.0 {
+                h = (h * h * h * h * std::f32::consts::PI).sin() * 14.0;
+            }
+            if self.salud <= 0 {
+                let f = (self.death_time as f32 + a) / 20.0;
+                h += f * f * 800.0;
+                if h > 90.0 {
+                    h = 90.0;
+                }
+            }
+            incl = h;
+        }
+        let hd = self.hurt_dir;
         let piezas = self.piezas_survival(anim, run, tick, ataque, yaw, yaw_cuerpo, x_rot);
         for (cube, (xr, yr, zr)) in piezas.iter() {
             if !cube.visible {
@@ -910,8 +944,15 @@ impl Zombie {
                     let sx = mx * size;
                     let sd = mz * size;
                     let su = -(my + yy) * size;
-                    let rx = sx * cr + sd * sr;
-                    let rd = -sx * sr + sd * cr;
+                    // Inclinacion: Ry(hurtDir) -> Rz(-incl) -> Ry(-hurtDir),
+                    // el mismo orden que el jar apila tras el giro del cuerpo.
+                    let (sh, ch) = hd.to_radians().sin_cos();
+                    let (xi, zi) = (sx * ch + sd * sh, -sx * sh + sd * ch);
+                    let (si, ci) = incl.to_radians().sin_cos();
+                    let (xi, su) = (xi * ci + su * si, -xi * si + su * ci);
+                    let (xi, zi) = (xi * ch - zi * sh, xi * sh + zi * ch);
+                    let rx = xi * cr + zi * sr;
+                    let rd = -xi * sr + zi * cr;
                     out.push([
                         px + rx,
                         pz + su,
