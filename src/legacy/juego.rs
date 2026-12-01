@@ -1179,10 +1179,11 @@ impl App {
                 altura_superficie(&nivel, foto.0, foto.1) + 0.1,
                 TipoMob::Creeper,
             ));
-            for (i, tipo) in [TipoMob::Zombi, TipoMob::Esqueleto, TipoMob::Cerdo]
-                .iter()
-                .enumerate()
-            {
+            let mut fila_mobs = vec![TipoMob::Zombi, TipoMob::Esqueleto, TipoMob::Cerdo];
+            if es_027(version) {
+                fila_mobs.push(TipoMob::Arana);
+            }
+            for (i, tipo) in fila_mobs.iter().enumerate() {
                 let (mx, my) = fila(i, foto.0, foto.1);
                 let mz = altura_superficie(&nivel, mx, my) + 0.1;
                 let mut z = Zombie::new_tipo(&nivel, mx, my, mz, *tipo);
@@ -1202,7 +1203,7 @@ impl App {
                 zombis.push(z);
             }
         } else if supervivencia && !sin_zombis {
-            let tipos = [
+            let mut tipos = vec![
                 TipoMob::Zombi,
                 TipoMob::Esqueleto,
                 TipoMob::Creeper,
@@ -1210,6 +1211,14 @@ impl App {
                 TipoMob::Zombi,
                 TipoMob::Esqueleto,
             ];
+            if es_027(version) {
+                tipos.push(TipoMob::Arana);
+            }
+            // Captura de la arana: el arnes de humo mueve el primer mob a
+            // tres bloques de la camara, asi que se pone delante.
+            if std::env::var_os("RD_SMOKE_ARANA").is_some() {
+                tipos.insert(0, TipoMob::Arana);
+            }
             for (i, tipo) in tipos.iter().enumerate() {
                 let ang = i as f32 * 1.05;
                 let mx = jugador.x + ang.cos() * 9.0;
@@ -2118,7 +2127,7 @@ impl App {
         if std::env::var_os("RD_MOBS").is_none() {
             return;
         }
-        let tipos = [
+        let mut tipos = vec![
             TipoMob::Zombi,
             TipoMob::Esqueleto,
             TipoMob::Creeper,
@@ -2126,6 +2135,10 @@ impl App {
             TipoMob::Zombi,
             TipoMob::Esqueleto,
         ];
+        // 0.27 anade la arana; se suma a la fila de prueba del port.
+        if es_027(self.version) {
+            tipos.push(TipoMob::Arana);
+        }
         let (px, py, pz) = (self.jugador.x, self.jugador.y, self.jugador.z);
         for (i, tipo) in tipos.iter().enumerate() {
             let ang = i as f32 * 1.05;
@@ -2279,6 +2292,8 @@ impl App {
                 TipoMob::Zombi | TipoMob::Esqueleto => 100,
                 TipoMob::Creeper => 250,
                 TipoMob::Cerdo => 10,
+                // Spider.deathScore = 105.
+                TipoMob::Arana => 105,
             };
         }
         if tipo == TipoMob::Cerdo {
@@ -2960,13 +2975,18 @@ impl ApplicationHandler for App {
                 }
             })
         };
-        let nombres = [
+        let mut nombres = vec![
             "char.png",
             "mob/zombie.png",
             "mob/skeleton.png",
             "mob/creeper.png",
             "mob/pig.png",
         ];
+        // La arana aparece en 0.27; su piel va despues de las cinco de 0.25
+        // para que los desplazamientos de piel de los demas no cambien.
+        if es_027(version) {
+            nombres.push("mob/spider.png");
+        }
         if let Some(base) = pedir_piel(nombres[0]) {
             let ancho = 64 * nombres.len() as u32;
             let mut tira = vec![0u8; (ancho * 32 * 4) as usize];
@@ -4686,6 +4706,29 @@ mod tests {
         assert_eq!(cerdo.cuerpo_xr, 90.0);
         // El esqueleto conserva brazos y piernas visibles, pero mas finos.
         assert!(esqueleto.arm0.visible && esqueleto.leg0.visible);
+    }
+
+    #[test]
+    fn la_arana_del_27_usa_el_modelo_y_la_caja_del_jar() {
+        let app = App::new("0.27_SURVIVAL_TEST", Modo::Clasico);
+        let arana = app
+            .zombis
+            .iter()
+            .find(|z| z.tipo == TipoMob::Arana)
+            .expect("0.27 debe traer su arana");
+        // d/j: ocho patas de 16x2x2, cabeza 8x8x8 y cuerpo 10x8x12.
+        assert_eq!(arana.extra.len(), 8);
+        assert_eq!((arana.e.ancho, arana.e.alto), (1.4, 0.9));
+        assert!((arana.e.height_offset - 0.72).abs() < 1e-6);
+        assert!((arana.piel - 320.0).abs() < 1e-6);
+        assert!((arana.run_speed - 0.56).abs() < 1e-6);
+        assert!((arana.altura_jar() - 0.72).abs() < 1e-6);
+        // Spider.deathScore = 105.
+        let mut app = app;
+        let i = app.zombis.iter().position(|z| z.tipo == TipoMob::Arana).unwrap();
+        app.zombis[i].salud = 0;
+        app.matar_mob(i, Asesino::Jugador);
+        assert_eq!(app.puntuacion, 105);
     }
 
     #[test]

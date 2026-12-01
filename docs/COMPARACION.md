@@ -1,6 +1,6 @@
 # Rustium: comparación build por build
 
-**Estado: port experimental. Las seis preclásicas son el bloque 1:1 y no llevan BETA; las dos Survival Test tampoco, porque se auditaron contra el jar de 0.25. La familia beta es Classic y las alpha.** Este documento no vende Rustium como una recreación fiel. Recoge, una por una, qué se conserva, qué se reconstruyó y qué se sabe que está inventado o simplificado. El careo de las preclásicas con los jars originales está en `analisis/cinco/`.
+**Estado: port experimental. Las seis preclásicas son el bloque 1:1 y no llevan BETA; las Survival Test 0.24 y 0.25 tampoco, porque se auditaron contra el jar de 0.25. 0.27 sigue en beta. La familia beta es Classic y las alpha.** Este documento no vende Rustium como una recreación fiel. Recoge, una por una, qué se conserva, qué se reconstruyó y qué se sabe que está inventado o simplificado. El careo de las preclásicas con los jars originales está en `analisis/cinco/`.
 
 ## Lo que corrigió la 0.3.12
 
@@ -19,7 +19,7 @@
 - Contraste con las capturas y jars de comparación que ya están en `capturas/comparacion/` y `analisis/`.
 - El careo de `0.25_SURVIVAL_TEST` con su jar descompilado (IA, modelos, animación, HUD, nubes, sonidos y spawn, con `archivo:línea`) está en `docs/ANALISIS_0.25.md`.
 - Para las builds cuyo jar no se conserva, la referencia es la Minecraft Wiki y el motor de `c0.0.11a`, no una copia del original.
-- **Las 39 builds no se han ejecutado enteras en esta pasada ni se ha hecho una comparación fotograma a fotograma.** El careo 1:1 cubre `rd-132211` y `rd-20090515`, y las demás preclásicas heredan su mundo y su motor. Donde no hay evidencia, la tabla lo dice.
+- **Las 40 builds no se han ejecutado enteras en esta pasada ni se ha hecho una comparación fotograma a fotograma.** El careo 1:1 cubre `rd-132211` y `rd-20090515`, y las demás preclásicas heredan su mundo y su motor. Donde no hay evidencia, la tabla lo dice.
 
 ## Leyenda
 
@@ -30,7 +30,7 @@
 | **DEV** | Se conserva una build de desarrollo, no necesariamente la release que lleva ese nombre. |
 | **VÍDEO** | No hay jar; solo vídeo/documentación. |
 
-## Las 39 builds
+## Las 40 builds
 
 | Build | Base | Lo que hay | Diferencias conocidas |
 |---|---|---|---|
@@ -72,7 +72,7 @@
 | `c0.0.22a` | REC | Sonidos sintetizados al poner/romper, M silencia y lava más lenta. | Los sonidos se generan en memoria, no son los samples originales. La lava y el mezclador son aproximados. |
 | `c0.0.23a` | REC | Escape abre opciones: fps, invertir ratón, distancia y sonido. | El menú es propio. La distancia y la niebla no tienen por qué coincidir con las opciones de 2009. El HUD ya muestra `0.0.23a_01`, sin fps/chunks, y la barra rápida usa el panel oliva del jar. |
 | `0.24_SURVIVAL_TEST` | REC | Salud 20, flechas con Tab, creepers, cerdos, esqueletos, zombis, drops, puntuación, muerte, flores y setas en manchas. | Reconstrucción auditada contra el jar de 0.25: modelos `d/h`, `d/c` y `d/k`, IA `BasicAI`/`BasicAttackAI`, daño, flechas, drops, minado por dureza (`g+1` ticks y espera de 5), cielo `0x99CCFF` y HUD de `gui/gui.png` e `icons.png` con el título `0.24_SURVIVAL_TEST_03`; la puntuación solo aparece al morir. **Las pieles de los cuatro mobs salen de `mob/*.png` del jar.** Se mantiene el spawn de seis mobs del port (el jar no genera ninguno) y no hay bloque en la mano. Ver `docs/ANALISIS_0.25.md`. |
-| `0.27_SURVIVAL_TEST` | REC | Losas de media altura y dobles, TNT con mecha de 40 ticks y explosión en cadena, y los bloques 42/45/47/48 (hierro, ladrillos, librería, adoquín con musgo) con sus texturas y durezas del jar. | **En port**: las losas ya usan la caja de 0,5 en malla y colisión, y la TNT reutiliza `Level.explode` con radio 4. Faltan la araña, `PrimedTnt` con su parpadeo alfa, las partículas nuevas y la lluvia. La paleta con los bloques nuevos (B) es una ayuda de pruebas del port: el jar de 0.27 no tiene inventario. |
+| `0.27_SURVIVAL_TEST` | REC | Losas de media altura y dobles, TNT con mecha de 40 ticks y explosión en cadena, araña con modelo de ocho patas y `JumpAttackAI`, y los bloques 42/45/47/48 (hierro, ladrillos, librería, adoquín con musgo) con sus texturas y durezas del jar. | **En port**: las losas usan la caja de 0,5 en malla y colisión, la TNT reutiliza `Level.explode` con radio 4 y la araña corre, persigue y salta con el `JumpAttackAI` del jar (1,4×0,9, 105 puntos). Siguen en beta el parpadeo alfa de `PrimedTnt`, las partículas nuevas (`SmokeParticle`, `TerrainParticle`, `WaterDropParticle`) y la lluvia de `rain.png`. La paleta con los bloques nuevos (B) es una ayuda de pruebas del port: el jar de 0.27 no tiene inventario. |
 | `0.25_SURVIVAL_TEST` | REC | Guardado, mobs más rápidos, reaparición, peleas entre monstruos, flechas moradas, setas y puntuación siempre visible. | Auditada contra el jar: escala `0.0625`, cajas de `d/c` y `d/k`, `animStep` por distancia, `yBodyRot` con retardo, pose de ataque `d/d`, inclinación por daño y caída de 20 ticks, IA de `BasicAI`/`BasicAttackAI`, creeper con radio 4 y drops 0,3, flechas ±22,5°, HUD con título `0.25_05   SURVIVAL TEST`, corazones y barra de `gui/gui.png`/`icons.png`, minado y cielo del jar. **Cada mob usa su piel de `mob/*.png` (incluido el cuerpo tumbado del cerdo en (28,8)).** Quedan fuera el pulso de brillo del creeper, el casco/armadura del humanoide de red y el spawn de seis mobs, que es un añadido del port; el jar no suena sin descargar sus samples. Ver `docs/ANALISIS_0.25.md`. |
 
 ## Los errores que se ven en las capturas
@@ -86,7 +86,7 @@
 
 ## Qué no se ha hecho
 
-- No se han reescrito los 39 motores ni se han recuperado jars perdidos.
-- No se ha ejecutado una comparación visual de las 39 builds en esta pasada.
+- No se han reescrito los 40 motores ni se han recuperado jars perdidos.
+- No se ha ejecutado una comparación visual de las 40 builds en esta pasada.
 - No se ha verificado el movimiento, la física, la IA ni el HUD contra el original fotograma a fotograma.
 - Las builds `REC` siguen siendo reconstrucciones, pero eso no implica **BETA**: `0.24_SURVIVAL_TEST` conserva `REC` solo porque su jar no está archivado, y ya no lleva BETA; sus hermanas de Classic sí lo llevan, porque no se han auditado contra un jar. Las seis preclásicas están fuera de ambos avisos: su bloque 1:1 se apoya en los careos de `rd-132211` y `rd-20090515`.

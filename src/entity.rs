@@ -153,6 +153,10 @@ pub struct Entity {
     pub bb: BlockBox,
     pub on_ground: bool,
     pub height_offset: f32,
+    /// setSize del jar: ancho y alto de la caja. Los mobs humanos miden
+    /// 0.6x1.8; el cerdo 1.0x1.2 y la arana 1.4x0.9.
+    pub ancho: f32,
+    pub alto: f32,
 }
 
 impl Entity {
@@ -165,6 +169,8 @@ impl Entity {
             bb: BlockBox { x0: 0.0, x1: 0.0, y0: 0.0, y1: 0.0, z0: 0.0, z1: 0.0 },
             on_ground: false,
             height_offset: 0.0,
+            ancho: 0.6,
+            alto: 1.8,
         };
         e.reset_pos(level);
         e
@@ -181,17 +187,25 @@ impl Entity {
         self.set_pos(x, y, fondo as f32 + 10.0);
     }
 
-    // setPos: caja de 0.6 x 0.6 de planta y 1.8 de alto centrada en (x,y,z).
+    // setPos: caja de ancho x alto centrada en (x,y,z). Por defecto la del
+    // jugador (0.6 x 1.8), como el original.
     pub fn set_pos(&mut self, x: f32, y: f32, z: f32) {
         self.x = x;
         self.y = y;
         self.z = z;
-        let (w, h) = (0.3f32, 0.9f32);
+        let (w, h) = (self.ancho / 2.0, self.alto / 2.0);
         self.bb = BlockBox {
             x0: x - w, x1: x + w,
             y0: y - w, y1: y + w,
             z0: z - h, z1: z + h,
         };
+    }
+
+    /// Entity.setSize del jar: cambia la caja y la vuelve a centrar.
+    pub fn set_size(&mut self, ancho: f32, alto: f32) {
+        self.ancho = ancho;
+        self.alto = alto;
+        self.set_pos(self.x, self.y, self.z);
     }
 
     pub fn turn(&mut self, dx: f32, dy: f32) {
@@ -338,6 +352,7 @@ pub enum TipoMob {
     Esqueleto,
     Creeper,
     Cerdo,
+    Arana,
 }
 
 pub struct Zombie {
@@ -520,6 +535,13 @@ impl Zombie {
             }
             TipoMob::Creeper => z.default_look_angle = 45.0,
             TipoMob::Cerdo => {}
+            TipoMob::Arana => {
+                // Spider: QuadrupedMob fija 1.4x1.2 y luego setSize(1.4, 0.9);
+                // JumpAttackAI multiplica runSpeed (0.7) por 0.8.
+                z.run_speed = 0.56;
+                z.damage = 6;
+                z.default_look_angle = 0.0;
+            }
         }
         // Orden de la tira que empaqueta legacy/juego.rs: char.png, mob/zombie.png,
         // mob/skeleton.png, mob/creeper.png y mob/pig.png.
@@ -528,6 +550,7 @@ impl Zombie {
             TipoMob::Esqueleto => 128.0,
             TipoMob::Creeper => 192.0,
             TipoMob::Cerdo => 256.0,
+            TipoMob::Arana => 320.0,
         };
         z.extra.clear();
         match tipo {
@@ -579,6 +602,40 @@ impl Zombie {
                     pata.set_pos(x, 18.0, zz);
                     z.extra.push(pata);
                 }
+            }
+            TipoMob::Arana => {
+                // d/j del jar: cabeza 8x8x8 en (32,4), cuerpo 10x8x12 en (0,0)
+                // y ocho patas de 16x2x2 en (18,0). Izquierda -15..1, derecha
+                // -1..15; las cuatro parejas van en z 2, 1, 0 y -1.
+                z.head = caja(-4.0, -4.0, -8.0, 8, 8, 8, 32.0, 4.0);
+                z.head.set_pos(0.0, 0.0, -3.0);
+                z.body = caja(-5.0, -4.0, -6.0, 10, 8, 12, 0.0, 0.0);
+                z.body.set_pos(0.0, 0.0, 9.0);
+                z.arm0.visible = false;
+                z.arm1.visible = false;
+                z.leg0.visible = false;
+                z.leg1.visible = false;
+                for (x, zz) in [
+                    (-4.0, 2.0),
+                    (4.0, 2.0),
+                    (-4.0, 1.0),
+                    (4.0, 1.0),
+                    (-4.0, 0.0),
+                    (4.0, 0.0),
+                    (-4.0, -1.0),
+                    (4.0, -1.0),
+                ] {
+                    let mut pata = if x < 0.0 {
+                        caja(-15.0, -1.0, -1.0, 16, 2, 2, 18.0, 0.0)
+                    } else {
+                        caja(-1.0, -1.0, -1.0, 16, 2, 2, 18.0, 0.0)
+                    };
+                    pata.set_pos(x, 0.0, zz);
+                    z.extra.push(pata);
+                }
+                // Spider(): heightOffset 0.72 y setSize(1.4, 0.9).
+                z.e.set_size(1.4, 0.9);
+                z.e.height_offset = 0.72;
             }
         }
         z
@@ -666,10 +723,10 @@ impl Zombie {
     /// cerdo). El port guarda los pies en `e.z`, asi que todo lo que en el jar
     /// usa `y` (IA, `isUnderWater`, flechas) suma esta altura.
     pub fn altura_jar(&self) -> f32 {
-        if self.tipo == TipoMob::Cerdo {
-            1.72
-        } else {
-            1.62
+        match self.tipo {
+            TipoMob::Cerdo => 1.72,
+            TipoMob::Arana => 0.72,
+            _ => 1.62,
         }
     }
 
@@ -723,7 +780,18 @@ impl Zombie {
             if agua || lava {
                 self.e.zd += 0.04;
             } else if self.e.on_ground {
-                self.e.zd = 0.42;
+                if self.tipo == TipoMob::Arana && self.atacando {
+                    // JumpAttackAI.jumpFromGround: cero velocidad, avance de
+                    // 0.6 hacia el objetivo y salto de 0.5.
+                    self.e.xd = 0.0;
+                    self.e.yd = 0.0;
+                    let (sr, cr) = self.rot.sin_cos();
+                    self.e.xd = sr * 0.6;
+                    self.e.yd = cr * 0.6;
+                    self.e.zd = 0.5;
+                } else {
+                    self.e.zd = 0.42;
+                }
             }
         }
         self.xxa *= 0.98;
@@ -882,6 +950,41 @@ impl Zombie {
                     v.push((pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0)));
                 }
             }
+            TipoMob::Arana => {
+                // d/j: la cabeza y el cuerpo giran como en Mob.render y las
+                // ocho patas llevan su balanceo propio. El jar guarda estas
+                // rotaciones en radianes; aqui se pasan ya en grados.
+                v.push((&self.head, cabeza));
+                v.push((&self.body, (90.0, 0.0, 0.0)));
+                let base_y = [90.0f32, -90.0, 22.5, -22.5, -22.5, 22.5, -90.0, 90.0];
+                let base_z = [-45.0f32, 45.0, -33.3, 33.3, -33.3, 33.3, -45.0, 45.0];
+                let a = anim * 0.6662 * 2.0;
+                let gira = |fase: f32| -fase.cos() * 0.4 * run;
+                let sube = |fase: f32| fase.sin().abs() * 0.4 * run;
+                let dy = [
+                    gira(a),
+                    -gira(a),
+                    gira(a + pi),
+                    -gira(a + pi),
+                    gira(a + pi / 2.0),
+                    -gira(a + pi / 2.0),
+                    gira(a + 3.0 * pi / 2.0),
+                    -gira(a + 3.0 * pi / 2.0),
+                ];
+                let dz = [
+                    sube(a),
+                    -sube(a),
+                    sube(a + pi),
+                    -sube(a + pi),
+                    sube(a + pi / 2.0),
+                    -sube(a + pi / 2.0),
+                    sube(a + 3.0 * pi / 2.0),
+                    -sube(a + 3.0 * pi / 2.0),
+                ];
+                for (i, pata) in self.extra.iter().enumerate() {
+                    v.push((pata, (0.0, base_y[i] + dy[i], base_z[i] + dz[i])));
+                }
+            }
         }
         v
     }
@@ -902,7 +1005,13 @@ impl Zombie {
         let yy = -((anim * 0.6662).cos().abs()) * 5.0 * run - 23.0;
         // Pig.heightOffset es 1.72 (los demas 1.62), asi que el cerdo se dibuja
         // 0.1 bloques mas alto sobre sus pies.
-        let subida = if self.tipo == TipoMob::Cerdo { 0.1 } else { 0.0 };
+        // Mob.render translate a y - 1.62 y el jar guarda y = pies +
+        // heightOffset; el cerdo (1.72) sube 0.1 y la arana (0.72) baja 0.9.
+        let subida = match self.tipo {
+            TipoMob::Cerdo => 0.1,
+            TipoMob::Arana => -0.9,
+            _ => 0.0,
+        };
         let px = self.e.xo + (self.e.x - self.e.xo) * a;
         let py = self.e.yo + (self.e.y - self.e.yo) * a;
         let pz = self.e.zo + (self.e.z - self.e.zo) * a + subida;

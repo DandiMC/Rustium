@@ -10,7 +10,7 @@ and, if there is none, draws its own.
 
 *[Leer en español](README.es.md)*
 
-> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic is beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. The two Survival Test builds are no longer beta: their models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, and the only deliberate addition left is the port's six-mob spawn. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
+> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic is beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. The 0.24 and 0.25 Survival Test builds are no longer beta: their models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, and the only deliberate addition left is the port's six-mob spawn. **0.27 is still beta**: its slabs, primed TNT and spider are ported from the jar, but the rain, the new particles and the TNT blink are not there yet. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
 
 ## How it looks
 
@@ -26,7 +26,7 @@ and, if there is none, draws its own.
 
 ## To play
 
-You only need **the installer**: `Rustium-0.3.18-setup.exe`.
+You only need **the installer**: `Rustium-0.4.0-setup.exe`.
 
 - Nothing else. No Rust, no Java, no official launcher, no account.
 - It installs per user into `%LOCALAPPDATA%\Rustium`, with no administrator prompt.
@@ -37,7 +37,7 @@ You only need **the installer**: `Rustium-0.3.18-setup.exe`.
 
 ## The versions
 
-The picker above the Play button starts any of the thirty-nine builds (the six
+The picker above the Play button starts any of the forty builds (the six
 pre-classics, the four private alphas and the first twenty Classics). **The six pre-classics are the 1:1 block and do not carry BETA or REC**, and neither do the two Survival Test builds; Classic and the alphas are beta, and among those the builds without their original jar also carry **REC**:
 
 | build | what it brings |
@@ -81,7 +81,7 @@ pre-classics, the four private alphas and the first twenty Classics). **The six 
 | c0.0.23a | Escape opens an options menu for FPS, mouse inversion, render distance and sound; the last creative Classic |
 | 0.24_SURVIVAL_TEST | survival mode: 20 health, 20 arrows fired with Tab, creepers, pigs, skeletons and zombies, block and mob drops, a score, and death without respawn |
 | 0.25_SURVIVAL_TEST | saved worlds, faster mobs with longer sight, mob respawning, monsters fighting each other, purple skeleton arrows, pigs dropping mushrooms and the score always on screen |
-| 0.27_SURVIVAL_TEST | half-height slabs that stack into double slabs, primed TNT with its 40-tick fuse, chain explosions and the four new building blocks (iron, bricks, bookshelf, mossy cobblestone) |
+| 0.27_SURVIVAL_TEST | half-height slabs that stack into double slabs, primed TNT with its 40-tick fuse, chain explosions, the spider with its eight-legged model and JumpAttackAI, and the four new building blocks (iron, bricks, bookshelf, mossy cobblestone). Still beta: rain, the new particles and the TNT blink are pending |
 
 
 The four mc- builds, c0.0.3a, c0.0.9a, c0.0.10a, c0.0.12a, c0.0.12a_01, c0.0.12a_02,
@@ -175,7 +175,7 @@ installed:
 powershell -ExecutionPolicy Bypass -File installer/build.ps1
 ```
 
-The `pequeno` profile strips symbols and optimises for size so the installer stays under the 64 MB update limit of older launchers. It writes `dist/Rustium-0.3.18-setup.exe`, the file to attach to a release. The launcher
+The `pequeno` profile strips symbols and optimises for size so the installer stays under the 64 MB update limit of older launchers. It writes `dist/Rustium-0.4.0-setup.exe`, the file to attach to a release. The launcher
 looks there for the `.exe` asset with its `size` and its `digest: sha256:…`, so a
 release without a published SHA-256 is neither downloaded nor run.
 

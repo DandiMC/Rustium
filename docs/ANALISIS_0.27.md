@@ -62,6 +62,10 @@ arriba 24 y abajo 56. El port conserva el oro de 0.25 y no lo cambia.
   losas y paleta de pruebas (B) con los bloques nuevos.
 - `classic027` arranca con el atlas de `c0.27_st` y el título `0.27   SURVIVAL TEST`.
 
-Pendiente: la araña (`mob/Spider`, `JumpAttackAI`, modelo `d/l` y `mob/spider.png`), las partículas
-nuevas (`SmokeParticle`, `TerrainParticle`, `WaterDropParticle`), `rain.png` y el parpadeo alfa de
-la TNT. La paleta con B es una ayuda de pruebas del port: el jar de 0.27 no tiene inventario.
+La araña ya está: `Spider` mide 1,4×0,9, usa `heightOffset` 0,72 y el modelo `d/j` (cabeza 8³,
+cuerpo 10×8×12 y ocho patas de 16×2×2 en `mob/spider.png`); `JumpAttackAI` corre a 0,56 y, si
+tiene objetivo, salta con el avance de 0,6 y `yd=0,5` del jar. Da 105 puntos al morir.
+
+Pendiente: las partículas nuevas (`SmokeParticle`, `TerrainParticle`, `WaterDropParticle`),
+`rain.png` y el parpadeo alfa de la TNT. La paleta con B es una ayuda de pruebas del port: el jar
+de 0.27 no tiene inventario.

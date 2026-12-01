@@ -3,6 +3,24 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
+## 0.4.0
+
+**0.27 SURVIVAL TEST entra en el launcher, con su araña.** La versión que añadió
+las losas, la TNT y los bloques de construcción ya se puede elegir y jugar:
+
+- **Las losas** ocupan media altura de verdad: se ve el canto, se puede subir a
+  ellas y poner una encima de otra las convierte en losa doble.
+- **La TNT** se enciende al golpearla, arde 40 ticks, vuela por la explosión y
+  encadena las TNT que pilla cerca. Quedan pendientes su parpadeo y la lluvia.
+- **La araña** corre, persigue y salta hacia ti con el `JumpAttackAI` del jar;
+  su modelo es el de ocho patas, con la piel `mob/spider.png`, y da 105 puntos
+  al matarla.
+- Los bloques de hierro, ladrillos, librería y adoquín con musgo salen del atlas
+  de 0.27, igual que el resto de texturas.
+
+0.27 sigue marcada **beta** en el launcher: la lluvia, las partículas nuevas y el
+parpadeo de la TNT todavía no están. Las 0.24 y 0.25 siguen auditadas y sin beta.
+
 ## 0.3.19
 
 **La esquina de las primeras builds, medida en el original.** La interfaz de
