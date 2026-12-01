@@ -5050,6 +5050,7 @@ fn id_de_jar(version: &str) -> &str {
     match version {
         "0.24_SURVIVAL_TEST" => "c0.24_st_03",
         "0.25_SURVIVAL_TEST" => "c0.25_05_st",
+        "0.27_SURVIVAL_TEST" => "c0.27_st",
         "c0.0.15a" | "c0.0.15a_01" | "c0.0.15a_02" => "c0.0.15a-05311904",
         "c0.0.16a" | "c0.0.16a_02" => "c0.0.16a_02-081047",
         "c0.0.17a" => "c0.0.17a-2014",

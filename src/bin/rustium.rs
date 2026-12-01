@@ -133,10 +133,11 @@ enum GameVersion {
     C0023a,
     C0024,
     C0025,
+    C0027,
 }
 
 impl GameVersion {
-    const ALL: [GameVersion; 39] = [
+    const ALL: [GameVersion; 40] = [
         GameVersion::Rd131655,
         GameVersion::Rd132211,
         GameVersion::Rd132328,
@@ -176,6 +177,7 @@ impl GameVersion {
         GameVersion::C0023a,
         GameVersion::C0024,
         GameVersion::C0025,
+        GameVersion::C0027,
     ];
 
     /// The build name, as the original version is called everywhere else.
@@ -220,6 +222,7 @@ impl GameVersion {
             GameVersion::C0023a => "c0.0.23a",
             GameVersion::C0024 => "0.24_SURVIVAL_TEST",
             GameVersion::C0025 => "0.25_SURVIVAL_TEST",
+            GameVersion::C0027 => "0.27_SURVIVAL_TEST",
         }
     }
 
@@ -400,6 +403,9 @@ impl GameVersion {
             }
             GameVersion::C0025 => {
                 if win { "classic025.exe" } else { "classic025" }
+            }
+            GameVersion::C0027 => {
+                if win { "classic027.exe" } else { "classic027" }
             }
         }
     }
@@ -3509,6 +3515,8 @@ fn version_file_ids(game: GameVersion) -> Vec<&'static str> {
     match game {
         GameVersion::C0024 => ids.push("c0.24_st_03"),
         GameVersion::C0025 => ids.push("c0.25_05_st"),
+        // 0.27 SURVIVAL TEST se publico como c0.27_st.
+        GameVersion::C0027 => ids.push("c0.27_st"),
         // Reuploads instalados por el launcher de Mojang. El juego ya usaba
         // estos jars, pero el punto de "textura original" solo miraba el id
         // canonico y decia "reemplazo" aunque el PNG fuese el de 2009.
@@ -8124,6 +8132,10 @@ mod tests {
         let ids = version_file_ids(GameVersion::C0025);
         assert!(ids.contains(&"0.25_SURVIVAL_TEST"));
         assert!(ids.contains(&"c0.25_05_st"));
+        // 0.27 solo se publico como c0.27_st.
+        let ids = version_file_ids(GameVersion::C0027);
+        assert!(ids.contains(&"0.27_SURVIVAL_TEST"));
+        assert!(ids.contains(&"c0.27_st"));
     }
 
     #[test]

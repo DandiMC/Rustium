@@ -1066,13 +1066,16 @@ impl Nivel {
                 for z in z0..z1 {
                     if self.is_solid(x, y, z) {
                         let (fx, fy, fz) = (x as f32, y as f32, z as f32);
+                        // La losa de 0.27 mide media altura: su caja llega a 0,5
+                        // y el jugador puede subirse a ella.
+                        let alto = tiles::altura(self.get(x, y, z));
                         out.push(BlockBox {
                             x0: fx,
                             x1: fx + 1.0,
                             y0: fy,
                             y1: fy + 1.0,
                             z0: fz,
-                            z1: fz + 1.0,
+                            z1: fz + alto,
                         });
                     }
                 }

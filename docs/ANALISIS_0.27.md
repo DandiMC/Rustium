@@ -1,0 +1,67 @@
+# 0.27 SURVIVAL TEST: lo que se portó y de dónde sale
+
+Jar: `%APPDATA%\.minecraft\versions\c0.27_st\c0.27_st.jar`, descompilado con CFR.
+Todo lo de abajo está leído del jar; donde el port decide algo distinto se dice.
+
+## 1. Bloques nuevos (ids del jar)
+
+La primera medición hablaba de «seis tiles» (`level/tile/o`…`t`), pero cuatro de esas clases son
+renombres de bloques que 0.25 ya tiene: `o` es el líquido en flujo (ids 9/11), `q` el césped (id 2),
+`r` la flor, `s` la esponja y `t` el brote. Lo nuevo de 0.27 son los ids 42–48:
+
+| id | bloque | clase | texturas (arriba / lados / abajo) | dureza |
+|---|---|---|---|---|
+| 42 | hierro | `d(42,39)` | 23 / 39 / 55 | 3,0 s (60 ticks) |
+| 43 | losa doble | `p(43,true)` | 6 / 5 / 6 | 2,0 s (40) |
+| 44 | losa | `p(44,false)` | 6 / 5 / 6 | 2,0 s (40) |
+| 45 | ladrillos | `a(45,7)` | 7 / 7 / 7 | 2,0 s (40) |
+| 46 | TNT | `j(46,8)` | 9 / 8 / 10 | 0 (sin `a(...)`: se rompe al primer golpe) |
+| 47 | librería | `m(47,35)` | 4 / 35 / 4 | 1,5 s (30) |
+| 48 | adoquín con musgo | `a(48,36)` | 36 / 36 / 36 | 1,0 s (20) |
+
+El 41 (oro) ya existía en 0.25, pero allí era un cubo de una sola textura; en 0.27 pasa a `d` con
+arriba 24 y abajo 56. El port conserva el oro de 0.25 y no lo cambia.
+
+## 2. La losa
+
+- `p` no redefine `render`: la forma sale de la caja que fija el constructor,
+  `a(0,0,0, 1,0.5,1)`, y `Tile.render` dibuja el cubo con esos límites (`ag..al`, aquí
+  `f5..f10`) y recorta la UV de los lados con `ah`/`ak`. No es una losa de altura completa con
+  textura aplastada: la cara lateral enseña **la mitad inferior del tile**.
+- La losa doble (43) es un cubo entero; la de media altura (44) es la única con `an = false`.
+  `c()` y `a()` devuelven `an`: la de media altura se choca pero **no bloquea la luz**.
+- Apilado (`p.a`): si se pone una losa de media altura donde ya hay otra (o sobre otra), pasa a
+  losa doble y no se coloca un bloque encima.
+- En el port: `tiles::altura` da 1,0/0,5, `Nivel::cubes` recorta la caja de colisión y
+  `mesh::construir_filtrado` escala la altura del cubo y la V de los lados, con el culling por
+  alturas (un cubo junto a una losa deja ver su mitad).
+
+## 3. La TNT
+
+- El bloque es `j`, id 46. `Tile.destroy` (la variante con `ParticleEngine`) crea un `PrimedTnt`
+  en el centro: **golpear la TNT la enciende**. El bloque desaparece y no suelta objeto.
+- `PrimedTnt` (item/PrimedTnt.class): caja de 0,98 (`heightOffset` 0,49), `life = 40` ticks,
+  gravedad 0,04, roce 0,98 y en el suelo 0,7 horizontal con `yd *= -0,5`. Cada tick suelta una
+  `SmokeParticle` en `y+0,6`.
+- Al llegar a cero: `Level.explode(null, x, y, z, 4)`. Es la misma explosión del creeper (radio 4,
+  daño `(1-d/4)·15+1`, 30 % de drop) más **100 `TerrainParticle` con la textura de TNT**. El port
+  reutiliza su `explotar` y añade esas 100 partículas.
+- `Level.explode` llama a `Tile.f` de cada bloque roto; en `j` eso crea otra `PrimedTnt`: por eso
+  la TNT **encadena**. El port lo hace en el bucle de bloques de `explotar` y suma las nuevas al
+  vector tras el tick (si no, se perdían).
+- `PrimedTnt.render` dibuja el cubo con alfa parpadeante (0,4; 0,6 con `life <= 16`; 0,9 con
+  `life <= 2`). El pipeline de partículas del port no lleva alfa por vértice, así que **el cubo se
+  dibuja opaco**: es la diferencia consciente de esta pasada.
+
+## 4. Estado en el port
+
+- `tiles.rs`: 42, 43, 44, 45, 46, 47 y 48 con texturas, durezas, nombres y `pintable_027`.
+- `mesh.rs`: losas a media altura y culling por altura; `level.rs`: caja de 0,5.
+- `tnt.rs`: entidad con la física del jar, la mecha y el cubo.
+- `juego.rs`: encendido al romper, tick/render, explosión con 100 partículas y cadena, apilado de
+  losas y paleta de pruebas (B) con los bloques nuevos.
+- `classic027` arranca con el atlas de `c0.27_st` y el título `0.27   SURVIVAL TEST`.
+
+Pendiente: la araña (`mob/Spider`, `JumpAttackAI`, modelo `d/l` y `mob/spider.png`), las partículas
+nuevas (`SmokeParticle`, `TerrainParticle`, `WaterDropParticle`), `rain.png` y el parpadeo alfa de
+la TNT. La paleta con B es una ayuda de pruebas del port: el jar de 0.27 no tiene inventario.

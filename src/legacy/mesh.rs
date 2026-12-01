@@ -176,12 +176,27 @@ fn construir_filtrado(
                     }
                     continue;
                 }
+                // 0.27: las losas dibujan su cubo con la altura de su caja, como
+                // `Tile.render` (que usa ah/ak) y recortan la UV de los lados.
+                let alto = tiles::altura(id);
                 for (dx, dy, dz, cara, esquinas) in CARAS.iter() {
                     let nx = x as i32 + dx;
                     let ny = y as i32 + dy;
                     let nz = z as i32 + dz;
                     if nivel.is_solid(nx, ny, nz) {
-                        continue;
+                        let alto_vecino = tiles::altura(nivel.get(nx, ny, nz));
+                        let oculta = match *cara {
+                            // La cara de arriba solo queda tapada si esta a 1,0.
+                            1 => alto >= 1.0,
+                            // La de abajo siempre apoya en el bloque de abajo.
+                            0 => true,
+                            // Los lados solo se ocultan entre bloques de la misma
+                            // altura; un cubo junto a una losa deja ver su mitad.
+                            _ => alto_vecino == alto,
+                        };
+                        if oculta {
+                            continue;
+                        }
                     }
                     // Dos bloques del mismo liquido no dibujan la cara que los
                     // separa; si no, el oceano seria una pila de paredes azules.
@@ -213,9 +228,16 @@ fn construir_filtrado(
                     };
                     let base = verts.len() as u32;
                     for e in esquinas.iter() {
+                        // En los lados la UV baja solo la parte de textura que
+                        // ocupa la caja (0,5 en la losa); arriba/abajo, entera.
+                        let vv = if *cara >= 2 { e[4] * alto } else { e[4] };
                         verts.push(Vertex {
-                            pos: [x as f32 + e[0], z as f32 + e[1], y as f32 + e[2]],
-                            uv: [u0 + e[3] * duv, v0 + e[4] * duv],
+                            pos: [
+                                x as f32 + e[0],
+                                z as f32 + e[1] * alto,
+                                y as f32 + e[2],
+                            ],
+                            uv: [u0 + e[3] * duv, v0 + vv * duv],
                             shade: factor,
                         });
                     }
@@ -266,6 +288,23 @@ mod tests {
         let (_, i1) = construir(&n, 0, 0, 1);
         assert_eq!(i0.len(), 5 * 6);
         assert_eq!(i1.len(), 6);
+    }
+
+    #[test]
+    fn la_losa_de_027_dibuja_medio_cubo_y_recorta_la_uv() {
+        let mut n = Nivel::nuevo_vacio(0, 256, 256, 64);
+        n.blocks[0] = tiles::LOSA_MITAD;
+        n.light[0] = 0;
+        let (verts, indices) = construir(&n, 0, 0, 0);
+        assert!(!verts.is_empty());
+        // La caja llega a 0,5: ninguna cara sube mas.
+        let max_z = verts.iter().map(|v| v.pos[1]).fold(0.0f32, f32::max);
+        assert!((max_z - 0.5).abs() < 1e-5, "max_z={max_z}");
+        // Los lados usan medio tile de alto (0,0312) y arriba/abajo el tile
+        // entero (0,0624). El vertice 0 es de la cara de abajo.
+        assert!((verts[0].uv[1] - 0.0624375).abs() < 1e-6);
+        assert!(verts.iter().any(|v| (v.uv[1] - 0.03121875).abs() < 1e-6));
+        assert_eq!(indices.len() % 6, 0);
     }
 
     #[test]

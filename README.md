@@ -81,6 +81,8 @@ pre-classics, the four private alphas and the first twenty Classics). **The six 
 | c0.0.23a | Escape opens an options menu for FPS, mouse inversion, render distance and sound; the last creative Classic |
 | 0.24_SURVIVAL_TEST | survival mode: 20 health, 20 arrows fired with Tab, creepers, pigs, skeletons and zombies, block and mob drops, a score, and death without respawn |
 | 0.25_SURVIVAL_TEST | saved worlds, faster mobs with longer sight, mob respawning, monsters fighting each other, purple skeleton arrows, pigs dropping mushrooms and the score always on screen |
+| 0.27_SURVIVAL_TEST | half-height slabs that stack into double slabs, primed TNT with its 40-tick fuse, chain explosions and the four new building blocks (iron, bricks, bookshelf, mossy cobblestone) |
+
 
 The four mc- builds, c0.0.3a, c0.0.9a, c0.0.10a, c0.0.12a, c0.0.12a_01, c0.0.12a_02,
 c0.0.13a, c0.0.14a, c0.0.15a, c0.0.15a_01, c0.0.15a_02, c0.0.16a, c0.0.16a_02,

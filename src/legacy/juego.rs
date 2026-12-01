@@ -10,6 +10,7 @@
 
 use super::item::Item;
 use super::level::Nivel;
+use super::tnt::Tnt;
 use super::mesh;
 use super::particula::{self, Particula};
 use super::tiles;
@@ -357,7 +358,16 @@ fn rand_gauss() -> f32 {
 
 /// 0.24 y 0.25 Survival Test: salud, flechas, mobs hostiles, muerte y puntos.
 fn es_supervivencia(version: &str) -> bool {
-    matches!(version, "0.24_SURVIVAL_TEST" | "0.25_SURVIVAL_TEST")
+    matches!(
+        version,
+        "0.24_SURVIVAL_TEST" | "0.25_SURVIVAL_TEST" | "0.27_SURVIVAL_TEST"
+    )
+}
+
+/// 0.27 SURVIVAL TEST: losas, TNT, hierro, ladrillos, libreria y adoquin con
+/// musgo. La paleta de pruebas se activa con B, como la de 0.0.20a.
+fn es_027(version: &str) -> bool {
+    version == "0.27_SURVIVAL_TEST"
 }
 
 /// 0.0.21a sube el alcance de construccion a 5 bloques; 0.24 lo baja a 4.
@@ -393,6 +403,9 @@ fn titulo_hud(version: &'static str) -> &'static str {
         "c0.0.23a" => "0.0.23a_01",
         "0.24_SURVIVAL_TEST" => "0.24_SURVIVAL_TEST_03",
         "0.25_SURVIVAL_TEST" => "0.25_05   SURVIVAL TEST",
+        // El jar de 0.27 imprime "Minecraft 0.27   SURVIVAL TEST" y la esquina
+        // lleva "0.27   SURVIVAL TEST" (tres espacios, como 0.25).
+        "0.27_SURVIVAL_TEST" => "0.27   SURVIVAL TEST",
         // Las Classic se llaman c0.0.x en las carpetas del port, pero el jar
         // imprime 0.0.x. Los reuploads conservan su sufijo _01/_02/_03/_06.
         _ => version.strip_prefix('c').unwrap_or(version),
@@ -441,6 +454,22 @@ fn hotbar_019() -> [u8; 9] {
 /// Todos los bloques colocables de 0.0.20a, en el orden del inventario: los
 /// nueve clasicos, cristal/esponja/oro, las dieciseis telas, las plantas y las
 /// menas. El bedrock entra al final porque /solid lo desbloquea.
+/// Paleta de 0.27 para probar los bloques nuevos: la de 0.20a mas el hierro,
+/// las losas, los ladrillos, la TNT, la libreria y el adoquin con musgo.
+fn paleta_027() -> Vec<u8> {
+    let mut v = paleta_020();
+    v.extend([
+        tiles::HIERRO,
+        tiles::LOSA,
+        tiles::LOSA_MITAD,
+        tiles::LADRILLOS,
+        tiles::TNT,
+        tiles::LIBROS,
+        tiles::ADOQUIN_MUSGO,
+    ]);
+    v
+}
+
 fn paleta_020() -> Vec<u8> {
     let mut v = vec![
         tiles::PIEDRA,
@@ -903,6 +932,7 @@ struct App {
     zombis: Vec<Zombie>,
     particulas: Vec<Particula>,
     items: Vec<Item>,
+    tnts: Vec<Tnt>,
     keys: HashSet<String>,
     grabbed: bool,
     last: Instant,
@@ -1210,7 +1240,13 @@ impl App {
             }
         }
         let hotbar = if es_019a(version) { hotbar_019() } else { [0u8; 9] };
-        let inventario_ids = if es_020a(version) { paleta_020() } else { Vec::new() };
+        let inventario_ids = if es_020a(version) {
+            paleta_020()
+        } else if es_027(version) {
+            paleta_027()
+        } else {
+            Vec::new()
+        };
         let mut app = App {
             version,
             modo,
@@ -1238,6 +1274,7 @@ impl App {
             zombis,
             particulas: Vec::new(),
             items: Vec::new(),
+            tnts: Vec::new(),
             keys: HashSet::new(),
             grabbed: false,
             last: Instant::now(),
@@ -1352,6 +1389,43 @@ impl App {
                 app.hotbar_sel = 0;
                 app.sincronizar_barra();
             }
+        }
+        // 0.27: paleta de pruebas con los bloques nuevos. El jar no tiene
+        // inventario; se reutiliza el de 0.0.20a (B) para poder colocar TNT y
+        // losas sin teclas ni comandos inventados.
+        if es_027(version) && std::env::var_os("RD_SMOKE_VACIA").is_none() {
+            for id in [
+                tiles::HIERRO,
+                tiles::LOSA,
+                tiles::LOSA_MITAD,
+                tiles::LADRILLOS,
+                tiles::TNT,
+                tiles::LIBROS,
+                tiles::ADOQUIN_MUSGO,
+                tiles::ESPONJA,
+                tiles::CRISTAL,
+            ] {
+                if let Some(s) = app.inv_add(id) {
+                    app.inv_count[s] = 64;
+                }
+            }
+            app.hotbar_sel = 0;
+            app.sincronizar_barra();
+        }
+        // RD_SMOKE_027 monta delante de la camara una losa de media altura,
+        // una losa doble, ladrillos y una TNT encendida, para las capturas.
+        if std::env::var_os("RD_SMOKE_027").is_some() {
+            let (px, py) = (app.jugador.x, app.jugador.y);
+            let s = altura_superficie(&app.nivel, px - 2.0, py - 5.0) as i32;
+            app.nivel
+                .set((px - 4.0) as i32, (py - 5.0) as i32, s, tiles::LOSA_MITAD);
+            app.nivel
+                .set((px - 2.5) as i32, (py - 5.0) as i32, s, tiles::LOSA);
+            app.nivel
+                .set((px + 1.0) as i32, (py - 5.0) as i32, s, tiles::LADRILLOS);
+            app.tnts
+                .push(Tnt::new(px + 3.0, py - 8.0, s as f32 + 2.0));
+            println!("TNT x={:.1} y={:.1} z={:.1}", px + 3.0, py - 8.0, s as f32 + 2.0);
         }
         app
     }
@@ -2276,6 +2350,17 @@ impl App {
                     if id == tiles::AIRE || id == tiles::BEDROCK {
                         continue;
                     }
+                    // 0.27: Level.explode llama a Tile.f de cada bloque roto y
+                    // la TNT encendida crea otra PrimedTnt (reaccion en cadena).
+                    if id == tiles::TNT {
+                        self.nivel.set(bx, by, bz, tiles::AIRE);
+                        self.tnts.push(Tnt::new(
+                            bx as f32 + 0.5,
+                            by as f32 + 0.5,
+                            bz as f32 + 0.5,
+                        ));
+                        continue;
+                    }
                     // Level.explode: `Tile.a(this, x, y, z, 0.3f)`, es decir un
                     // 30 % de probabilidad y el mismo punto al azar del bloque.
                     if self.nivel.set(bx, by, bz, tiles::AIRE) && randf() < 0.3 {
@@ -2367,6 +2452,21 @@ impl App {
             let n = self.nivel.absorber_esponja(x, y, z);
             if n > 0 {
                 self.chat(format!("La esponja absorbe {n} bloques de agua."));
+                return true;
+            }
+        }
+        // 0.27: una losa de media altura sobre otra se convierte en la losa
+        // doble (p.a de p.class), tanto al apuntar al aire de encima como a la
+        // propia losa.
+        if id == tiles::LOSA_MITAD && es_027(self.version) {
+            if self.nivel.get(x, y, z) == tiles::LOSA_MITAD {
+                self.nivel.set(x, y, z, tiles::LOSA);
+                return true;
+            }
+            if self.nivel.get(x, y, z) == tiles::AIRE
+                && self.nivel.get(x, y, z - 1) == tiles::LOSA_MITAD
+            {
+                self.nivel.set(x, y, z - 1, tiles::LOSA);
                 return true;
             }
         }
@@ -2472,6 +2572,17 @@ impl App {
 
     fn romper(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.nivel.get(x, y, z);
+        // 0.27: golpear la TNT la enciende (Tile.destroy de j.class crea un
+        // PrimedTnt en el centro) y el bloque desaparece sin soltar nada.
+        if es_027(self.version) && id == tiles::TNT {
+            self.nivel.set(x, y, z, tiles::AIRE);
+            self.tnts.push(Tnt::new(
+                x as f32 + 0.5,
+                y as f32 + 0.5,
+                z as f32 + 0.5,
+            ));
+            return true;
+        }
         if es_020a(self.version) && id == tiles::BEDROCK {
             self.chat("El bedrock es irrompible desde 0.0.20a.".to_string());
             return false;
@@ -3051,7 +3162,7 @@ impl ApplicationHandler for App {
                 // 0.0.20a: B abre el inventario de bloques.
                 if state == ElementState::Pressed
                     && !repeat
-                    && es_020a(self.version)
+                    && (es_020a(self.version) || es_027(self.version))
                     && matches!(&logical_key, Key::Character(c) if c.eq_ignore_ascii_case("b"))
                 {
                     self.abrir_inventario();
@@ -3532,6 +3643,38 @@ impl ApplicationHandler for App {
             }
             self.items.retain(|it| !it.borrado);
             self.recoger_items();
+            // 0.27: la mecha de la TNT. Al llegar a cero explota en su centro y
+            // suelta 100 particulas de terreno con su propia textura.
+            let mut tnts = std::mem::take(&mut self.tnts);
+            let mut explotar = Vec::new();
+            for t in tnts.iter_mut() {
+                if t.tick(&self.nivel) {
+                    explotar.push((t.x, t.y, t.z));
+                }
+            }
+            for (x, y, z) in explotar {
+                self.explotar(x, y, z);
+                for _ in 0..100 {
+                    let gx = rand_gauss() * 4.0 / 4.0;
+                    let gy = rand_gauss() * 4.0 / 4.0;
+                    let gz = rand_gauss() * 4.0 / 4.0;
+                    let l = (gx * gx + gy * gy + gz * gz).sqrt().max(1e-4);
+                    self.particulas.push(Particula::new(
+                        x + gx,
+                        y + gy,
+                        z + gz,
+                        gx / l / l,
+                        gy / l / l,
+                        gz / l / l,
+                        tiles::textura_particula(tiles::TNT),
+                    ));
+                }
+            }
+            // `explotar` encadena TNT nuevas en self.tnts; se suman a las que
+            // venian del tick en vez de pisarlas.
+            tnts.extend(std::mem::take(&mut self.tnts));
+            tnts.retain(|t| !t.borrado);
+            self.tnts = tnts;
             // zombis y mobs de Survival Test
             self.golpe_t = (self.golpe_t - 1.0 / TPS).max(0.0);
             let mut i = 0;
@@ -3940,6 +4083,15 @@ impl ApplicationHandler for App {
             };
             it.vertices(a, false, lista);
             it.vertices(a, true, lista_b);
+        }
+        // TNT encendida: cubo de 0.98 con sus texturas, como PrimedTnt.render.
+        for t in &self.tnts {
+            let lista = if self.nivel.is_lit(t.x as i32, t.y as i32, t.z as i32) {
+                &mut pv
+            } else {
+                &mut pv_fondo
+            };
+            t.vertices(a, lista);
         }
 
         // Zombis con el modelo de la piel, separados por luz como el original:
@@ -4653,6 +4805,36 @@ mod tests {
         // retira 20 ticks despues (Skeleton$1.beforeRemove).
         app.before_remove(i);
         assert!(app.flechas >= antes + 4 && app.flechas <= antes + 9);
+    }
+
+    #[test]
+    fn la_tnt_de_027_se_enciende_al_romperla_y_la_losa_se_apila() {
+        let mut app = App::new("0.27_SURVIVAL_TEST", Modo::Clasico);
+        // TNT: golpearla la convierte en PrimedTnt y deja aire. Se limpia la
+        // columna para que no caiga grava encima y tape el hueco.
+        for z in 30..50 {
+            app.nivel.set(10, 10, z, tiles::AIRE);
+            app.nivel.set(12, 12, z, tiles::AIRE);
+        }
+        app.nivel.set(10, 10, 30, tiles::TNT);
+        assert!(app.romper(10, 10, 30));
+        assert_eq!(app.nivel.get(10, 10, 30), tiles::AIRE);
+        assert_eq!(app.tnts.len(), 1);
+        assert_eq!(app.tnts[0].life, crate::legacy::tnt::MECHA);
+        // La mecha baja y a los 40 ticks explota (aqui solo el contador).
+        let mut t = app.tnts.pop().unwrap();
+        for _ in 0..crate::legacy::tnt::MECHA {
+            let fin = t.tick(&app.nivel);
+            assert_eq!(fin, t.life <= 0);
+        }
+        assert!(t.borrado);
+        // Losa de media altura sobre losa de media altura -> losa doble.
+        app.nivel.set(12, 12, 30, tiles::LOSA_MITAD);
+        app.nivel.set(12, 12, 31, tiles::AIRE);
+        app.pintura = tiles::LOSA_MITAD;
+        assert!(app.colocar(12, 12, 31));
+        assert_eq!(app.nivel.get(12, 12, 30), tiles::LOSA);
+        assert_eq!(app.nivel.get(12, 12, 31), tiles::AIRE);
     }
 
     #[test]

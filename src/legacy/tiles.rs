@@ -60,6 +60,10 @@ pub const CHAMPINON_ROJO: u8 = 39;
 // musgo (el 41, el oro, ya existia como 19 en el port). Se conservan los
 // numeros de Java para que el guardado los escriba tal cual.
 pub const HIERRO: u8 = 42;
+/// 43 es la losa doble (cubo entero) y 44 la losa de media altura; el jar las
+/// crea con `new p(43, true)` y `new p(44, false)`.
+pub const LOSA: u8 = 43;
+pub const LOSA_MITAD: u8 = 44;
 pub const LADRILLOS: u8 = 45;
 pub const TNT: u8 = 46;
 pub const LIBROS: u8 = 47;
@@ -128,9 +132,12 @@ pub fn dureza(id: u8) -> i32 {
         LADRILLO | MADERA => 40,
         TRONCO => 50,
         MENA_ORO | MENA_HIERRO | MENA_CARBON | ORO | HIERRO => 60,
-        LADRILLOS => 40,
+        LADRILLOS | LOSA | LOSA_MITAD => 40,
         LIBROS => 30,
         ADOQUIN_MUSGO => 20,
+        // j.class no llama a a(SoundType,...): la TNT se rompe al primer golpe
+        // y ese golpe es el que enciende la mecha.
+        TNT => 0,
         BEDROCK | AGUA | LAVA => 2000,
         _ => 0,
     }
@@ -193,6 +200,17 @@ pub fn textura_en_atlas(id: u8, cara: usize, atlas014: bool, atlas025: bool) -> 
             _ => 39,
         },
         LADRILLOS => 7,
+        // p.class: las dos losas usan el 6 arriba/abajo y el 5 en los lados.
+        LOSA | LOSA_MITAD => match cara {
+            0 | 1 => 6,
+            _ => 5,
+        },
+        // j.class: 8 en los lados, 9 arriba y 10 abajo.
+        TNT => match cara {
+            0 => 10,
+            1 => 9,
+            _ => 8,
+        },
         // m.class: tablones arriba y abajo, libreria en los lados.
         LIBROS => match cara {
             0 | 1 => 4,
@@ -256,6 +274,8 @@ pub fn nombre(id: u8) -> &'static str {
         CHAMPINON_MARRON => "Seta marron",
         CHAMPINON_ROJO => "Seta roja",
         HIERRO => "Bloque de hierro",
+        LOSA => "Losa doble",
+        LOSA_MITAD => "Losa",
         LADRILLOS => "Ladrillos",
         TNT => "TNT",
         LIBROS => "Libreria",
@@ -316,11 +336,24 @@ pub fn pintable(id: u8) -> bool {
         )
 }
 
-/// Paleta de 0.27 SURVIVAL TEST: la de 0.25 mas los cuatro bloques cubicos
-/// que anadio el jar (hierro, ladrillos, libreria y adoquin con musgo). Las
-/// losas y la TNT entran cuando tengan su forma y su entidad.
+/// Altura de la caja del bloque (Tile.render dibuja el cubo con los limites
+/// `ag..al`). Todo es 1 salvo la losa de media altura.
+pub fn altura(id: u8) -> f32 {
+    if id == LOSA_MITAD {
+        0.5
+    } else {
+        1.0
+    }
+}
+
+/// Paleta de 0.27 SURVIVAL TEST: la de 0.25 mas los bloques que anadio el jar
+/// (hierro, las dos losas, ladrillos, TNT, libreria y adoquin con musgo).
 pub fn pintable_027(id: u8) -> bool {
-    pintable(id) || matches!(id, HIERRO | LADRILLOS | LIBROS | ADOQUIN_MUSGO)
+    pintable(id)
+        || matches!(
+            id,
+            HIERRO | LOSA | LOSA_MITAD | LADRILLOS | TNT | LIBROS | ADOQUIN_MUSGO
+        )
 }
 
 pub fn bloquea_luz(id: u8) -> bool {
@@ -331,6 +364,7 @@ pub fn bloquea_luz(id: u8) -> bool {
         && id != ARBUSTO
         && id != HOJAS
         && id != CRISTAL
+        && id != LOSA_MITAD
         && !es_planta(id)
         && !es_liquido(id)
 }
@@ -481,6 +515,21 @@ mod tests {
         assert!(pintable_027(HIERRO) && pintable_027(ADOQUIN_MUSGO));
         assert!(!pintable(HIERRO) && !pintable(ADOQUIN_MUSGO));
         assert!(solido(HIERRO) && bloquea_luz(LIBROS));
+        // Losas y TNT: texturas del jar, dureza 2,0 s y media altura solo la 44.
+        assert_eq!(textura_con(LOSA, 1, true), 6);
+        assert_eq!(textura_con(LOSA, 3, true), 5);
+        assert_eq!(textura_con(LOSA_MITAD, 1, true), 6);
+        assert_eq!(dureza(LOSA_MITAD), 40);
+        assert_eq!(altura(LOSA), 1.0);
+        assert_eq!(altura(LOSA_MITAD), 0.5);
+        assert_eq!(textura_con(TNT, 1, true), 9);
+        assert_eq!(textura_con(TNT, 0, true), 10);
+        assert_eq!(textura_con(TNT, 2, true), 8);
+        assert_eq!(dureza(TNT), 0);
+        // La losa de media altura se choca pero deja pasar la luz; la doble no.
+        assert!(solido(LOSA_MITAD) && !bloquea_luz(LOSA_MITAD));
+        assert!(bloquea_luz(LOSA));
+        assert!(pintable_027(LOSA) && pintable_027(TNT));
     }
 
     #[test]

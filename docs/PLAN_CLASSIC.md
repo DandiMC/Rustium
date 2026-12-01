@@ -40,10 +40,11 @@ nuevos. `o` es el líquido en flujo (ids 9/11), `p` la losa, `q` el césped que 
 bloques que la 0.25 ya tiene (y el port ya dibuja desde 0.0.20a). Lo nuevo de verdad son los ids
 42–48, la losa como única forma nueva y la TNT (id 46, texturas 8/9/10) con su entidad.
 
-Estado del port: ya están los datos de los cuatro cubos nuevos (42, 45, 47 y 48) con sus texturas,
-durezas y nombres del jar, y `pintable_027`; faltan las losas (forma de media altura), la TNT con
-su mecha, la araña y las partículas, y luego el bin y la entrada del launcher. Todo se puede leer
-del jar, sin inventar valores.
+Estado del port: los siete ids (42–48) están en `tiles.rs`; las losas tienen caja de 0,5 en malla y
+colisión y se apilan; la TNT enciende al golpe, arde 40 ticks, explota con radio 4 y encadena; y
+`classic027` arranca con la paleta de pruebas (B). Faltan la araña (`Spider`/`JumpAttackAI`), las
+partículas nuevas, `rain.png` y el parpadeo alfa de la TNT. Detalle y líneas en
+`docs/ANALISIS_0.27.md`. Todo se puede leer del jar, sin inventar valores.
 
 ## 4. Orden propuesto
 

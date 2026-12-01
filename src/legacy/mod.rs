@@ -11,4 +11,5 @@ pub mod mesh;
 pub mod particula;
 pub mod perlin;
 pub mod tiles;
+pub mod tnt;
 
