@@ -237,10 +237,12 @@ impl GameVersion {
         )
     }
 
-    /// Classic y Survival son las familias aproximadas. Las preclasicas quedan
-    /// fuera de beta: su careo y sus texturas ya se validaron.
+    /// Classic is the approximate family. The pre-classics stay out of beta
+    /// (1:1 block already compared) and so do the Survival builds: their
+    /// models, AI, HUD, mining and sky were audited against the 0.25 jar, and
+    /// the only deliberate addition is the port's six-mob spawn.
     fn beta(self) -> bool {
-        !self.preclassic()
+        !self.preclassic() && !matches!(self, GameVersion::C0024 | GameVersion::C0025)
     }
 
     /// Builds whose 2009 jar is not archived. The launcher labels their
@@ -424,11 +426,11 @@ fn version_display(v: GameVersion) -> String {
 /// Survival son las familias reconstruidas y aproximadas.
 fn beta_note(l: Lang) -> &'static str {
     match l {
-        Lang::En => "Classic and Survival are BETA: reconstructions from the wiki, with textures, physics, AI, sound and UI that can differ from 2009. The six pre-classic builds are not in beta: that is the 1:1 block already compared against the original.",
-        Lang::Es => "Classic y Survival están en BETA: reconstrucciones desde la wiki, con texturas, físicas, IA, sonido e interfaz que pueden diferir de 2009. Las seis preclásicas no están en beta: son el bloque 1:1 ya careado contra el original.",
-        Lang::Pt => "Classic e Survival estão em BETA: reconstruções a partir da wiki, com texturas, física, IA, som e interface que podem diferir de 2009. As seis pré-clássicas não estão em beta: são o bloco 1:1 já comparado com o original.",
-        Lang::Fr => "Classic et Survival sont en BÊTA : reconstructions depuis le wiki, avec des textures, une physique, une IA, un son et une interface qui peuvent différer de 2009. Les six pré-classiques ne sont pas en bêta : c'est le bloc 1:1 déjà comparé à l'original.",
-        Lang::De => "Classic und Survival sind BETA: Rekonstruktionen aus dem Wiki, bei denen Texturen, Physik, KI, Sound und UI von 2009 abweichen können. Die sechs Pre-Classic-Builds sind nicht in Beta: Das ist der bereits gegen das Original geprüfte 1:1-Block.",
+        Lang::En => "Classic is BETA: reconstructions from the wiki, with textures, physics, AI, sound and UI that can differ from 2009. The six pre-classic builds and the two Survival Test builds are not in beta: the pre-classics are the 1:1 block already compared, and Survival was audited against the 0.25 jar (the port only adds its six-mob spawn).",
+        Lang::Es => "Classic está en BETA: reconstrucciones desde la wiki, con texturas, físicas, IA, sonido e interfaz que pueden diferir de 2009. Las seis preclásicas y las dos Survival Test no están en beta: las primeras son el bloque 1:1 ya careado, y Survival se auditó contra el jar de 0.25 (el port solo añade su spawn de seis mobs).",
+        Lang::Pt => "Classic está em BETA: reconstruções a partir da wiki, com texturas, física, IA, som e interface que podem diferir de 2009. As seis pré-clássicas e as duas Survival Test não estão em beta: as primeiras são o bloco 1:1 já comparado, e Survival foi auditado contra o jar de 0.25 (o port só acrescenta o seu spawn de seis mobs).",
+        Lang::Fr => "Classic est en BÊTA : reconstructions depuis le wiki, avec des textures, une physique, une IA, un son et une interface qui peuvent différer de 2009. Les six pré-classiques et les deux Survival Test ne sont pas en bêta : les premières sont le bloc 1:1 déjà comparé, et Survival a été audité contre le jar 0.25 (le port n'ajoute que son spawn de six mobs).",
+        Lang::De => "Classic ist BETA: Rekonstruktionen aus dem Wiki, bei denen Texturen, Physik, KI, Sound und UI von 2009 abweichen können. Die sechs Pre-Classic-Builds und die beiden Survival-Test-Builds sind nicht in Beta: Erstere sind der bereits geprüfte 1:1-Block, und Survival wurde gegen das 0.25-Jar geprüft (der Port fügt nur seinen Sechs-Mobs-Spawn hinzu).",
     }
 }
 
@@ -978,7 +980,6 @@ struct UiTexts {
     version_label: &'static str,
     language_label: &'static str,
     folder: &'static str,
-    tab_home: &'static str,
     tab_news: &'static str,
     n1_title: &'static str,
     n1_date: &'static str,
@@ -2123,7 +2124,6 @@ fn ui_texts(l: Lang) -> UiTexts {
             version_label: "Launcher version",
             language_label: "LANGUAGE",
             folder: "Open folder",
-            tab_home: "Home",
             tab_news: "News",
             n1_title: "Rustium is now available",
             n1_short: "The launcher and the first Minecraft version are ready, with no account and nothing downloaded from Mojang.",
@@ -2202,7 +2202,6 @@ fn ui_texts(l: Lang) -> UiTexts {
             version_label: "Versión de Launcher",
             language_label: "IDIOMA",
             folder: "Abrir carpeta",
-            tab_home: "Inicio",
             tab_news: "Novedades",
             n1_title: "¡Rustium ya está disponible!",
             n1_short: "El launcher y la primera versión de Minecraft ya funcionan, sin cuenta y sin descargar nada de Mojang.",
@@ -2281,7 +2280,6 @@ fn ui_texts(l: Lang) -> UiTexts {
             version_label: "Versão do Launcher",
             language_label: "IDIOMA",
             folder: "Abrir pasta",
-            tab_home: "Início",
             tab_news: "Novidades",
             n1_title: "O Rustium já está disponível!",
             n1_short: "O launcher e a primeira versão de Minecraft já funcionam, sem conta e sem descarregar nada da Mojang.",
@@ -2360,7 +2358,6 @@ fn ui_texts(l: Lang) -> UiTexts {
             version_label: "Version du launcher",
             language_label: "LANGUE",
             folder: "Ouvrir le dossier",
-            tab_home: "Accueil",
             tab_news: "Nouveautés",
             n1_title: "Rustium est maintenant disponible !",
             n1_short: "Le launcher et la première version de Minecraft fonctionnent, sans compte et sans rien télécharger de Mojang.",
@@ -2439,7 +2436,6 @@ fn ui_texts(l: Lang) -> UiTexts {
             version_label: "Launcher-Version",
             language_label: "SPRACHE",
             folder: "Ordner öffnen",
-            tab_home: "Start",
             tab_news: "Neuigkeiten",
             n1_title: "Rustium ist jetzt verfügbar!",
             n1_short: "Der Launcher und die erste Minecraft-Version funktionieren, ohne Konto und ohne Download von Mojang.",
@@ -4866,36 +4862,35 @@ mod ui {
         }
     }
 
-    fn tab_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
-        let ctx = ui.ctx().clone();
-        // Width from the label, so no language runs out of its pill.
-        let probe = ctx.fonts(|f| f.layout_no_wrap(text.to_owned(), display(16.0), TEXT));
-        let width = (probe.size().x + 36.0).max(88.0);
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
-        let a = ctx.animate_bool_with_time(resp.id.with("on"), active, 0.16);
-        let h = ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
-        let idle = mix(
-            Color32::from_rgba_unmultiplied(255, 255, 255, 14),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 30),
-            h,
-        );
-        let fill = mix(idle, MAGENTA, a);
-        let stroke = mix(
-            mix(EDGE, Color32::from_rgba_unmultiplied(255, 61, 146, 140), h),
-            MAGENTA,
-            a,
-        );
-        let color = mix(mix(TEXT, Color32::WHITE, h), Color32::from_rgb(24, 10, 20), a);
+    /// One row of the rail navigation, the Minecraft Launcher shape: a label,
+    /// a filled active row and a gold marker on its left edge.
+    fn nav_item(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 34.0), egui::Sense::click());
         let p = ui.painter();
-        p.rect(
-            rect,
-            11.0,
-            fill,
-            egui::Stroke::new(1.0_f32, stroke),
-            egui::StrokeKind::Inside,
+        if active {
+            p.rect_filled(rect, egui::CornerRadius::same(8), SELECTED);
+        } else if resp.hovered() {
+            p.rect_filled(rect, egui::CornerRadius::same(8), GLASS);
+        }
+        if active {
+            let bar = egui::Rect::from_min_size(
+                rect.min + egui::vec2(0.0, 9.0),
+                egui::vec2(3.0, 16.0),
+            );
+            p.rect_filled(bar, egui::CornerRadius::same(2), AMBER);
+        }
+        p.text(
+            rect.min + egui::vec2(16.0, 17.0),
+            egui::Align2::LEFT_CENTER,
+            text,
+            display(14.0),
+            if active {
+                Color32::from_rgb(255, 250, 252)
+            } else {
+                SOFT
+            },
         );
-        let galley = p.layout_no_wrap(text.to_owned(), display(16.0), color);
-        p.galley(rect.center() - galley.size() * 0.5, galley, color);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
@@ -6011,6 +6006,38 @@ mod ui {
             });
             ui.add_space(GAP_L);
 
+            // Navigation lives in the rail, as in the Minecraft Launcher; the
+            // content keeps the full width for the selected page.
+            let mut go: Option<Tab> = None;
+            if nav_item(ui, t.play, self.tab == Tab::Home).clicked() {
+                go = Some(Tab::Home);
+            }
+            ui.add_space(2.0);
+            if nav_item(ui, u.tab_news, self.tab == Tab::News).clicked() {
+                go = Some(Tab::News);
+            }
+            ui.add_space(2.0);
+            if nav_item(ui, u.tab_worlds, self.tab == Tab::Worlds).clicked() {
+                go = Some(Tab::Worlds);
+            }
+            ui.add_space(2.0);
+            if nav_item(ui, u.tab_shots, self.tab == Tab::Shots).clicked() {
+                go = Some(Tab::Shots);
+            }
+            if let Some(dest) = go {
+                self.tab = dest;
+                self.show_new = false;
+                self.show = None;
+                if dest == Tab::Worlds {
+                    self.confirm_delete = None;
+                    self.refresh_worlds();
+                }
+                if dest == Tab::Shots {
+                    self.refresh_shots();
+                }
+            }
+            ui.add_space(GAP_M);
+
             let mut nuevo = false;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(u.sidebar_instances).size(10.5).color(MUTED).strong());
@@ -6644,42 +6671,14 @@ mod ui {
                     egui::Frame::NONE
                         .inner_margin(egui::Margin { left: 30, right: 30, top: 22, bottom: 16 })
                         .show(ui, |ui| {
-                            // ---- tabs
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = GAP_XS;
-                                if tab_button(ui, u.tab_home, tab == Tab::Home).clicked() {
-                                    self.tab = Tab::Home;
-                                    // Leaving the tab closes whatever panel was open,
-                                    // so nothing follows the user around.
-                                    self.show = None;
-                                }
-                                if tab_button(ui, u.tab_news, tab == Tab::News).clicked() {
-                                    self.tab = Tab::News;
-                                    self.show = None;
-                                }
-                                if tab_button(ui, u.tab_worlds, tab == Tab::Worlds).clicked() {
-                                    self.tab = Tab::Worlds;
-                                    self.show = None;
-                                    self.confirm_delete = None;
-                                    self.refresh_worlds();
-                                }
-                                if tab_button(ui, u.tab_shots, tab == Tab::Shots).clicked() {
-                                    self.tab = Tab::Shots;
-                                    self.show = None;
-                                    self.refresh_shots();
-                                }
-                            });
-                            ui.add_space(GAP_M);
-
                             // One page heading for every tab. The brand is already
                             // in the rail, so the old repeated "Rustium" title is
                             // gone; the space goes to the content instead.
                             let heading = match tab {
-                                Tab::Home => self
-                                    .instances
-                                    .get(self.sel)
-                                    .map(|inst| instance_title(self.lang, &inst.name, inst.game))
-                                    .unwrap_or_else(|| "Rustium".to_string()),
+                                // The page is the play tab; the instance name
+                                // lives in the card below, so it is not repeated
+                                // here.
+                                Tab::Home => t.play.to_string(),
                                 Tab::News => u.tab_news.to_string(),
                                 Tab::Worlds => u.worlds_title.to_string(),
                                 Tab::Shots => u.shots_title.to_string(),
@@ -6791,14 +6790,63 @@ mod ui {
                                 // Gestalt: la accion principal va sola y las
                                 // herramientas forman su propio grupo, mas cerca
                                 // entre si que de Play.
-                                ui.horizontal(|ui| {
-                                    if hero_button(ui, t.play, 190.0, 54.0, !busy).clicked() {
-                                        self.play();
-                                    }
-                                    if busy {
-                                        ui.add_space(GAP_S);
-                                        ui.spinner();
-                                    }
+                                // The selected build gets its own card: name,
+                                // version and readiness on the left, the action on
+                                // the right, like the launcher's play tab.
+                                let (h_name, h_ver, h_ready) = self
+                                    .instances
+                                    .get(self.sel)
+                                    .map(|inst| {
+                                        (
+                                            instance_title(self.lang, &inst.name, inst.game),
+                                            version_display(inst.game).to_string(),
+                                            if have {
+                                                u.instance_ready
+                                            } else {
+                                                u.instance_replacement
+                                            },
+                                        )
+                                    })
+                                    .unwrap_or_else(|| ("Rustium".to_string(), String::new(), ""));
+                                panel(ui, content_w, egui::vec2(20.0, 16.0), |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(&h_ver)
+                                                    .size(26.0)
+                                                    .strong()
+                                                    .color(TEXT),
+                                            );
+                                            ui.label(
+                                                RichText::new(&h_name).size(13.0).color(SOFT),
+                                            );
+                                            let dot = if have { GREEN } else { AMBER };
+                                            ui.horizontal(|ui| {
+                                                let (r, _) = ui.allocate_exact_size(
+                                                    egui::vec2(8.0, 8.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(r.center(), 3.5, dot);
+                                                ui.label(
+                                                    RichText::new(h_ready).size(11.5).color(dot),
+                                                );
+                                            });
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if busy {
+                                                    ui.spinner();
+                                                    ui.add_space(GAP_S);
+                                                }
+                                                if hero_button(ui, t.play, 200.0, 56.0, !busy)
+                                                    .clicked()
+                                                {
+                                                    self.play();
+                                                }
+                                            },
+                                        );
+                                    });
                                 });
                                 ui.add_space(GAP_M);
                                 ui.horizontal_wrapped(|ui| {
@@ -8176,15 +8224,27 @@ mod tests {
     }
 
     #[test]
-    fn preclassics_are_the_1to1_block_and_classics_are_beta() {
+    fn preclassics_and_survival_have_no_beta_badge() {
         for v in GameVersion::ALL {
             let label = version_display(v);
-            if v.preclassic() {
-                assert!(!label.contains("BETA") && !label.contains("REC"));
+            let out_of_beta = v.preclassic() || matches!(v, GameVersion::C0024 | GameVersion::C0025);
+            if out_of_beta {
+                assert!(!label.contains("BETA"), "{} is still BETA", v.id());
             } else {
                 assert!(label.ends_with("BETA"), "{} is missing BETA", v.id());
             }
+            if v.preclassic() {
+                assert!(!label.contains("REC"));
+            }
         }
+        // The Survival pair was audited against the 0.25 jar, so neither is BETA.
+        // 0.24's jar is not archived, so it keeps the REC marker; 0.25's is the
+        // jar's own name with no badge at all.
+        assert_eq!(
+            version_display(GameVersion::C0024),
+            format!("{}  ·  REC", GameVersion::C0024.id())
+        );
+        assert_eq!(version_display(GameVersion::C0025), GameVersion::C0025.id());
         assert_eq!(version_display(GameVersion::Rd132211), "rd-132211");
         assert_eq!(version_display(GameVersion::Rd20090515), "rd-20090515");
         for l in [Lang::En, Lang::Es, Lang::Pt, Lang::Fr, Lang::De] {

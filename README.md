@@ -10,7 +10,7 @@ and, if there is none, draws its own.
 
 *[Leer en español](README.es.md)*
 
-> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic and Survival are beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
+> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic is beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. The two Survival Test builds are no longer beta: their models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, and the only deliberate addition left is the port's six-mob spawn. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
 
 ## How it looks
 
@@ -38,7 +38,7 @@ You only need **the installer**: `Rustium-0.3.18-setup.exe`.
 ## The versions
 
 The picker above the Play button starts any of the thirty-nine builds (the six
-pre-classics, the four private alphas and the first twenty Classics). **The six pre-classics are the 1:1 block and do not carry BETA or REC**; Classic, Survival and the alphas are beta, and among those the builds without their original jar also carry **REC**:
+pre-classics, the four private alphas and the first twenty Classics). **The six pre-classics are the 1:1 block and do not carry BETA or REC**, and neither do the two Survival Test builds; Classic and the alphas are beta, and among those the builds without their original jar also carry **REC**:
 
 | build | what it brings |
 |---|---|
@@ -56,10 +56,10 @@ pre-classics, the four private alphas and the first twenty Classics). **The six 
 | c0.0.9a | reconstructed: build mode with the white overlay on all sides, fps counter, 640×480 and Escape quits |
 | c0.0.10a | reconstructed: like 0.0.9a, but Escape only releases the mouse |
 | c0.0.11a | the first Classic that survives: `NoiseMap` terrain with caves, an fps/chunk-update HUD and the paint mode the right button toggles |
-| c0.0.12a | reconstructed: water, lava and bedrock: an ocean around the islands, lava lakes and swimming; only 1/2/3/4/6 select blocks, as in the archived build |
-| c0.0.12a_01 | reconstructed: like 0.0.12a, with mobs resetting on a new level |
-| c0.0.12a_02 | reconstructed: the performance improvement of 0.0.12a, with no gameplay changes |
-| c0.0.12a_03 | the archived 0.0.12a reupload: saving and performance fixes |
+| c0.0.12a | reconstructed: water, lava and bedrock: an ocean around the islands, lava lakes and swimming, opening at 640×480 with the thin orange mist under lava; only 1/2/3/4/6 select blocks, as in the archived build |
+| c0.0.12a_01 | reconstructed: like 0.0.12a, at 640×480 and with the same thin orange mist under lava, plus mobs resetting on a new level |
+| c0.0.12a_02 | reconstructed: the performance improvement of 0.0.12a, with no gameplay changes; opens at 640×480 with the thin orange mist under lava |
+| c0.0.12a_03 | the archived 0.0.12a reupload: saving and performance fixes; opens at 640×480 and its jar is where the thin orange mist under lava comes from |
 | c0.0.13a | reconstructed from the archived development build: 854×480, the 0.0.11a jump, 13a water/lava physics, blue/red fog and the flat 32×512×64 world with caves and underground lava |
 | c0.0.13a_03 | official and archived: 854×480, no lava lakes above sea level and no natural mobs |
 | c0.0.14a | reconstructed: sand, gravel and the three ores, trees of logs and leaves, sand and gravel fall, clouds, linear blue fog, a nine-slot block palette and the 0.0.14a atlas |

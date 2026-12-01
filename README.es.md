@@ -10,7 +10,7 @@ y, si no hay ninguna, dibuja las suyas.
 
 *[Read in English](README.md)*
 
-> **Aviso: port experimental y beta.** Las seis preclásicas (rd-131655 a rd-161348) son el bloque 1:1 ya careado contra el original, y el launcher no las marca como beta. Classic y Survival están en beta: las marcadas **REC** se reconstruyeron desde la wiki y todas usan el motor del port, así que hay geometría, física, IA, sonido e interfaz inventados o simplificados. Las texturas de bloque no están redibujadas: se leen del `terrain.png` del jar de cada versión, así que una build sin su jar instalado cae en un atlas prestado o de reemplazo. Usa las builds beta para probar y comparar, no como referencia del original. La auditoría honesta, build por build, está en **[docs/COMPARACION.md](docs/COMPARACION.md)**.
+> **Aviso: port experimental y beta.** Las seis preclásicas (rd-131655 a rd-161348) son el bloque 1:1 ya careado contra el original, y el launcher no las marca como beta. Classic está en beta: las marcadas **REC** se reconstruyeron desde la wiki y todas usan el motor del port, así que hay geometría, física, IA, sonido e interfaz inventados o simplificados. Las dos Survival Test ya no están en beta: sus modelos, IA, HUD, minado, cielo y peleas entre mobs se auditaron contra el jar de 0.25, y el único añadido deliberado que queda es el spawn de seis mobs del port. Las texturas de bloque no están redibujadas: se leen del `terrain.png` del jar de cada versión, así que una build sin su jar instalado cae en un atlas prestado o de reemplazo. Usa las builds beta para probar y comparar, no como referencia del original. La auditoría honesta, build por build, está en **[docs/COMPARACION.md](docs/COMPARACION.md)**.
 
 ## Cómo es
 
@@ -38,7 +38,7 @@ Solo hace falta **el instalador**: `Rustium-0.3.18-setup.exe`.
 ## Las versiones
 
 El selector encima de «Jugar» arranca cualquiera de las treinta y nueve versiones (las seis
-pre-clásicas, las cuatro alpha privadas y las veinte primeras Classic). **Las seis preclásicas son el bloque 1:1 y no llevan BETA ni REC**; Classic, Survival y las alpha sí están en beta, y entre esas las que no conservan su jar original llevan además **REC**:
+pre-clásicas, las cuatro alpha privadas y las veinte primeras Classic). **Las seis preclásicas son el bloque 1:1 y no llevan BETA ni REC**, y las dos Survival Test tampoco; Classic y las alpha sí están en beta, y entre esas las que no conservan su jar original llevan además **REC**:
 
 | versión | qué trae |
 |---|---|
@@ -56,10 +56,10 @@ pre-clásicas, las cuatro alpha privadas y las veinte primeras Classic). **Las s
 | c0.0.9a | reconstruida: el modo construir con el velo blanco por las seis caras, contador de fps, a 640×480 y Escape cierra |
 | c0.0.10a | reconstruida: igual que 0.0.9a pero Escape solo suelta el ratón |
 | c0.0.11a | la primera Classic conservada: terreno con cuevas de `NoiseMap`, HUD con fps y chunk updates, y el modo pintar que cambia con el botón derecho |
-| c0.0.12a | reconstruida: agua, lava y bedrock: océano alrededor de las islas, lagos de lava y natación; solo 1/2/3/4/6 seleccionan bloques, como en la build archivada |
-| c0.0.12a_01 | reconstruida: como 0.0.12a, con el reinicio de mobs al crear un nivel |
-| c0.0.12a_02 | reconstruida: la mejora de rendimiento de 0.0.12a, sin cambios de juego |
-| c0.0.12a_03 | el reupload archivado de 0.0.12a: correcciones de guardado y rendimiento |
+| c0.0.12a | reconstruida: agua, lava y bedrock: océano alrededor de las islas, lagos de lava y natación, a 640×480 y con la niebla fina y naranja bajo la lava; solo 1/2/3/4/6 seleccionan bloques, como en la build archivada |
+| c0.0.12a_01 | reconstruida: como 0.0.12a, a 640×480 y con la misma niebla fina y naranja bajo la lava, más el reinicio de mobs al crear un nivel |
+| c0.0.12a_02 | reconstruida: la mejora de rendimiento de 0.0.12a, sin cambios de juego; abre a 640×480 y con la niebla fina y naranja bajo la lava |
+| c0.0.12a_03 | el reupload archivado de 0.0.12a: correcciones de guardado y rendimiento; abre a 640×480 y de su jar salen la niebla fina y naranja bajo la lava |
 | c0.0.13a | reconstruida a partir de la build de desarrollo archivada: 854×480, salto de 0.0.11a, física de agua/lava, niebla azul/roja y el mundo plano de 32×512×64 con cuevas y lava subterránea |
 | c0.0.13a_03 | oficial y archivada: 854×480, sin lagos de lava sobre el nivel del mar y sin mobs naturales |
 | c0.0.14a | reconstruida: arena, grava y las tres menas, árboles de tronco y hojas, arena y grava que caen, nubes, niebla lineal azul, paleta de nueve bloques y el atlas de 0.0.14a |
