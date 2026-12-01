@@ -977,7 +977,6 @@ struct UiTexts {
     deleted: &'static str,
     version_label: &'static str,
     language_label: &'static str,
-    news_shortcut: &'static str,
     folder: &'static str,
     tab_home: &'static str,
     tab_news: &'static str,
@@ -2123,7 +2122,6 @@ fn ui_texts(l: Lang) -> UiTexts {
             deleted: "World deleted.",
             version_label: "Launcher version",
             language_label: "LANGUAGE",
-            news_shortcut: "What's new",
             folder: "Open folder",
             tab_home: "Home",
             tab_news: "News",
@@ -2203,7 +2201,6 @@ fn ui_texts(l: Lang) -> UiTexts {
             deleted: "Mundo borrado.",
             version_label: "Versión de Launcher",
             language_label: "IDIOMA",
-            news_shortcut: "Novedades",
             folder: "Abrir carpeta",
             tab_home: "Inicio",
             tab_news: "Novedades",
@@ -2283,7 +2280,6 @@ fn ui_texts(l: Lang) -> UiTexts {
             deleted: "Mundo apagado.",
             version_label: "Versão do Launcher",
             language_label: "IDIOMA",
-            news_shortcut: "Novidades",
             folder: "Abrir pasta",
             tab_home: "Início",
             tab_news: "Novidades",
@@ -2363,7 +2359,6 @@ fn ui_texts(l: Lang) -> UiTexts {
             deleted: "Monde supprimé.",
             version_label: "Version du launcher",
             language_label: "LANGUE",
-            news_shortcut: "Nouveautés",
             folder: "Ouvrir le dossier",
             tab_home: "Accueil",
             tab_news: "Nouveautés",
@@ -2443,7 +2438,6 @@ fn ui_texts(l: Lang) -> UiTexts {
             deleted: "Welt gelöscht.",
             version_label: "Launcher-Version",
             language_label: "SPRACHE",
-            news_shortcut: "Neuigkeiten",
             folder: "Ordner öffnen",
             tab_home: "Start",
             tab_news: "Neuigkeiten",
@@ -4074,16 +4068,21 @@ mod ui {
     use std::sync::Arc;
 
     // Palette: deep background, a slightly lighter rail, rounded cards on top.
-    const BG_TOP: Color32 = Color32::from_rgb(38, 18, 36);
-    const BG_BOTTOM: Color32 = Color32::from_rgb(10, 7, 13);
-    const RAIL: Color32 = Color32::from_rgb(24, 12, 24);
-    // Frosted panels: a whisper of white over the gradient.
-    const GLASS: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
-    const GLASS_HI: Color32 = Color32::from_rgba_premultiplied(40, 40, 40, 40);
-    const EDGE: Color32 = Color32::from_rgba_premultiplied(50, 50, 50, 50);
-    const SOFT: Color32 = Color32::from_rgb(190, 178, 192);
-    const MUTED: Color32 = Color32::from_rgb(140, 126, 144);
+    const BG_TOP: Color32 = Color32::from_rgb(34, 16, 33);
+    const BG_BOTTOM: Color32 = Color32::from_rgb(9, 6, 12);
+    const RAIL: Color32 = Color32::from_rgb(21, 11, 22);
+    // Frosted panels: enough white to read as a surface over the gradient. The
+    // first pass used 10 %, and the cards dissolved into the glow; figure and
+    // ground now separate without turning the window grey.
+    const GLASS: Color32 = Color32::from_rgba_premultiplied(42, 42, 42, 42);
+    const GLASS_HI: Color32 = Color32::from_rgba_premultiplied(58, 58, 58, 58);
+    const EDGE: Color32 = Color32::from_rgba_premultiplied(66, 66, 66, 66);
+    const SOFT: Color32 = Color32::from_rgb(200, 188, 202);
+    const MUTED: Color32 = Color32::from_rgb(158, 144, 162);
     const MAGENTA: Color32 = Color32::from_rgb(255, 61, 146);
+    // Rail width, shared by the panel and the backdrop so no window colour
+    // shows through where the two meet.
+    const RAIL_W: f32 = 250.0;
     const GREEN: Color32 = Color32::from_rgb(120, 220, 160);
     const AMBER: Color32 = Color32::from_rgb(240, 192, 102);
     const BLUE: Color32 = Color32::from_rgb(186, 168, 255);
@@ -4098,7 +4097,7 @@ mod ui {
     /// Radio unico de las cajas grandes: tarjetas, paneles y avisos. Que todas
     /// compartan esquina y borde las hace leerse como el mismo tipo de objeto.
     const RADIUS: u8 = 16;
-    const SELECTED: Color32 = Color32::from_rgb(52, 22, 43);
+    const SELECTED: Color32 = Color32::from_rgb(66, 27, 52);
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Tab {
@@ -4422,13 +4421,23 @@ mod ui {
         egui::FontId::new(quantised / ppp, egui::FontFamily::Name("pixel".into()))
     }
 
-    /// Window and taskbar icon: the pixel R, stored as raw RGBA so no image
-    /// decoder is needed.
+    /// Window and taskbar icon: the real logo tile, decoded from the PNG the
+    /// repo already ships, so the launcher no longer carries a second raw copy
+    /// of the same picture (1 MB) just for the icon.
     fn app_icon() -> egui::IconData {
-        let bytes: &[u8] = include_bytes!("../../assets/logo.rgba");
-        let w = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        let h = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-        egui::IconData { rgba: bytes[8..].to_vec(), width: w, height: h }
+        let bytes: &[u8] = include_bytes!("../../assets/logo_256.png");
+        if let Some(img) = png_color_image(bytes) {
+            let mut rgba = Vec::with_capacity(img.pixels.len() * 4);
+            for p in &img.pixels {
+                rgba.extend_from_slice(&[p.r(), p.g(), p.b(), p.a()]);
+            }
+            return egui::IconData {
+                rgba,
+                width: img.size[0] as u32,
+                height: img.size[1] as u32,
+            };
+        }
+        egui::IconData { rgba: vec![255, 255, 255, 255], width: 1, height: 1 }
     }
 
     fn load_fonts(ctx: &egui::Context) {
@@ -4532,7 +4541,11 @@ mod ui {
     }
 
     fn backdrop(ui: &egui::Ui) {
-        let r = ui.max_rect();
+        let mut r = ui.max_rect();
+        // The central panel starts a few points right of the rail; stretching
+        // the gradient back to the rail edge stops a black strip from showing
+        // between both panels.
+        r.min.x = r.min.x.min(ui.ctx().screen_rect().min.x + RAIL_W);
         let mut m = egui::Mesh::default();
         m.colored_vertex(r.left_top(), BG_TOP);
         m.colored_vertex(r.right_top(), Color32::from_rgb(28, 14, 30));
@@ -4540,7 +4553,11 @@ mod ui {
         m.colored_vertex(r.right_bottom(), BG_BOTTOM);
         m.add_triangle(0, 1, 2);
         m.add_triangle(1, 3, 2);
-        ui.painter().add(egui::Shape::Mesh(m.into()));
+        // The panel painter is clipped at its own left edge, a few points right
+        // of the rail; widening the clip is what lets the gradient reach it.
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(ui.ctx().screen_rect());
+        painter.add(egui::Shape::Mesh(m.into()));
         // Two glows so the background is not a flat gradient.
         glow(
             ui,
@@ -4670,18 +4687,36 @@ mod ui {
             egui::Stroke::new(1.0_f32, stroke),
             egui::StrokeKind::Inside,
         );
-        p.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            text,
-            display(17.0),
-            text_color,
-        );
+        // A long translation shrinks a little instead of running past the pill:
+        // the German and French labels are the ones that used to touch the edge.
+        let inner_w = (rect.width() - 22.0).max(24.0);
+        let mut size = 17.0_f32;
+        let galley = loop {
+            let g = p.layout_no_wrap(text.to_owned(), display(size), text_color);
+            if g.size().x <= inner_w || size <= 11.0 {
+                break g;
+            }
+            size = (size - 0.5).max(11.0);
+        };
+        p.galley(rect.center() - galley.size() * 0.5, galley, text_color);
         if enabled {
             resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
             resp
         }
+    }
+
+    /// One plain text link of the rail footer, with the full rail width as its
+    /// click target so the row does not stop at the last letter.
+    fn sidebar_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
+        let w = ui.available_width();
+        ui.add(
+            egui::Button::new(RichText::new(text).size(12.5).color(SOFT))
+                .fill(Color32::TRANSPARENT)
+                .corner_radius(6)
+                .min_size(egui::vec2(w, 22.0)),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
     fn field_label(ui: &mut egui::Ui, text: &str) {
@@ -4810,13 +4845,20 @@ mod ui {
             ),
             egui::StrokeKind::Inside,
         );
-        p.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            text,
-            display(24.0),
-            Color32::from_rgb(255, 250, 252),
-        );
+        let inner_w = (rect.width() - 36.0).max(40.0);
+        let mut size = 24.0_f32;
+        let galley = loop {
+            let g = p.layout_no_wrap(
+                text.to_owned(),
+                display(size),
+                Color32::from_rgb(255, 250, 252),
+            );
+            if g.size().x <= inner_w || size <= 14.0 {
+                break g;
+            }
+            size = (size - 0.5).max(14.0);
+        };
+        p.galley(rect.center() - galley.size() * 0.5, galley, Color32::WHITE);
         if enabled {
             resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
@@ -4825,8 +4867,11 @@ mod ui {
     }
 
     fn tab_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(96.0, 34.0), egui::Sense::click());
         let ctx = ui.ctx().clone();
+        // Width from the label, so no language runs out of its pill.
+        let probe = ctx.fonts(|f| f.layout_no_wrap(text.to_owned(), display(16.0), TEXT));
+        let width = (probe.size().x + 36.0).max(88.0);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
         let a = ctx.animate_bool_with_time(resp.id.with("on"), active, 0.16);
         let h = ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
         let idle = mix(
@@ -4849,13 +4894,8 @@ mod ui {
             egui::Stroke::new(1.0_f32, stroke),
             egui::StrokeKind::Inside,
         );
-        p.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            text,
-            display(16.0),
-            color,
-        );
+        let galley = p.layout_no_wrap(text.to_owned(), display(16.0), color);
+        p.galley(rect.center() - galley.size() * 0.5, galley, color);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
@@ -5957,10 +5997,19 @@ mod ui {
             let t = texts(self.lang);
             let u = ui_texts(self.lang);
 
-            ui.add_space(4.0);
-            pixel_text(ui, "RUSTIUM", 16.0, MAGENTA);
-            ui.label(RichText::new("RubyDung RS").size(12.0).color(MUTED));
-            ui.add_space(26.0);
+            // Brand: the same tile as the window icon, with the wordmark and
+            // the tagline as one block (proximity) so they read as a unit.
+            ui.add_space(GAP_XS);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP_S + 2.0;
+                brand_mark(ui, 34.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    pixel_text(ui, "RUSTIUM", 16.0, MAGENTA);
+                    ui.label(RichText::new("RubyDung RS").size(11.0).color(MUTED));
+                });
+            });
+            ui.add_space(GAP_L);
 
             let mut nuevo = false;
             ui.horizontal(|ui| {
@@ -5977,14 +6026,15 @@ mod ui {
                     }
                 });
             });
-            ui.add_space(8.0);
+            ui.add_space(GAP_S);
 
             // Every row is an instance: a version plus its own world and extras.
             let mut pick: Option<usize> = None;
-            // Room for the text menu, the language row and the version line,
-            // plus the divider that now separates them from the list.
-            const RAIL_FOOTER_H: f32 = 256.0;
-            let rail_h = (ui.available_height() - RAIL_FOOTER_H).max(120.0);
+            // Room the app menu at the foot needs (both links, the language row
+            // and the version line, plus the hairline). Only caps the list; the
+            // menu itself hugs the bottom edge on its own.
+            const RAIL_BOTTOM_H: f32 = 170.0;
+            let rail_h = (ui.available_height() - RAIL_BOTTOM_H).max(120.0);
             egui::ScrollArea::vertical()
                 .max_height(rail_h)
                 .auto_shrink([false, false])
@@ -6023,115 +6073,72 @@ mod ui {
                 self.select_instance(i);
             }
 
-            // The list used to run under the menu. A hairline and air make the
-            // break read as two groups: the instances, then the app menu.
-            ui.add_space(GAP_M);
-            let (rule, _) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), 1.0),
-                egui::Sense::hover(),
-            );
-            ui.painter().rect_filled(rule, 0.0, EDGE);
-            ui.add_space(GAP_M);
-
-            // Footer: reserved at the bottom so it never falls off a short window.
-            ui.add_space((ui.available_height() - (RAIL_FOOTER_H + 15.0)).max(0.0));
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(u.instance_options).size(12.5).color(SOFT))
-                        .fill(Color32::TRANSPARENT)
-                        .corner_radius(6),
-                )
-                .clicked()
-            {
-                self.show_new = false;
-                self.show_instance = true;
-            }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(u.tab_worlds).size(12.5).color(SOFT))
-                        .fill(Color32::TRANSPARENT)
-                        .corner_radius(6),
-                )
-                .clicked()
-            {
-                self.show_new = false;
-                self.tab = Tab::Worlds;
-                self.confirm_delete = None;
-                self.refresh_worlds();
-            }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(u.tab_shots).size(12.5).color(SOFT))
-                        .fill(Color32::TRANSPARENT)
-                        .corner_radius(6),
-                )
-                .clicked()
-            {
-                self.show_new = false;
-                self.tab = Tab::Shots;
-                self.refresh_shots();
-            }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(u.news_shortcut).size(12.5).color(SOFT))
-                        .fill(Color32::TRANSPARENT)
-                        .corner_radius(6),
-                )
-                .clicked()
-            {
-                self.show_new = false;
-                self.tab = Tab::News;
-            }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(t.legal_title).size(12.5).color(SOFT))
-                        .fill(Color32::TRANSPARENT)
-                        .corner_radius(6),
-                )
-                .clicked()
-            {
-                self.show = if self.show == Some(t.legal) { None } else { Some(t.legal) };
-            }
-            ui.add_space(8.0);
-            ui.label(RichText::new(u.language_label).size(10.5).color(MUTED));
-            ui.add_space(3.0);
-            let mut elegido = self.lang;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for l in Lang::ALL {
-                    let code = l.code().to_uppercase();
-                    if lang_pill(ui, &code, l == self.lang)
-                        .on_hover_text(l.name())
-                        .clicked()
-                    {
-                        elegido = l;
+            // App menu: two links, the language row and the version line, one
+            // group at the foot of the rail. Bottom-up so it hugs the bottom
+            // edge: no magic height and nothing clips on a short window. The
+            // hairline is this group's top edge instead of a floating rule.
+            ui.add_space(GAP_S);
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(
+                    RichText::new(format!("{} {VERSION}", u.version_label))
+                        .size(10.5)
+                        .color(MUTED),
+                );
+                ui.add_space(GAP_S);
+                let mut elegido = self.lang;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP_XS;
+                    for l in Lang::ALL {
+                        let code = l.code().to_uppercase();
+                        if lang_pill(ui, &code, l == self.lang)
+                            .on_hover_text(l.name())
+                            .clicked()
+                        {
+                            elegido = l;
+                        }
+                    }
+                });
+                ui.add_space(GAP_XS);
+                ui.label(RichText::new(u.language_label).size(10.5).color(MUTED));
+                ui.add_space(GAP_M);
+                if sidebar_link(ui, t.legal_title).clicked() {
+                    self.show = if self.show == Some(t.legal) {
+                        None
+                    } else {
+                        Some(t.legal)
+                    };
+                }
+                ui.add_space(GAP_XS);
+                if sidebar_link(ui, u.instance_options).clicked() {
+                    self.show_new = false;
+                    self.show_instance = true;
+                }
+                ui.add_space(GAP_M);
+                let (rule, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(rule, 0.0, EDGE);
+                if elegido != self.lang {
+                    self.lang = elegido;
+                    if let Some(inst) = self.instances.get(self.sel) {
+                        save_config(elegido, self.opts.game, &inst.id);
+                    } else {
+                        save_config(elegido, self.opts.game, "");
+                    }
+                    let t2 = texts(elegido);
+                    // Old messages were written in the old language: drop them.
+                    self.log.clear();
+                    self.status = self.det.summary(&t2);
+                    if let Some(p) = &self.det.path {
+                        self.path = p.display().to_string();
+                    }
+                    if self.show == Some(t.legal) {
+                        self.show = Some(t2.legal);
                     }
                 }
             });
-            if elegido != self.lang {
-                self.lang = elegido;
-                if let Some(inst) = self.instances.get(self.sel) {
-                    save_config(elegido, self.opts.game, &inst.id);
-                } else {
-                    save_config(elegido, self.opts.game, "");
-                }
-                let t2 = texts(elegido);
-                // Old messages were written in the old language: drop them.
-                self.log.clear();
-                self.status = self.det.summary(&t2);
-                if let Some(p) = &self.det.path {
-                    self.path = p.display().to_string();
-                }
-                if self.show == Some(t.legal) {
-                    self.show = Some(t2.legal);
-                }
-            }
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("{} {VERSION}", u.version_label))
-                    .size(10.5)
-                    .color(MUTED),
-            );
         }
 
         fn refresh_shots(&mut self) {
@@ -6574,7 +6581,7 @@ mod ui {
             // Credit, networks and the Mojang notice live at the foot of the
             // window, out of the way of the title and the play button.
             egui::TopBottomPanel::bottom("footer")
-                .exact_height(80.0)
+                .exact_height(84.0)
                 .resizable(false)
                 .frame(
                     egui::Frame::NONE
@@ -6582,35 +6589,41 @@ mod ui {
                         .inner_margin(egui::Margin { left: 30, right: 30, top: 8, bottom: 8 }),
                 )
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 7.0;
-                        if social_icon(ui, Social::YouTube).clicked() {
-                            open_in_browser("https://www.youtube.com/@eldandimc");
-                        }
-                        if social_icon(ui, Social::Discord).clicked() {
-                            open_in_browser("https://discord.gg/HP2GPrcEXD");
-                        }
-                        if social_icon(ui, Social::Patreon).clicked() {
-                            open_in_browser("https://www.patreon.com/c/dandimc");
-                        }
-                        ui.add_space(10.0);
-                        ui.label(
-                            RichText::new(creator_label(self.lang))
-                                .size(12.5)
-                                .color(SOFT),
-                        );
-                    });
-                    ui.add_space(3.0);
+                    // Centred vertically against the icon row instead of hanging
+                    // from its top edge.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 40.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = GAP_S;
+                            if social_icon(ui, Social::YouTube).clicked() {
+                                open_in_browser("https://www.youtube.com/@eldandimc");
+                            }
+                            if social_icon(ui, Social::Discord).clicked() {
+                                open_in_browser("https://discord.gg/HP2GPrcEXD");
+                            }
+                            if social_icon(ui, Social::Patreon).clicked() {
+                                open_in_browser("https://www.patreon.com/c/dandimc");
+                            }
+                            ui.add_space(GAP_M);
+                            ui.label(
+                                RichText::new(creator_label(self.lang))
+                                    .size(12.5)
+                                    .color(SOFT),
+                            );
+                        },
+                    );
+                    ui.add_space(GAP_XS);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(t.legal_footer).size(9.5).color(MUTED),
+                            RichText::new(t.legal_footer).size(10.0).color(MUTED),
                         )
                         .wrap(),
                     );
                 });
 
             egui::SidePanel::left("rail")
-                .exact_width(250.0)
+                .exact_width(RAIL_W)
                 .resizable(false)
                 .frame(
                     egui::Frame::NONE
@@ -6633,6 +6646,7 @@ mod ui {
                         .show(ui, |ui| {
                             // ---- tabs
                             ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = GAP_XS;
                                 if tab_button(ui, u.tab_home, tab == Tab::Home).clicked() {
                                     self.tab = Tab::Home;
                                     // Leaving the tab closes whatever panel was open,
@@ -6655,7 +6669,7 @@ mod ui {
                                     self.refresh_shots();
                                 }
                             });
-                            ui.add_space(14.0);
+                            ui.add_space(GAP_M);
 
                             // One page heading for every tab. The brand is already
                             // in the rail, so the old repeated "Rustium" title is
@@ -7419,7 +7433,7 @@ mod ui {
     /// row belongs to the launcher's palette instead of three brand colours.
     fn social_icon(ui: &mut egui::Ui, social: Social) -> egui::Response {
         let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::click());
+            ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
         let hover = resp.hovered();
         let (brand, name, file, bytes): (Color32, &str, &str, &'static [u8]) = match social {
             Social::YouTube => (
@@ -7444,7 +7458,7 @@ mod ui {
         let p = ui.painter();
         p.rect(
             rect,
-            12.0,
+            10.0,
             if hover {
                 Color32::from_rgba_unmultiplied(brand.r(), brand.g(), brand.b(), 46)
             } else {
@@ -7454,7 +7468,10 @@ mod ui {
             egui::StrokeKind::Inside,
         );
         if let Some(tex) = png_texture(ui.ctx(), file, bytes) {
-            let logo = egui::Rect::from_center_size(rect.center(), egui::vec2(36.0, 36.0));
+            // Keep the brand's own proportions: Patreon is not square.
+            let natural = tex.size_vec2();
+            let scale = 30.0 / natural.x.max(natural.y).max(1.0);
+            let logo = egui::Rect::from_center_size(rect.center(), natural * scale);
             p.image(
                 tex.id(),
                 logo,
@@ -7498,6 +7515,38 @@ mod ui {
             return None;
         }
         Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+    }
+
+    /// A PNG uploaded once with its own colours, kept in egui's temp store. The
+    /// social icons go through the silhouette path; the app mark keeps its
+    /// magenta tile, which is what makes it recognisable at 34 px.
+    fn png_texture_colored(
+        ctx: &egui::Context,
+        name: &str,
+        bytes: &'static [u8],
+    ) -> Option<egui::TextureHandle> {
+        let id = egui::Id::new(("png-color", name));
+        if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+            return Some(t);
+        }
+        let img = png_color_image(bytes)?;
+        let tex = ctx.load_texture(name, img, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+        Some(tex)
+    }
+
+    /// The launcher's mark: the same tile the taskbar shows, at any size.
+    fn brand_mark(ui: &mut egui::Ui, size: f32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        let bytes: &'static [u8] = include_bytes!("../../assets/logo_256.png");
+        if let Some(tex) = png_texture_colored(ui.ctx(), "rustium-mark", bytes) {
+            ui.painter().image(
+                tex.id(),
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
     }
 
     /// A PNG logo uploaded once, as a white silhouette, and kept in egui's temp
@@ -7961,13 +8010,18 @@ mod ui {
         } else {
             EDGE
         };
+        // The frame margin sits outside the content width: without taking it
+        // off, the row grew past the rail and the text was clipped by the panel
+        // edge.
+        const ROW_PAD: i8 = 14;
+        let outer_w = ui.available_width();
         let inner = egui::Frame::NONE
             .fill(if selected { SELECTED } else { GLASS })
             .stroke(egui::Stroke::new(1.0_f32, border))
             .corner_radius(RADIUS)
-            .inner_margin(egui::Margin::symmetric(14, 7))
+            .inner_margin(egui::Margin::symmetric(ROW_PAD, 7))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                ui.set_width((outer_w - 2.0 * ROW_PAD as f32).max(60.0));
                 // Un nombre largo no debe envolver la fila (dejaba un hueco
                 // negro debajo): se recorta y el completo sale al pasar el raton.
                 ui.add(
@@ -7981,7 +8035,13 @@ mod ui {
                         ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
                     ui.painter().circle_filled(rect.center(), 4.0, dot);
                     ui.add_space(2.0);
-                    ui.label(RichText::new(sub).size(10.5).color(SOFT));
+                    // Long version strings used to push the card wider than the
+                    // rail and the text was clipped by the panel edge.
+                    ui.add(
+                        egui::Label::new(RichText::new(sub).size(10.5).color(SOFT))
+                            .truncate(),
+                    )
+                    .on_hover_text(sub);
                 });
             });
         if selected {
@@ -8129,7 +8189,7 @@ mod tests {
         assert_eq!(version_display(GameVersion::Rd20090515), "rd-20090515");
         for l in [Lang::En, Lang::Es, Lang::Pt, Lang::Fr, Lang::De] {
             let news = recent_version_news(l);
-            assert_eq!(news.len(), 11);
+            assert_eq!(news.len(), 13);
             assert!(news.iter().all(|n| !n.0.is_empty() && !n.3.is_empty()));
             assert!(!beta_note(l).is_empty());
         }
