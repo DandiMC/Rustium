@@ -38,7 +38,7 @@ variable.
 | Modelo de creeper | **Igual** desde el paso 4: cabeza `(-4,-8,-4)`, cuerpo 0..12 en (16,16) y cuatro patas 4×6×4 en `(∓2,12,±4)` | `d/c.java:19-36` ↔ `entity.rs:474-487` |
 | Modelo de cerdo | **Igual** desde el paso 4: hocico `(-4,-4,-8)` sobre `(0,12,-6)`, cuerpo 10×16×8 en (28,8) tumbado 90° y patas en `(∓3,18,7)` / `(∓3,18,-5)` | `d/k.java:18-36` ↔ `entity.rs:490-504` |
 | Escala de todos los mobs | **Igual** desde el paso 4: 0,0625 fijo para todos y 0,1 extra de altura para el cerdo (`heightOffset` 1,72) | `Mob.java:221`, `Pig.java:19` ↔ `entity.rs:780-790` |
-| Animación (balanceo, cabeza, ataque, daño, muerte) | **Inventado**: usa el reloj en vez de `animStep`/`run`, sin pose de ataque ni caída | `d/h.java:55-68`, `d/d.java:10-26`, `Mob.java:184-280` ↔ `entity.rs:546-620` |
+| Animación (balanceo, cabeza, ataque, daño, muerte) | **Igual**: `animStep` por distancia, `run`, `xRot`, pose de ataque `d/d`, inclinación por daño y caída de 20 ticks | `d/h.java:55-68`, `d/d.java:10-26`, `Mob.java:184-280` ↔ `entity.rs:546-620, 900-975` |
 | Pieles de mobs | **Igual** (tira de 5 pieles del jar) | `juego.rs:1844-1885` |
 | Armadura/casco aleatorio del zombi | **Falta** | `HumanoidMob.java:18-19,33-70` |
 | Pulso de brillo del creeper | **Falta** | `Creeper.java:25-29` |
@@ -201,10 +201,11 @@ un 20 % de los zombis no sea un calco.
 - El zombi tiene pose de ataque: brazos al frente y piernas abiertas cuando `attackTime > 0`
   (`d/d.java:10-26`, con `attackTime/5` en `Mob.java:259`).
 
-El port (`entity.rs:546-620`) usa el **tiempo absoluto** para todo: `yy` sin `run`, brazos y piernas
-con `time*0.6662` a amplitud completa y cabeza con `sin(time)*0.8`. No hay `xRot`, ni pose de ataque,
-ni inclinación, ni caída al morir (los mobs se borran de golpe con `swap_remove`), ni parpadeo. Por eso
-los mobs "patinan" y giran los brazos estando quietos, y por eso se sienten como Steves genéricos.
+El port ya sigue esa animación (`entity.rs:546-620`): `animStep` avanza con la distancia, `run`
+suaviza la amplitud, el balanceo usa `-|cos|*5*run - 23`, la cabeza `yRot`/`xRot` con el ángulo por
+mob (30/45) y el zombi tiene la pose de ataque de `d/d`. Desde el 01-12-2026 también aplica
+`hurtDir`/`hurtTime` y la caída de 20 ticks al morir (`entity.rs:900-975`). Lo que queda del humanoide
+es la capa inflada del pelo/sombrero y el casco/armadura de `HumanoidMob`.
 
 ---
 
@@ -353,5 +354,24 @@ Pasada de verificación sobre el código ya cerrado, con el jar `c0.25_05_st` de
 | Sonidos | El jar no trae `.ogg`; el único sonido de juego son los pasos (`"step." + SoundType`), muestreados de `minecraft.net/resources`. Sin esos samples el original calla. | 0.24/0.25 quedan en silencio, que es lo fiel a un jar solo. |
 
 Pendiente consciente, sin tocar en esta pasada: el spawn de seis mobs sigue siendo un añadido del
-port (el jar no genera ninguno), faltan el pulso de brillo del creeper (`Creeper.getBrightness`), el
-casco/armadura aleatorios del humanoide con `/armor/plate.png`, y la caída de 20 ticks al morir.
+port (el jar no genera ninguno), faltan el pulso de brillo del creeper (`Creeper.getBrightness`) y el
+casco/armadura aleatorios del humanoide con `/armor/plate.png`.
+
+## 12. Inclinación y caída: comprobación en pantalla (01-12-2026)
+
+`RD_SMOKE_HERIDO` hiere a los cuatro mobs de la fila del arnés desde +X (la derecha de la cámara) y
+`RD_SMOKE_HERIDO=muerto` los mata; `RD_SMOKE_CAPTURA=1` guarda el último frame. Resultado de la
+captura con `RD_SMOKE_FRAMES=20`:
+
+- El creeper, el zombi, el esqueleto y el cerdo caen **hacia la izquierda de la pantalla** (hacia
+  −X), es decir, **alejándose del golpe**, que es lo que hace `Mob.render` al conjugar `Rz(-f)` con
+  `Ry(hurtDir)`: el vértice de la cabeza se desplaza en el sentido opuesto al atacante.
+- La orientación de cada mob (yaw −29,5°, −15,8° y +29,5° en la fila) no cambia el sentido de la
+  caída, solo el eje: los cuatro van al mismo lado del mundo.
+- Con `RD_SMOKE_HERIDO=herido` la inclinación es la de `hurtTime` (máx. 14° a los ~8 ticks) y el
+  sentido coincide con el de la caída.
+
+No está espejada: el port usa un `yaw` con el signo contrario al `yRot` del jar, así que su
+`hurt_dir` sale negado respecto al del jar, y compensa conjugando con `Ry(+hd)` donde el jar usa
+`Ry(-hd)`. Las dos negaciones se cancelan y la caída va al mismo lado. La comprobación se hizo con
+el arnés y una cámara fija, no con entrada sintética.

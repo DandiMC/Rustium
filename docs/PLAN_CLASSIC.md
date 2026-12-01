@@ -27,18 +27,28 @@ Comparando los dos jars clase a clase, la 0.27 añade:
 
 - **Mobs:** `mob/Spider.class`, `mob/ai/JumpAttackAI.class` y el modelo `d/l` (araña).
 - **Entidades:** `item/PrimedTnt.class` (TNT encendida).
-- **Bloques nuevos:** `level/tile/o` … `level/tile/t` (seis clases) y sus texturas en el atlas.
+- **Bloques nuevos (ids del jar):** 42 bloque de hierro, 43/44 losas, 45 ladrillos, 46 TNT, 47
+  librería y 48 adoquín con musgo. El 41 (oro) ya existía en 0.25, aunque allí era un cubo de una
+  sola textura y aquí pasa a `d` con arriba 24 y abajo 56.
 - **Partículas:** `particles.png`, `SmokeParticle`, `TerrainParticle`, `WaterDropParticle`.
 - **Assets:** `mob/spider.png` y `rain.png`.
 - **Se pierde:** `item/Sign` y `item/b`, que la 0.25 sí tiene.
 
-Ese delta es la lista de trabajo para la 0.27: ids y durezas de los seis tiles, modelo y piel de la
-araña, `JumpAttackAI` (salto y ataque), TNT con su mecha y explosión, y las tres partículas nuevas.
-Todo se puede leer del jar, sin inventar valores.
+**Corrección de la primera medición:** las seis clases `level/tile/o`…`t` no son seis bloques
+nuevos. `o` es el líquido en flujo (ids 9/11), `p` la losa, `q` el césped que sustituye a `k`/`c`
+(id 2), `r` la flor, `s` la esponja y `t` el brote: cuatro de ellas son clases renombradas de
+bloques que la 0.25 ya tiene (y el port ya dibuja desde 0.0.20a). Lo nuevo de verdad son los ids
+42–48, la losa como única forma nueva y la TNT (id 46, texturas 8/9/10) con su entidad.
+
+Estado del port: ya están los datos de los cuatro cubos nuevos (42, 45, 47 y 48) con sus texturas,
+durezas y nombres del jar, y `pintable_027`; faltan las losas (forma de media altura), la TNT con
+su mecha, la araña y las partículas, y luego el bin y la entrada del launcher. Todo se puede leer
+del jar, sin inventar valores.
 
 ## 4. Orden propuesto
 
-1. **0.27_ST** primero: es la base de las demás y su delta está medido arriba.
+1. **0.27_ST** primero: es la base de las demás y su delta está medido arriba. Los cubos nuevos
+   ya están; siguen las losas, la TNT, la araña y las partículas.
 2. **0.28**, luego **0.29** (y sus dos builds) y por último **0.30** en sus dos modos.
 3. Cada paso: descompilar el jar, comparar clase a clase con la versión anterior, portar solo lo que
    cambie y añadir el bin, la entrada del launcher y la fila del README. Sin recortes ni añadidos.

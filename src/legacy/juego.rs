@@ -1193,6 +1193,22 @@ impl App {
                 zombis.push(z);
             }
         }
+        // RD_SMOKE_HERIDO hiere a los mobs de la fila desde +X para poder ver en
+        // pantalla hacia donde inclina y hacia donde cae. RD_SMOKE_HERIDO=muerto
+        // lo mata, para la captura del desplome.
+        if let Ok(modo) = std::env::var("RD_SMOKE_HERIDO") {
+            for z in zombis.iter_mut() {
+                z.hurt(4, Some((1.0, 0.0)));
+                if modo == "muerto" {
+                    z.salud = 0;
+                    z.death_time = 2;
+                }
+                println!(
+                    "HERIDO x={:.2} y={:.2} yaw={:.1} hurtDir={:.1} salud={}",
+                    z.e.x, z.e.y, z.yaw, z.hurt_dir, z.salud
+                );
+            }
+        }
         let hotbar = if es_019a(version) { hotbar_019() } else { [0u8; 9] };
         let inventario_ids = if es_020a(version) { paleta_020() } else { Vec::new() };
         let mut app = App {

@@ -55,6 +55,16 @@ pub const ROSA: u8 = 37;
 pub const CHAMPINON_MARRON: u8 = 38;
 pub const CHAMPINON_ROJO: u8 = 39;
 
+// 0.27 SURVIVAL TEST: ids nuevos del jar, que ya no chocan con los del port.
+// 42 hierro, 43/44 losas, 45 ladrillos, 46 TNT, 47 libreria y 48 adoquin con
+// musgo (el 41, el oro, ya existia como 19 en el port). Se conservan los
+// numeros de Java para que el guardado los escriba tal cual.
+pub const HIERRO: u8 = 42;
+pub const LADRILLOS: u8 = 45;
+pub const TNT: u8 = 46;
+pub const LIBROS: u8 = 47;
+pub const ADOQUIN_MUSGO: u8 = 48;
+
 /// 0.0.14a reordeno el atlas: bedrock, agua y lava dejaron de estar en 7/8/9
 /// y pasaron a 17, 13 y 30. El resto de bloques que ya existian conservan su
 /// tile (cesped 0/2/3, piedra 1, tierra 2, adoquin 16, tablones 4, arbusto 15).
@@ -117,7 +127,10 @@ pub fn dureza(id: u8) -> i32 {
         PIEDRA => 20,
         LADRILLO | MADERA => 40,
         TRONCO => 50,
-        MENA_ORO | MENA_HIERRO | MENA_CARBON | ORO => 60,
+        MENA_ORO | MENA_HIERRO | MENA_CARBON | ORO | HIERRO => 60,
+        LADRILLOS => 40,
+        LIBROS => 30,
+        ADOQUIN_MUSGO => 20,
         BEDROCK | AGUA | LAVA => 2000,
         _ => 0,
     }
@@ -172,6 +185,20 @@ pub fn textura_en_atlas(id: u8, cara: usize, atlas014: bool, atlas025: bool) -> 
         ROSA => 12,
         CHAMPINON_MARRON => 29,
         CHAMPINON_ROJO => 28,
+        // d.class de 0.27: el bloque de metal usa la cara de arriba 16 tiles
+        // antes y la de abajo 16 despues (hierro 23/39/55).
+        HIERRO => match cara {
+            1 => 23,
+            0 => 55,
+            _ => 39,
+        },
+        LADRILLOS => 7,
+        // m.class: tablones arriba y abajo, libreria en los lados.
+        LIBROS => match cara {
+            0 | 1 => 4,
+            _ => 35,
+        },
+        ADOQUIN_MUSGO => 36,
         _ => 0,
     }
 }
@@ -228,6 +255,11 @@ pub fn nombre(id: u8) -> &'static str {
         ROSA => "Rosa",
         CHAMPINON_MARRON => "Seta marron",
         CHAMPINON_ROJO => "Seta roja",
+        HIERRO => "Bloque de hierro",
+        LADRILLOS => "Ladrillos",
+        TNT => "TNT",
+        LIBROS => "Libreria",
+        ADOQUIN_MUSGO => "Adoquin musgoso",
         _ => "Bloque",
     }
 }
@@ -282,6 +314,13 @@ pub fn pintable(id: u8) -> bool {
                 | MENA_CARBON
                 | BEDROCK
         )
+}
+
+/// Paleta de 0.27 SURVIVAL TEST: la de 0.25 mas los cuatro bloques cubicos
+/// que anadio el jar (hierro, ladrillos, libreria y adoquin con musgo). Las
+/// losas y la TNT entran cuando tengan su forma y su entidad.
+pub fn pintable_027(id: u8) -> bool {
+    pintable(id) || matches!(id, HIERRO | LADRILLOS | LIBROS | ADOQUIN_MUSGO)
 }
 
 pub fn bloquea_luz(id: u8) -> bool {
@@ -419,6 +458,29 @@ mod tests {
         assert!(!solido(DENTELEON));
         assert!(!bloquea_luz(ROSA));
         assert!(pintable(CRISTAL) && pintable(TELA_ROSA) && pintable(CHAMPINON_ROJO));
+    }
+
+    #[test]
+    fn la_027_anade_hierro_ladrillos_libreria_y_musgo() {
+        // d.class: arriba 23, lados 39, abajo 55; ladrillos 7; libreria con
+        // tablones 4 arriba/abajo y 35 en los lados; musgo 36.
+        assert_eq!(textura_con(HIERRO, 1, true), 23);
+        assert_eq!(textura_con(HIERRO, 2, true), 39);
+        assert_eq!(textura_con(HIERRO, 0, true), 55);
+        assert_eq!(textura_con(LADRILLOS, 1, true), 7);
+        assert_eq!(textura_con(LIBROS, 1, true), 4);
+        assert_eq!(textura_con(LIBROS, 3, true), 35);
+        assert_eq!(textura_con(ADOQUIN_MUSGO, 1, true), 36);
+        // Durezas del jar: 3,0 / 2,0 / 1,5 / 1,0 segundos.
+        assert_eq!(dureza(HIERRO), 60);
+        assert_eq!(dureza(LADRILLOS), 40);
+        assert_eq!(dureza(LIBROS), 30);
+        assert_eq!(dureza(ADOQUIN_MUSGO), 20);
+        assert_eq!(nombre(HIERRO), "Bloque de hierro");
+        // No aparecen en la paleta anterior a 0.27.
+        assert!(pintable_027(HIERRO) && pintable_027(ADOQUIN_MUSGO));
+        assert!(!pintable(HIERRO) && !pintable(ADOQUIN_MUSGO));
+        assert!(solido(HIERRO) && bloquea_luz(LIBROS));
     }
 
     #[test]
