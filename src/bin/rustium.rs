@@ -245,7 +245,11 @@ impl GameVersion {
     /// models, AI, HUD, mining and sky were audited against the 0.25 jar, and
     /// the only deliberate addition is the port's six-mob spawn.
     fn beta(self) -> bool {
-        !self.preclassic() && !matches!(self, GameVersion::C0024 | GameVersion::C0025)
+        !self.preclassic()
+            && !matches!(
+                self,
+                GameVersion::C0024 | GameVersion::C0025 | GameVersion::C0027
+            )
     }
 
     /// Builds whose 2009 jar is not archived. The launcher labels their
@@ -432,11 +436,11 @@ fn version_display(v: GameVersion) -> String {
 /// Survival son las familias reconstruidas y aproximadas.
 fn beta_note(l: Lang) -> &'static str {
     match l {
-        Lang::En => "Classic is BETA: reconstructions from the wiki, with textures, physics, AI, sound and UI that can differ from 2009. The six pre-classic builds and the two Survival Test builds are not in beta: the pre-classics are the 1:1 block already compared, and Survival was audited against the 0.25 jar (the port only adds its six-mob spawn).",
-        Lang::Es => "Classic está en BETA: reconstrucciones desde la wiki, con texturas, físicas, IA, sonido e interfaz que pueden diferir de 2009. Las seis preclásicas y las dos Survival Test no están en beta: las primeras son el bloque 1:1 ya careado, y Survival se auditó contra el jar de 0.25 (el port solo añade su spawn de seis mobs).",
-        Lang::Pt => "Classic está em BETA: reconstruções a partir da wiki, com texturas, física, IA, som e interface que podem diferir de 2009. As seis pré-clássicas e as duas Survival Test não estão em beta: as primeiras são o bloco 1:1 já comparado, e Survival foi auditado contra o jar de 0.25 (o port só acrescenta o seu spawn de seis mobs).",
-        Lang::Fr => "Classic est en BÊTA : reconstructions depuis le wiki, avec des textures, une physique, une IA, un son et une interface qui peuvent différer de 2009. Les six pré-classiques et les deux Survival Test ne sont pas en bêta : les premières sont le bloc 1:1 déjà comparé, et Survival a été audité contre le jar 0.25 (le port n'ajoute que son spawn de six mobs).",
-        Lang::De => "Classic ist BETA: Rekonstruktionen aus dem Wiki, bei denen Texturen, Physik, KI, Sound und UI von 2009 abweichen können. Die sechs Pre-Classic-Builds und die beiden Survival-Test-Builds sind nicht in Beta: Erstere sind der bereits geprüfte 1:1-Block, und Survival wurde gegen das 0.25-Jar geprüft (der Port fügt nur seinen Sechs-Mobs-Spawn hinzu).",
+        Lang::En => "Classic is BETA: reconstructions from the wiki, with textures, physics, AI, sound and UI that can differ from 2009. The six pre-classic builds, the two Survival Test builds and 0.27 are not in beta: the pre-classics are the 1:1 block already compared, Survival was audited against the 0.25 jar, and 0.27's slabs, TNT, spider, rain, particles and blink are ported from its jar.",
+        Lang::Es => "Classic está en BETA: reconstrucciones desde la wiki, con texturas, físicas, IA, sonido e interfaz que pueden diferir de 2009. Las seis preclásicas, las dos Survival Test y la 0.27 no están en beta: las primeras son el bloque 1:1 ya careado, Survival se auditó contra el jar de 0.25 y la 0.27 tiene portadas del jar sus losas, TNT, araña, lluvia, partículas y parpadeo.",
+        Lang::Pt => "Classic está em BETA: reconstruções a partir da wiki, com texturas, física, IA, som e interface que podem diferir de 2009. As seis pré-clássicas, as duas Survival Test e a 0.27 não estão em beta: as primeiras são o bloco 1:1 já comparado, Survival foi auditado contra o jar de 0.25 e a 0.27 tem portadas do jar as suas lajes, TNT, aranha, chuva, partículas e piscar.",
+        Lang::Fr => "Classic est en BÊTA : reconstructions depuis le wiki, avec des textures, une physique, une IA, un son et une interface qui peuvent différer de 2009. Les six pré-classiques, les deux Survival Test et la 0.27 ne sont pas en bêta : les premières sont le bloc 1:1 déjà comparé, Survival a été audité contre le jar 0.25, et la 0.27 a ses dalles, TNT, araignée, pluie, particules et clignotement portés depuis son jar.",
+        Lang::De => "Classic ist BETA: Rekonstruktionen aus dem Wiki, bei denen Texturen, Physik, KI, Sound und UI von 2009 abweichen können. Die sechs Pre-Classic-Builds, die beiden Survival-Test-Builds und 0.27 sind nicht in Beta: Erstere sind der bereits geprüfte 1:1-Block, Survival wurde gegen das 0.25-Jar geprüft, und 0.27 hat Platten, TNT, Spinne, Regen, Partikel und Blinken aus seinem Jar portiert.",
     }
 }
 
@@ -8236,10 +8240,11 @@ mod tests {
     }
 
     #[test]
-    fn preclassics_and_survival_have_no_beta_badge() {
+    fn preclassics_survival_and_027_have_no_beta_badge() {
         for v in GameVersion::ALL {
             let label = version_display(v);
-            let out_of_beta = v.preclassic() || matches!(v, GameVersion::C0024 | GameVersion::C0025);
+            let out_of_beta = v.preclassic()
+                || matches!(v, GameVersion::C0024 | GameVersion::C0025 | GameVersion::C0027);
             if out_of_beta {
                 assert!(!label.contains("BETA"), "{} is still BETA", v.id());
             } else {
@@ -8257,6 +8262,7 @@ mod tests {
             format!("{}  ·  REC", GameVersion::C0024.id())
         );
         assert_eq!(version_display(GameVersion::C0025), GameVersion::C0025.id());
+        assert_eq!(version_display(GameVersion::C0027), GameVersion::C0027.id());
         assert_eq!(version_display(GameVersion::Rd132211), "rd-132211");
         assert_eq!(version_display(GameVersion::Rd20090515), "rd-20090515");
         for l in [Lang::En, Lang::Es, Lang::Pt, Lang::Fr, Lang::De] {

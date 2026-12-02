@@ -933,6 +933,8 @@ struct App {
     particulas: Vec<Particula>,
     items: Vec<Item>,
     tnts: Vec<Tnt>,
+    /// 0.27: F5 alterna la lluvia (LevelRenderer.H del jar).
+    lluvia: bool,
     keys: HashSet<String>,
     grabbed: bool,
     last: Instant,
@@ -1284,6 +1286,8 @@ impl App {
             particulas: Vec::new(),
             items: Vec::new(),
             tnts: Vec::new(),
+            lluvia: es_027(version)
+                && std::env::var_os("RD_SMOKE_LLUVIA").is_some(),
             keys: HashSet::new(),
             grabbed: false,
             last: Instant::now(),
@@ -2347,6 +2351,86 @@ impl App {
 
     /// Level.explode del jar: radio 4, bloques cuyo centro cae dentro de la
     /// esfera (con drop 0.3), daño (1 - d/4)*15 + 1 y 500 particulas.
+    /// LevelRenderer.d(float) de 0.27: dos quads verticales cruzados por cada
+    /// columna del anillo 11x11. La UV vertical avanza con la altura y con el
+    /// contador de ticks; el alfa cae con la distancia al jugador.
+    fn vertices_lluvia(&self, a: f32, out: &mut Vec<Vertex>) {
+        if !es_027(self.version) || !self.lluvia {
+            return;
+        }
+        let px = self.jugador.x.floor() as i32;
+        let py = self.jugador.y.floor() as i32;
+        let pz = self.jugador.z.floor() as i32;
+        for j in px - 5..=px + 5 {
+            for i2 in py - 5..=py + 5 {
+                let alto = self.nivel.get_highest_tile(j, i2);
+                let z0 = (pz - 5).max(alto);
+                let z1 = (pz + 5).max(alto);
+                if z0 == z1 {
+                    continue;
+                }
+                let anim = (((self.ticks + j * 3121 + i2 * 418711) % 32) as f32 + a) / 32.0;
+                let dx = j as f32 + 0.5 - self.jugador.x;
+                let dy = i2 as f32 + 0.5 - self.jugador.y;
+                let d = (dx * dx + dy * dy).sqrt() / 5.0;
+                let alfa = ((1.0 - d * d) * 0.7).max(0.0);
+                let v0 = z0 as f32 * 2.0 / 8.0 + anim * 2.0;
+                let v1 = z1 as f32 * 2.0 / 8.0 + anim * 2.0;
+                let quads = [
+                    [
+                        [j, i2, z0],
+                        [j + 1, i2 + 1, z0],
+                        [j + 1, i2 + 1, z1],
+                        [j, i2, z1],
+                    ],
+                    [
+                        [j, i2 + 1, z0],
+                        [j + 1, i2, z0],
+                        [j + 1, i2, z1],
+                        [j, i2 + 1, z1],
+                    ],
+                ];
+                for q in quads {
+                    for (k, p) in q.iter().enumerate() {
+                        let u = if k == 1 || k == 2 { 2.0 } else { 0.0 };
+                        let v = if k >= 2 { v1 } else { v0 };
+                        out.push(Vertex {
+                            // El motor usa [x, alto, fondo], no [x, fondo, alto].
+                            pos: [p[0] as f32, p[2] as f32, p[1] as f32],
+                            uv: [u, v],
+                            shade: alfa,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// LevelRenderer.H + l.java: cada tick de lluvia lanza 50 WaterDropParticle
+    /// en x/z +-4 y solo si la superficie de esa columna esta a +-4 de la
+    /// altura del jugador.
+    fn tick_lluvia(&mut self) {
+        if !es_027(self.version) || !self.lluvia {
+            return;
+        }
+        let px = self.jugador.x as i32;
+        let py = self.jugador.y as i32;
+        let pz = self.jugador.z as i32;
+        for _ in 0..50 {
+            let x = px + (randf() * 9.0) as i32 - 4;
+            let y = py + (randf() * 9.0) as i32 - 4;
+            let alto = self.nivel.get_highest_tile(x, y);
+            if alto > pz + 4 || alto < pz - 4 {
+                continue;
+            }
+            self.particulas.push(Particula::nueva_agua(
+                x as f32 + randf(),
+                y as f32 + randf(),
+                alto as f32 + 0.1,
+            ));
+        }
+    }
+
     fn explotar(&mut self, x: f32, y: f32, z: f32) {
         let r = 4.0f32;
         let (x0, x1) = ((x - r - 1.0) as i32, (x + r + 1.0) as i32);
@@ -3201,6 +3285,16 @@ impl ApplicationHandler for App {
                     self.grabbed = false;
                     return;
                 }
+                // 0.27: F5 alterna la lluvia, como la tecla 63 del jar
+                // (LevelRenderer.H). Solo con el juego activo, no en menus.
+                if state == ElementState::Pressed
+                    && !repeat
+                    && es_027(self.version)
+                    && matches!(&logical_key, Key::Named(NamedKey::F5))
+                {
+                    self.lluvia = !self.lluvia;
+                    return;
+                }
                 // 0.24/0.25: Tab dispara una flecha (20 al empezar).
                 if state == ElementState::Pressed
                     && !repeat
@@ -3629,6 +3723,10 @@ impl ApplicationHandler for App {
                 p.tick(&self.nivel);
             }
             self.particulas.retain(|p| !p.borrada);
+            // 0.27: con la lluvia activa el jar lanza 50 gotas por tick en un
+            // cuadrado de +-4 bloques, solo si la superficie queda a +-4 de la
+            // altura del jugador.
+            self.tick_lluvia();
             // l.java: la mano sube o baja 0,4 por tick hasta 1/0 y el vaiven
             // dura 7 ticks; el bloque solo cambia cuando ya esta abajo.
             // Romper mantenido: un paso por tick sobre el bloque apuntado.
@@ -3670,6 +3768,11 @@ impl ApplicationHandler for App {
             for t in tnts.iter_mut() {
                 if t.tick(&self.nivel) {
                     explotar.push((t.x, t.y, t.z));
+                } else {
+                    // PrimedTnt.tick: cada tick que no explota suelta una
+                    // SmokeParticle en y+0,6 (la vertical del port es z).
+                    self.particulas
+                        .push(Particula::nueva_humo(t.x, t.y, t.z + 0.6));
                 }
             }
             for (x, y, z) in explotar {
@@ -3679,7 +3782,7 @@ impl ApplicationHandler for App {
                     let gy = rand_gauss() * 4.0 / 4.0;
                     let gz = rand_gauss() * 4.0 / 4.0;
                     let l = (gx * gx + gy * gy + gz * gz).sqrt().max(1e-4);
-                    self.particulas.push(Particula::new(
+                    self.particulas.push(Particula::nueva_terreno(
                         x + gx,
                         y + gy,
                         z + gz,
@@ -3687,6 +3790,9 @@ impl ApplicationHandler for App {
                         gy / l / l,
                         gz / l / l,
                         tiles::textura_particula(tiles::TNT),
+                        // Tile.am de la TNT: su constructor no llama a
+                        // a(SoundType,...), asi que la gravedad es 0.
+                        0.0,
                     ));
                 }
             }
@@ -4085,12 +4191,27 @@ impl ApplicationHandler for App {
         let mut pi: Vec<u32> = Vec::new();
         let mut pv_fondo: Vec<Vertex> = Vec::new();
         let mut pi_fondo: Vec<u32> = Vec::new();
+        let mut pv_alfa: Vec<Vertex> = Vec::new();
+        let mut pi_alfa: Vec<u32> = Vec::new();
+        let mut pv_alfa_fondo: Vec<Vertex> = Vec::new();
+        let mut pi_alfa_fondo: Vec<u32> = Vec::new();
         for p in &self.particulas {
-            if self.nivel.is_lit(p.x as i32, p.y as i32, p.z as i32) {
-                p.vertices(a, der, arr, &mut pv, &mut pi);
+            let lit = self.nivel.is_lit(p.x as i32, p.y as i32, p.z as i32);
+            // Humo y gotas de 0.27 van a particles.png; el resto al atlas de
+            // terreno. Cada grupo tiene su propio pase porque el alfa sale de
+            // la textura.
+            let (verts, idx) = if p.usa_particulas() {
+                if lit {
+                    (&mut pv_alfa, &mut pi_alfa)
+                } else {
+                    (&mut pv_alfa_fondo, &mut pi_alfa_fondo)
+                }
+            } else if lit {
+                (&mut pv, &mut pi)
             } else {
-                p.vertices(a, der, arr, &mut pv_fondo, &mut pi_fondo);
-            }
+                (&mut pv_fondo, &mut pi_fondo)
+            };
+            p.vertices(a, der, arr, verts, idx);
         }
         // Items: el cubo de 0.25 del jar, con su pase aditivo en otra lista.
         let mut pv_brillo: Vec<Vertex> = Vec::new();
@@ -4113,6 +4234,14 @@ impl ApplicationHandler for App {
             };
             t.vertices(a, lista);
         }
+        // Segundo pase aditivo de PrimedTnt.render: cubo blanco con alfa.
+        let mut tnt_alfa: Vec<Vertex> = Vec::new();
+        for t in &self.tnts {
+            t.vertices_alfa(a, &mut tnt_alfa);
+        }
+        // Lluvia de 0.27: quads verticales en el anillo de 11x11.
+        let mut lluvia_v: Vec<Vertex> = Vec::new();
+        self.vertices_lluvia(a, &mut lluvia_v);
 
         // Zombis con el modelo de la piel, separados por luz como el original:
         // los claros van antes de la capa 1 y los oscuros dentro de su niebla.
@@ -4219,6 +4348,9 @@ impl ApplicationHandler for App {
         }
         if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
             r.set_particulas(&pv, &pv_fondo, &pv_brillo, &pv_brillo_fondo);
+            r.set_particulas_alpha(&pv_alfa, &pv_alfa_fondo);
+            r.set_lluvia(&lluvia_v);
+            r.set_tnt(&tnt_alfa);
             // 0.0.14a base: plano de nubes a nivel.alto+2 (Level.depth+2 en el
             // original, donde depth es la altura). La extension del plano usa
             // el fondo del mundo. _08 no cambio las nubes.
@@ -4848,6 +4980,41 @@ mod tests {
         // retira 20 ticks despues (Skeleton$1.beforeRemove).
         app.before_remove(i);
         assert!(app.flechas >= antes + 4 && app.flechas <= antes + 9);
+    }
+
+    #[test]
+    fn la_lluvia_de_027_llena_el_anillo_y_dibuja_los_quads() {
+        let mut app = App::new("0.27_SURVIVAL_TEST", Modo::Clasico);
+        app.sonido = false;
+        let (px, py, pz) = (
+            app.jugador.x.floor() as i32,
+            app.jugador.y.floor() as i32,
+            app.jugador.z.floor() as i32,
+        );
+        // Plataforma plana para que las 121 columnas tengan su superficie a la
+        // altura del jugador y el jar lance las 50 gotas.
+        for dx in -5..=5 {
+            for dy in -5..=5 {
+                for z in pz..app.nivel.fondo as i32 {
+                    app.nivel.set(px + dx, py + dy, z, tiles::AIRE);
+                }
+                app.nivel.set(px + dx, py + dy, pz - 1, tiles::PIEDRA);
+            }
+        }
+        app.particulas.clear();
+        app.lluvia = true;
+        app.tick_lluvia();
+        assert_eq!(app.particulas.len(), 50);
+        for p in &app.particulas {
+            assert!(p.usa_particulas());
+            assert!(p.x >= px as f32 - 4.0 && p.x <= px as f32 + 5.0);
+            assert!(p.y >= py as f32 - 4.0 && p.y <= py as f32 + 5.0);
+            assert!((p.z - (pz as f32 + 0.1)).abs() < 1e-4);
+        }
+        let mut v = Vec::new();
+        app.vertices_lluvia(0.5, &mut v);
+        assert_eq!(v.len(), 2 * 4 * 121);
+        assert!(v.iter().any(|x| x.shade > 0.0));
     }
 
     #[test]

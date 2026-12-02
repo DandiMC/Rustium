@@ -8,6 +8,17 @@ use super::level::Nivel;
 use crate::render::Vertex;
 use crate::world::BlockBox;
 
+/// Que tick y que atlas usa la particula. Las normales y el polvo de terreno
+/// salen de `terrain.png`; el humo y las gotas de lluvia de 0.27 salen de
+/// `particles.png`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Clase {
+    Normal,
+    Terreno,
+    Humo,
+    Agua,
+}
+
 pub struct Particula {
     pub xo: f32,
     pub yo: f32,
@@ -29,6 +40,9 @@ pub struct Particula {
     /// Color del quad. RubyDung dibuja las particulas a 0.8 y 0.24/0.25 a
     /// 0.6 * getBrightness; el polvo de picado usa el brillo de su build.
     brillo: f32,
+    clase: Clase,
+    /// 0 = terrain.png, 1 = particles.png.
+    capa: u8,
     pub borrada: bool,
     // 0.24/0.25: flechas como quads de tile completo con dano propio.
     full_tile: bool,
@@ -62,6 +76,8 @@ impl Particula {
             lifetime: 0,
             size: 1.0,
             brillo: 0.8,
+            clase: Clase::Normal,
+            capa: 0,
             borrada: false,
             full_tile: false,
             sprite_alto: 1.0,
@@ -93,6 +109,102 @@ impl Particula {
         p.size = randf() * 0.5 + 0.5;
         p.lifetime = (4.0 / (randf() * 0.9 + 0.1)) as i32;
         p
+    }
+
+    /// SmokeParticle de 0.27: sale del constructor normal con la velocidad
+    /// multiplicada por 0,1, color gris aleatorio (0..0,3) y vida 8/(0,2..1).
+    /// Cada tick cambia de tile en `particles.png` (7,6,...,0), sube 0,004 y
+    /// conserva el roce 0,96; no usa la gravedad normal.
+    pub fn nueva_humo(x: f32, y: f32, z: f32) -> Self {
+        let mut p = Particula::new(x, y, z, 0.0, 0.0, 0.0, 0);
+        p.clase = Clase::Humo;
+        p.capa = 1;
+        p.xd *= 0.1;
+        p.yd *= 0.1;
+        p.zd *= 0.1;
+        let c = randf() * 0.3;
+        p.brillo = c;
+        p.tex = 0;
+        p.lifetime = (8.0 / (randf() * 0.8 + 0.2)) as i32;
+        p
+    }
+
+    /// WaterDropParticle de 0.27: gotita de `particles.png` tile 16, caja de
+    /// 0,01 (el dibujo conserva el size aleatorio del constructor), blanca y
+    /// con gravedad propia de 0,06 por tick.
+    pub fn nueva_agua(x: f32, y: f32, z: f32) -> Self {
+        let mut p = Particula::new(x, y, z, 0.0, 0.0, 0.0, 16);
+        p.clase = Clase::Agua;
+        p.capa = 1;
+        p.xd *= 0.3;
+        p.yd *= 0.3;
+        p.zd = randf() * 0.2 + 0.1;
+        p.brillo = 1.0;
+        p.lifetime = (8.0 / (randf() * 0.8 + 0.2)) as i32;
+        p.set_caja(0.005);
+        p
+    }
+
+    /// TerrainParticle de 0.27: mismo quad que el polvo, pero con el color 0,6
+    /// del jar y la gravedad del tile (`Tile.am`). La TNT tiene `am = 0` porque
+    /// su constructor no llama a `a(SoundType,...)`.
+    pub fn nueva_terreno(
+        x: f32,
+        y: f32,
+        z: f32,
+        xa: f32,
+        ya: f32,
+        za: f32,
+        tex: u32,
+        gravedad: f32,
+    ) -> Self {
+        let mut p = Particula::new(x, y, z, xa, ya, za, tex);
+        p.clase = Clase::Terreno;
+        p.brillo = 0.6;
+        p.gravedad = gravedad;
+        p
+    }
+
+    pub fn usa_particulas(&self) -> bool {
+        self.capa == 1
+    }
+
+    /// setSize del jar: solo cambia la caja de colisión, no el size del dibujo.
+    fn set_caja(&mut self, radio: f32) {
+        self.bb = BlockBox {
+            x0: self.x - radio,
+            x1: self.x + radio,
+            y0: self.y - radio,
+            y1: self.y + radio,
+            z0: self.z - radio,
+            z1: self.z + radio,
+        };
+    }
+
+    /// Entity.move con la caja actual; devuelve qué ejes chocaron.
+    fn mover(&mut self, nivel: &Nivel, xa: f32, ya: f32, za: f32) -> (bool, bool, bool) {
+        let area = self.bb.expanded(xa, ya, za);
+        let cubes = nivel.cubes(&area);
+        let mut bb = self.bb;
+
+        let mut dz = za;
+        for c in &cubes { dz = c.clip_z(&bb, dz); }
+        bb.move_by(0.0, 0.0, dz);
+
+        let mut dx = xa;
+        for c in &cubes { dx = c.clip_x(&bb, dx); }
+        bb.move_by(dx, 0.0, 0.0);
+
+        let mut dy = ya;
+        for c in &cubes { dy = c.clip_y(&bb, dy); }
+        bb.move_by(0.0, dy, 0.0);
+
+        self.on_ground = za != dz && za < 0.0;
+        self.bb = bb;
+        self.x = (bb.x0 + bb.x1) / 2.0;
+        self.y = (bb.y0 + bb.y1) / 2.0;
+        self.z = (bb.z0 + bb.z1) / 2.0;
+        (xa != dx, ya != dy, za != dz)
     }
 
     /// Tile.a(Level,x,y,z,face,ParticleEngine) de 0.25: el polvo que suelta
@@ -179,10 +291,56 @@ impl Particula {
         self.zo = self.z;
         // `this.age++ >= lifetime` del original: compara antes de incrementar,
         // asi que la particula vive exactamente `lifetime` ticks.
-        if self.age >= self.lifetime {
+        // WaterDropParticle no usa `age`: descuenta `lifetime` despues de
+        // mover, asi que no puede caer en el corte normal de Particle.
+        if self.clase != Clase::Agua && self.age >= self.lifetime {
             self.borrada = true;
         }
         self.age += 1;
+        if self.clase == Clase::Humo {
+            // SmokeParticle.tick: sin gravedad, sube 0,004, roce 0,96 y el tile
+            // va bajando de 7 a 0 conforme avanza la vida.
+            let t = 7 - ((self.age << 3) / self.lifetime.max(1));
+            self.tex = t.max(0) as u32;
+            self.zd += 0.004;
+            let (cx, cy, cz) = self.mover(nivel, self.xd, self.yd, self.zd);
+            if cx { self.xd = 0.0; }
+            if cy { self.yd = 0.0; }
+            if cz { self.zd = 0.0; }
+            self.xd *= 0.96;
+            self.yd *= 0.96;
+            self.zd *= 0.96;
+            if self.on_ground {
+                self.xd *= 0.7;
+                self.yd *= 0.7;
+            }
+            return;
+        }
+        if self.clase == Clase::Agua {
+            // WaterDropParticle.tick: cae 0,06, roce 0,98 y se borra al azar al
+            // tocar el suelo; la vida se descuenta después de mover.
+            self.zd -= 0.06;
+            let (cx, cy, cz) = self.mover(nivel, self.xd, self.yd, self.zd);
+            if cx { self.xd = 0.0; }
+            if cy { self.yd = 0.0; }
+            if cz { self.zd = 0.0; }
+            self.xd *= 0.98;
+            self.yd *= 0.98;
+            self.zd *= 0.98;
+            if self.lifetime <= 0 {
+                self.borrada = true;
+            } else {
+                self.lifetime -= 1;
+            }
+            if self.on_ground {
+                if randf() < 0.5 {
+                    self.borrada = true;
+                }
+                self.xd *= 0.7;
+                self.yd *= 0.7;
+            }
+            return;
+        }
         if self.es_flecha && self.clavada {
             // Arrow.tick con hasHit: la del esqueleto desaparece a los 20
             // ticks y la del jugador aguanta 300 (luego 1% por tick).
@@ -205,38 +363,17 @@ impl Particula {
         self.zd -= self.gravedad;
         let (xa, ya, za) = (self.xd, self.yd, self.zd);
         // Entity.move con la caja de 0.2x0.2
-        let area = self.bb.expanded(xa, ya, za);
-        let cubes = nivel.cubes(&area);
-        let mut bb = self.bb;
-
-        let mut dz = za;
-        for c in &cubes { dz = c.clip_z(&bb, dz); }
-        bb.move_by(0.0, 0.0, dz);
-
-        let mut dx = xa;
-        for c in &cubes { dx = c.clip_x(&bb, dx); }
-        bb.move_by(dx, 0.0, 0.0);
-
-        let mut dy = ya;
-        for c in &cubes { dy = c.clip_y(&bb, dy); }
-        bb.move_by(0.0, dy, 0.0);
-
-        self.on_ground = za != dz && za < 0.0;
-        if self.es_flecha && (xa != dx || ya != dy || za != dz) {
+        let (cx, cy, cz) = self.mover(nivel, xa, ya, za);
+        if self.es_flecha && (cx || cy || cz) {
             // Arrow: al chocar se clava (hasHit) y deja de moverse.
             self.clavada = true;
             self.xd = 0.0;
             self.yd = 0.0;
             self.zd = 0.0;
         }
-        if xa != dx { self.xd = 0.0; }
-        if za != dz { self.zd = 0.0; }
-        if ya != dy { self.yd = 0.0; }
-
-        self.bb = bb;
-        self.x = (bb.x0 + bb.x1) / 2.0;
-        self.y = (bb.y0 + bb.y1) / 2.0;
-        self.z = bb.z0 + 0.1;
+        if cx { self.xd = 0.0; }
+        if cz { self.zd = 0.0; }
+        if cy { self.yd = 0.0; }
         if !self.es_flecha {
             self.xd *= 0.98;
             self.yd *= 0.98;
@@ -252,10 +389,20 @@ impl Particula {
     // camara; se anade a la malla dinamica con la textura del tile (y el trozo
     // aleatorio de 1/4 de tile que usa el original).
     pub fn vertices(&self, a: f32, der: [f32; 3], arr: [f32; 3], verts: &mut Vec<Vertex>, idx: &mut Vec<u32>) {
-        let u0 = ((self.tex % 16) as f32 + if self.full_tile { 0.0 } else { self.uo / 4.0 }) / 16.0;
-        let u1 = u0 + if self.full_tile { 0.0625 } else { 0.015609375 };
-        let v0 = ((self.tex / 16) as f32 + if self.full_tile { 0.0 } else { self.vo / 4.0 }) / 16.0;
-        let v1 = v0 + if self.full_tile { 0.0625 * self.sprite_alto } else { 0.015609375 };
+        // particles.png usa el mismo atlas de 16x16 tiles, pero cada sprite
+        // ocupa el tile entero (humo 0..7, gota 16); terrain.png sigue usando
+        // el trozo de 1/4 de tile del polvo y la flecha.
+        let (u0, u1, v0, v1) = if self.capa == 1 {
+            let u = (self.tex % 16) as f32 / 16.0;
+            let v = (self.tex / 16) as f32 / 16.0;
+            (u, u + 0.0624375, v, v + 0.0624375)
+        } else {
+            let u0 = ((self.tex % 16) as f32 + if self.full_tile { 0.0 } else { self.uo / 4.0 }) / 16.0;
+            let u1 = u0 + if self.full_tile { 0.0625 } else { 0.015609375 };
+            let v0 = ((self.tex / 16) as f32 + if self.full_tile { 0.0 } else { self.vo / 4.0 }) / 16.0;
+            let v1 = v0 + if self.full_tile { 0.0625 * self.sprite_alto } else { 0.015609375 };
+            (u0, u1, v0, v1)
+        };
         // La flecha se estira en la direccion de vuelo (el original dibuja un
         // palo largo y fino; aqui el quad es una placa de 0.9 x 0.281 bloques).
         let (der, arr) = if self.es_flecha {
@@ -439,5 +586,33 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pruebas_027 {
+    use super::*;
+
+    #[test]
+    fn el_humo_y_la_gota_usan_particles_png() {
+        let humo = Particula::nueva_humo(4.0, 5.0, 6.0);
+        assert!(humo.usa_particulas());
+        assert_eq!(humo.tex, 0);
+        assert!(humo.brillo >= 0.0 && humo.brillo < 0.3);
+        assert!(humo.lifetime >= 8 && humo.lifetime <= 40);
+        // El constructor aleatorio puede dejarlo con una vertical negativa
+        // pequena; el tick de SmokeParticle le suma 0,004 cada vez.
+        assert!(humo.zd > -0.04, "zd {}", humo.zd);
+
+        let gota = Particula::nueva_agua(4.0, 5.0, 6.0);
+        assert!(gota.usa_particulas());
+        assert_eq!(gota.tex, 16);
+        assert!((gota.bb.x1 - gota.bb.x0 - 0.01).abs() < 1e-6);
+        assert!(gota.zd >= 0.1);
+
+        let terr = Particula::nueva_terreno(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8, 0.0);
+        assert!(!terr.usa_particulas());
+        assert!((terr.brillo - 0.6).abs() < 1e-6);
+        assert_eq!(terr.gravedad, 0.0);
     }
 }

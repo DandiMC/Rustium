@@ -66,6 +66,129 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+// Particulas de particles.png (humo y gotas de 0.27): el alfa sale de la
+// textura y el color de `shade`, sin el alpha-test del atlas de terreno.
+pub const ALPHA_TEX_SHADER: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    fog_color: vec4<f32>,
+    camera_pos: vec4<f32>,
+    fog_density: f32,
+    fog_exp: f32,
+    fog_linear: f32,
+    fog_start: f32,
+    fog_end: f32,
+    time: f32,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) shade: f32,
+    @location(2) fogz: f32,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) shade: f32) -> VOut {
+    var o: VOut;
+    let clip = u.view_proj * vec4<f32>(pos, 1.0);
+    o.clip = clip;
+    o.uv = uv;
+    o.shade = shade;
+    o.fogz = clip.w;
+    return o;
+}
+
+@fragment
+fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, v.uv);
+    if (c.a < 0.01) { discard; }
+    let dist = max(v.fogz, 0.0);
+    var fog = 1.0 - exp(-dist * dist * u.fog_density * u.fog_density);
+    if (u.fog_exp > 0.5) { fog = 1.0 - exp(-dist * u.fog_density); }
+    if (u.fog_linear > 0.5) { fog = clamp((dist - u.fog_start) / max(u.fog_end - u.fog_start, 0.0001), 0.0, 1.0); }
+    let rgb = mix(c.rgb * v.shade, u.fog_color.rgb, clamp(fog, 0.0, 1.0));
+    return vec4<f32>(rgb, c.a);
+}
+"#;
+
+// Lluvia de 0.27: rain.png tiene alfa propio y se mezcla normal; `shade` lleva
+// el alfa por columna que calcula a/d.d(float).
+pub const RAIN_SHADER: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    fog_color: vec4<f32>,
+    camera_pos: vec4<f32>,
+    fog_density: f32,
+    fog_exp: f32,
+    fog_linear: f32,
+    fog_start: f32,
+    fog_end: f32,
+    time: f32,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) shade: f32,
+    @location(2) fogz: f32,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) shade: f32) -> VOut {
+    var o: VOut;
+    let clip = u.view_proj * vec4<f32>(pos, 1.0);
+    o.clip = clip;
+    o.uv = uv;
+    o.shade = shade;
+    o.fogz = clip.w;
+    return o;
+}
+
+@fragment
+fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, v.uv);
+    if (c.a < 0.01) { discard; }
+    let dist = max(v.fogz, 0.0);
+    var fog = 1.0 - exp(-dist * dist * u.fog_density * u.fog_density);
+    if (u.fog_exp > 0.5) { fog = 1.0 - exp(-dist * u.fog_density); }
+    if (u.fog_linear > 0.5) { fog = clamp((dist - u.fog_start) / max(u.fog_end - u.fog_start, 0.0001), 0.0, 1.0); }
+    let rgb = mix(c.rgb, u.fog_color.rgb, clamp(fog, 0.0, 1.0));
+    return vec4<f32>(rgb, c.a * v.shade);
+}
+"#;
+
+// Segundo pase aditivo de PrimedTnt.render: un cubo blanco sin textura cuyo
+// alfa parpadea con la mecha.
+pub const TNT_ALPHA_SHADER: &str = r#"
+struct U { view_proj: mat4x4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) shade: f32,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) shade: f32) -> VOut {
+    var o: VOut;
+    o.clip = u.view_proj * vec4<f32>(pos, 1.0);
+    o.shade = shade;
+    return o;
+}
+
+@fragment
+fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 1.0, 1.0, v.shade);
+}
+"#;
+
 // Agua y lava de c0.0.12a: misma geometria que el terreno, pero el color sale
 // con el alfa del atlas y se mezcla con lo que hay detras. La textura importada
 // de c0.0.13a_03 se ajusta a la transparencia de c0.0.12a en parchear el atlas.
@@ -1825,6 +1948,23 @@ pub struct Renderer {
     pub part_brillo_count: u32,
     pub part_brillo_fondo_count: u32,
     brillo_pipeline: wgpu::RenderPipeline,
+    // 0.27: humo y gotas de particles.png, con alfa de textura.
+    pub part_alpha_vbuf: wgpu::Buffer,
+    pub part_alpha_fondo_vbuf: wgpu::Buffer,
+    pub part_alpha_count: u32,
+    pub part_alpha_fondo_count: u32,
+    pub part_alpha_bg: Option<wgpu::BindGroup>,
+    pub part_alpha_fog_bg: Option<wgpu::BindGroup>,
+    part_alpha_pipeline: wgpu::RenderPipeline,
+    // 0.27: lluvia de rain.png, quads verticales con alfa por columna.
+    pub rain_vbuf: wgpu::Buffer,
+    pub rain_count: u32,
+    pub rain_bg: Option<wgpu::BindGroup>,
+    rain_pipeline: wgpu::RenderPipeline,
+    // 0.27: segundo pase aditivo del cubo de TNT.
+    pub tnt_vbuf: wgpu::Buffer,
+    pub tnt_count: u32,
+    tnt_pipeline: wgpu::RenderPipeline,
     // Densidad y color de la niebla del pase oscuro: la familia nueva usa
     // 0.06 y la mitad de alfa que rd-132211. El juego cambia el color cuando
     // la camara esta dentro de lava en 0.0.13a.
@@ -2163,6 +2303,17 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
+        // La lluvia repite rain.png en horizontal y vertical (UV 0..2 y
+        // n*2/8 + animacion); el muestreo nearest es el del jar.
+        let sampler_rep = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sampler repeat"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
 
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("uniforms"),
@@ -2246,6 +2397,138 @@ impl Renderer {
                 format: wgpu::TextureFormat::Depth32Float,
                 depth_write_enabled: true,
                 depth_compare: wgpu::CompareFunction::Greater,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // 0.27: humo/gotas con particles.png, lluvia con rain.png y el segundo
+        // pase aditivo de la TNT. Los tres reutilizan el layout de Vertex.
+        let alpha_tex_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("alpha tex shader"),
+            source: wgpu::ShaderSource::Wgsl(ALPHA_TEX_SHADER.into()),
+        });
+        let rain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rain shader"),
+            source: wgpu::ShaderSource::Wgsl(RAIN_SHADER.into()),
+        });
+        let tnt_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tnt alpha shader"),
+            source: wgpu::ShaderSource::Wgsl(TNT_ALPHA_SHADER.into()),
+        });
+        let alpha_tex_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("alpha tex pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &alpha_tex_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &alpha_tex_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let rain_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rain pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &rain_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &rain_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let tnt_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tnt alpha pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &tnt_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &tnt_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    // glBlendFunc(GL_SRC_ALPHA, GL_ONE): el pase blanco se suma.
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -2540,6 +2823,68 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
             ],
         });
+        // Segunda textura de 0.27: particles.png (humo/gotas) y rain.png. Se
+        // leen del jar de la version, no se empaquetan en el atlas de bloques.
+        let crear_bg_textura = |uniform: &wgpu::Buffer,
+                                samp: &wgpu::Sampler,
+                                w: u32,
+                                h: u32,
+                                rgba: &[u8],
+                                label: &str| {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(samp) },
+                ],
+            })
+        };
+        let (rain_bg, part_alpha_bg, part_alpha_fog_bg) =
+            if version_atlas == "0.27_SURVIVAL_TEST" {
+                let lluvia = cargar_png_del_jar(atlas_source, "rain.png");
+                let particulas = cargar_png_del_jar(atlas_source, "particles.png");
+                (
+                    lluvia.as_ref().map(|(w, h, px)| {
+                        crear_bg_textura(&uniform_buf, &sampler_rep, *w, *h, px, "rain bg")
+                    }),
+                    particulas.as_ref().map(|(w, h, px)| {
+                        crear_bg_textura(&uniform_buf, &sampler, *w, *h, px, "particles bg")
+                    }),
+                    particulas.as_ref().map(|(w, h, px)| {
+                        crear_bg_textura(&fog_uniform, &sampler, *w, *h, px, "particles fog bg")
+                    }),
+                )
+            } else {
+                (None, None, None)
+            };
         let hud_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hud vbuf"),
             // Cubo de la esquina + nueve iconos de la barra rapida + 36 del
@@ -3199,6 +3544,33 @@ impl Renderer {
             },
             usage: wgpu::BufferUsages::INDEX,
         });
+        // 0.27: humo/gotas (mismo tamano que las particulas normales), lluvia
+        // (242 quads como maximo) y el segundo pase aditivo de la TNT (36
+        // vertices por cubo, sin indices).
+        let part_alpha_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("part alpha vbuf"),
+            size: (MAX_PART_QUADS as usize * 4 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let part_alpha_fondo_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("part alpha fondo vbuf"),
+            size: (MAX_PART_QUADS as usize * 4 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let rain_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rain vbuf"),
+            size: (MAX_PART_QUADS as usize * 4 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let tnt_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tnt alpha vbuf"),
+            size: (MAX_PART_QUADS as usize * 4 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         // Items: pase aditivo del jar (glBlendFunc(GL_SRC_ALPHA, GL_ONE)) sin
         // escribir profundidad, para que no tape nada detras del cubo.
         let part_brillo_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3332,6 +3704,20 @@ impl Renderer {
             part_brillo_count: 0,
             part_brillo_fondo_count: 0,
             brillo_pipeline,
+            part_alpha_vbuf,
+            part_alpha_fondo_vbuf,
+            part_alpha_count: 0,
+            part_alpha_fondo_count: 0,
+            part_alpha_bg,
+            part_alpha_fog_bg,
+            part_alpha_pipeline: alpha_tex_pipeline,
+            rain_vbuf,
+            rain_count: 0,
+            rain_bg,
+            rain_pipeline,
+            tnt_vbuf,
+            tnt_count: 0,
+            tnt_pipeline,
             fog_densidad: 0.2,
             fog_color: [14.0 / 255.0, 11.0 / 255.0, 10.0 / 255.0, 1.0],
             fog_densidad_principal: 0.0,
@@ -3614,6 +4000,36 @@ impl Renderer {
         self.part_brillo_count = subir_particulas(&self.queue, &self.part_brillo_vbuf, brillo);
         self.part_brillo_fondo_count =
             subir_particulas(&self.queue, &self.part_brillo_fondo_vbuf, brillo_fondo);
+    }
+
+    /// 0.27: humo y gotas de particles.png, separados por luz como el resto.
+    pub fn set_particulas_alpha(&mut self, lit: &[Vertex], fondo: &[Vertex]) {
+        self.part_alpha_count = subir_particulas(&self.queue, &self.part_alpha_vbuf, lit);
+        self.part_alpha_fondo_count =
+            subir_particulas(&self.queue, &self.part_alpha_fondo_vbuf, fondo);
+    }
+
+    /// 0.27: quads de lluvia (4 vertices por quad, indices dobles del buffer
+    /// de particulas).
+    pub fn set_lluvia(&mut self, verts: &[Vertex]) {
+        self.rain_count = subir_particulas(&self.queue, &self.rain_vbuf, verts);
+    }
+
+    /// 0.27: cubo blanco del segundo pase de la TNT, sin indices (36 vertices
+    /// por cubo en orden de triangulos).
+    pub fn set_tnt(&mut self, verts: &[Vertex]) {
+        let n = verts.len().min(MAX_PART_QUADS as usize * 4);
+        if n == 0 {
+            self.tnt_count = 0;
+            return;
+        }
+        self.queue.write_buffer(&self.tnt_vbuf, 0, unsafe {
+            std::slice::from_raw_parts(
+                verts.as_ptr() as *const u8,
+                n * std::mem::size_of::<Vertex>(),
+            )
+        });
+        self.tnt_count = n as u32;
     }
 
     /// Ancho de un texto en unidades de GUI, medido con la fuente del jar (o
@@ -4237,6 +4653,23 @@ impl Renderer {
                 pass.set_index_buffer(self.part_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.part_count, 0, 0..1);
             }
+            // Humo y gotas con particles.png (alfa de textura).
+            if self.part_alpha_count > 0 {
+                if let Some(bg) = &self.part_alpha_bg {
+                    pass.set_pipeline(&self.part_alpha_pipeline);
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.set_vertex_buffer(0, self.part_alpha_vbuf.slice(..));
+                    pass.set_index_buffer(self.part_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..self.part_alpha_count, 0, 0..1);
+                }
+            }
+            // Segundo pase aditivo de PrimedTnt.render.
+            if self.tnt_count > 0 {
+                pass.set_pipeline(&self.tnt_pipeline);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, self.tnt_vbuf.slice(..));
+                pass.draw(0..self.tnt_count, 0..1);
+            }
             // Brillo aditivo de los items, encima de su cubo.
             if self.part_brillo_count > 0 {
                 pass.set_pipeline(&self.brillo_pipeline);
@@ -4282,6 +4715,15 @@ impl Renderer {
                     pass.set_index_buffer(self.part_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..self.part_fondo_count, 0, 0..1);
                 }
+                if self.part_alpha_fondo_count > 0 {
+                    if let Some(bg) = &self.part_alpha_fog_bg {
+                        pass.set_pipeline(&self.part_alpha_pipeline);
+                        pass.set_bind_group(0, bg, &[]);
+                        pass.set_vertex_buffer(0, self.part_alpha_fondo_vbuf.slice(..));
+                        pass.set_index_buffer(self.part_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..self.part_alpha_fondo_count, 0, 0..1);
+                    }
+                }
                 if self.part_brillo_fondo_count > 0 {
                     pass.set_pipeline(&self.brillo_pipeline);
                     pass.set_vertex_buffer(0, self.part_brillo_fondo_vbuf.slice(..));
@@ -4309,6 +4751,17 @@ impl Renderer {
                     pass.draw_indexed(0..c.icount, 0, 0..1);
                 }
                 pass.set_bind_group(0, &self.bind_group, &[]);
+            }
+            // 0.27: lluvia de rain.png, 11x11 columnas alrededor del jugador.
+            if self.rain_count > 0 {
+                if let Some(bg) = &self.rain_bg {
+                    pass.set_pipeline(&self.rain_pipeline);
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.set_vertex_buffer(0, self.rain_vbuf.slice(..));
+                    pass.set_index_buffer(self.part_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..self.rain_count, 0, 0..1);
+                    pass.set_bind_group(0, &self.bind_group, &[]);
+                }
             }
             // Resaltado del bloque apuntado: en modo romper, una capa blanca en
             // la cara que se mira; en modo construir, el preview del bloque entero.

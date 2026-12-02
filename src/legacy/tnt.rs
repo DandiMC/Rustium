@@ -179,4 +179,67 @@ impl Tnt {
             }
         }
     }
+
+    /// PrimedTnt.render: el cubo se dibuja una segunda vez, sin textura y con
+    /// blending aditivo (GL_SRC_ALPHA, GL_ONE), con este alfa parpadeante.
+    pub fn alfa(&self) -> f32 {
+        let mut a = ((self.life / 4 + 1) % 2) as f32 * 0.4;
+        if self.life <= 16 {
+            a = ((self.life + 1) % 2) as f32 * 0.6;
+        }
+        if self.life <= 2 {
+            a = 0.9;
+        }
+        a
+    }
+
+    /// Segundo pase del cubo: 36 vertices blancos (6 por cara) con `shade`
+    /// como alfa. El pipeline aditivo del renderer lo mezcla sobre el cubo
+    /// texturado, igual que el jar.
+    pub fn vertices_alfa(&self, a: f32, out: &mut Vec<Vertex>) {
+        const CARAS: [[[f32; 3]; 4]; 6] = [
+            [[0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]],
+            [[1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0]],
+            [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            [[0.0, 1.0, 1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+            [[0.0, 1.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            [[1.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]],
+        ];
+        let cx = self.xo + (self.x - self.xo) * a - 0.5;
+        let cy = self.yo + (self.y - self.yo) * a - 0.5;
+        let cz = self.zo + (self.z - self.zo) * a - 0.5;
+        let alfa = self.alfa();
+        for esquinas in CARAS.iter() {
+            for i in [0usize, 1, 2, 0, 2, 3] {
+                let e = esquinas[i];
+                out.push(Vertex {
+                    pos: [cx + e[0], cz + e[1], cy + e[2]],
+                    uv: [0.0, 0.0],
+                    shade: alfa,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pruebas_alfa {
+    use super::*;
+
+    #[test]
+    fn la_tnt_parpadea_con_los_alfas_del_jar() {
+        let mut t = Tnt::new(0.0, 0.0, 0.0);
+        assert!((t.alfa() - 0.4).abs() < 1e-6);
+        t.life = 39;
+        assert_eq!(t.alfa(), 0.0);
+        t.life = 16;
+        assert!((t.alfa() - 0.6).abs() < 1e-6);
+        t.life = 2;
+        assert!((t.alfa() - 0.9).abs() < 1e-6);
+
+        let mut v = Vec::new();
+        t.vertices_alfa(0.0, &mut v);
+        assert_eq!(v.len(), 36);
+        assert!(v.iter().all(|x| (x.shade - 0.9).abs() < 1e-6));
+    }
 }

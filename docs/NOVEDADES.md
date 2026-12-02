@@ -3,6 +3,23 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
+## 0.4.1
+
+**La 0.27 cierra lo que le faltaba.** Con la lluvia, las partículas nuevas y el
+parpadeo de la TNT, su delta queda portado del jar y deja de estar en beta:
+
+- **Lluvia**: `rain.png` se dibuja en el anillo de 11×11 columnas alrededor del
+  jugador, con dos quads cruzados por columna y el alfa por distancia del jar.
+  **F5** la enciende y la apaga, como la tecla 63 del original; mientras cae,
+  cada tick suelta 50 gotas de `WaterDropParticle`.
+- **Partículas nuevas**: el humo de la TNT sale cada tick, sube y cambia de tile
+  de 7 a 0 en `particles.png`; las gotas usan el tile 16 y caen 0,06 por tick;
+  el polvo de la explosión lleva el color 0,6 y la gravedad del tile (la TNT, 0).
+- **Parpadeo de la TNT**: además del cubo texturado, se dibuja el segundo pase
+  blanco aditivo del jar con alfa 0,4, 0,6 y 0,9 según la mecha.
+- Las texturas `rain.png` y `particles.png` se leen del jar de `c0.27_st`, no se
+  empaquetan ni se redibujan.
+
 ## 0.4.0
 
 **0.27 SURVIVAL TEST entra en el launcher, con su araña.** La versión que añadió
@@ -18,8 +35,9 @@ las losas, la TNT y los bloques de construcción ya se puede elegir y jugar:
 - Los bloques de hierro, ladrillos, librería y adoquín con musgo salen del atlas
   de 0.27, igual que el resto de texturas.
 
-0.27 sigue marcada **beta** en el launcher: la lluvia, las partículas nuevas y el
-parpadeo de la TNT todavía no están. Las 0.24 y 0.25 siguen auditadas y sin beta.
+En 0.4.0 la 0.27 seguía marcada **beta**: faltaban la lluvia, las partículas nuevas
+y el parpadeo de la TNT. La 0.4.1 los añade y la saca de beta. Las 0.24 y 0.25
+siguen auditadas y sin beta.
 
 ## 0.3.19
 

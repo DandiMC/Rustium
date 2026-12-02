@@ -13,7 +13,7 @@ reconstruyeron desde la wiki porque su jar nunca se archivó.
 
 | Versión | Jar instalado | Estado |
 |---|---|---|
-| `0.27_SURVIVAL_TEST` | `c0.27_st` | portado (beta: faltan partículas, lluvia y alfa de la TNT) |
+| `0.27_SURVIVAL_TEST` | `c0.27_st` | portado (losas, TNT, araña, lluvia, partículas y alfa) |
 | `0.28` | `c0.28_01` | sin port |
 | `0.29` / `0.29_01` / `0.29_02` | `c0.29*` | sin port |
 | `0.30` (creative y survival) | `c0.30-c-1900`, `c0.30-s-1858`, `c0.30_01c` | sin port |
@@ -43,7 +43,7 @@ bloques que la 0.25 ya tiene (y el port ya dibuja desde 0.0.20a). Lo nuevo de ve
 Estado del port: los siete ids (42–48) están en `tiles.rs`; las losas tienen caja de 0,5 en malla y
 colisión y se apilan; la TNT enciende al golpe, arde 40 ticks, explota con radio 4 y encadena; y
 `classic027` arranca con la paleta de pruebas (B) y ya trae la araña (`Spider`/`JumpAttackAI`,
-modelo `d/j` y `mob/spider.png`). Faltan las partículas nuevas, `rain.png` y el parpadeo alfa de la
+modelo `d/j` y `mob/spider.png`). Ya están las partículas nuevas, `rain.png` y el parpadeo alfa de la
 TNT. Detalle y líneas en `docs/ANALISIS_0.27.md`. Todo se puede leer del jar, sin inventar valores.
 
 ## 4. Orden propuesto

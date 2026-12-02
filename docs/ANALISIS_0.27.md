@@ -49,9 +49,10 @@ arriba 24 y abajo 56. El port conserva el oro de 0.25 y no lo cambia.
 - `Level.explode` llama a `Tile.f` de cada bloque roto; en `j` eso crea otra `PrimedTnt`: por eso
   la TNT **encadena**. El port lo hace en el bucle de bloques de `explotar` y suma las nuevas al
   vector tras el tick (si no, se perdían).
-- `PrimedTnt.render` dibuja el cubo con alfa parpadeante (0,4; 0,6 con `life <= 16`; 0,9 con
-  `life <= 2`). El pipeline de partículas del port no lleva alfa por vértice, así que **el cubo se
-  dibuja opaco**: es la diferencia consciente de esta pasada.
+- `PrimedTnt.render` dibuja el cubo texturado y después lo repite sin textura con blending aditivo
+  (`GL_SRC_ALPHA, GL_ONE`) y alfa 0,4; 0,6 con `life <= 16`; 0,9 con `life <= 2`. El port tiene un
+  segundo pase propio (`TNT_ALPHA_SHADER`) con esos mismos valores, y el cubo base sigue siendo el
+  texturado.
 
 ## 4. Estado en el port
 
@@ -66,6 +67,11 @@ La araña ya está: `Spider` mide 1,4×0,9, usa `heightOffset` 0,72 y el modelo 
 cuerpo 10×8×12 y ocho patas de 16×2×2 en `mob/spider.png`); `JumpAttackAI` corre a 0,56 y, si
 tiene objetivo, salta con el avance de 0,6 y `yd=0,5` del jar. Da 105 puntos al morir.
 
-Pendiente: las partículas nuevas (`SmokeParticle`, `TerrainParticle`, `WaterDropParticle`),
-`rain.png` y el parpadeo alfa de la TNT. La paleta con B es una ayuda de pruebas del port: el jar
-de 0.27 no tiene inventario.
+La lluvia ya está: `a/d.d(float)` recorre 11×11 columnas, dibuja dos quads cruzados por columna con
+UV de `rain.png` y alfa `(1 - (d/5)²)·0,7`; F5 la alterna como la tecla 63 del jar, y cada tick
+lanza 50 `WaterDropParticle` en ±4 bloques. Las partículas nuevas también: `SmokeParticle` sale de
+cada tick de la TNT y cambia de tile 7→0 en `particles.png`; `WaterDropParticle` usa el tile 16 y
+cae 0,06 por tick; `TerrainParticle` lleva el color 0,6 y la gravedad del tile (la TNT, 0). El
+renderer tiene un pase alfa para `particles.png` y otro para `rain.png`, separados del atlas de
+bloques. La paleta con B sigue siendo una ayuda de pruebas del port: el jar de 0.27 no tiene
+inventario.
