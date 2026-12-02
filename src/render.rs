@@ -637,7 +637,7 @@ const FONT_CHARS: &[(char, [u8; 7])] = &[
 // Genera los triangulos del texto en coordenadas de recorte. Cada pixel encendido
 // de la fuente es un quad de lado `p` pixeles de PANTALLA (usando el ancho y el alto
 // reales para que el glifo no salga estirado por el aspecto de la ventana).
-fn ui_text_quads(text: &str, width: u32, height: u32) -> Vec<f32> {
+fn ui_text_quads(text: &str, width: u32, height: u32, y0: f32) -> Vec<f32> {
     let p = 3.0f32;
     let margin = 8.0f32;
     const BLANCO: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -659,11 +659,11 @@ fn ui_text_quads(text: &str, width: u32, height: u32) -> Vec<f32> {
                 for c in 0..5u32 {
                     if *bits & (1u8 << (4 - c)) != 0 {
                         let x0 = -1.0 + (cx + c as f32 * p) * dx;
-                        let y0 = 1.0 - (margin + cy + r as f32 * p) * dy;
+                        let py = 1.0 - (margin + y0 + cy + r as f32 * p) * dy;
                         let x1 = x0 + p * dx;
-                        let y1 = y0 - p * dy;
+                        let y1 = py - p * dy;
                         let cuad = |x: f32, y: f32| [x, y, 0.0, BLANCO[0], BLANCO[1], BLANCO[2], BLANCO[3]];
-                        let (a, b, d, e) = (cuad(x0, y0), cuad(x1, y0), cuad(x1, y1), cuad(x0, y1));
+                        let (a, b, d, e) = (cuad(x0, py), cuad(x1, py), cuad(x1, y1), cuad(x0, y1));
                         out.extend_from_slice(&a);
                         out.extend_from_slice(&b);
                         out.extend_from_slice(&d);
@@ -1318,10 +1318,12 @@ fn hud_textura(id: u8, cara: usize) -> u32 {
         18 => 65,            // esponja
         19 => 66,            // bloque de oro
         20..=35 => 67 + (id as u32 - 20), // las dieciseis telas
-        36 => 83,            // diente de leon
-        37 => 84,            // rosa
-        38 => 85,            // seta marron
-        39 => 86,            // seta roja
+        // En terrain.png las plantas viven en 13/12/29/28 (no en 83-86:
+        // ese era el atlas de la barra de 0.0.20a y en 0.25 caia en telas).
+        36 => 13,            // diente de leon
+        37 => 12,            // rosa
+        38 => 29,            // seta marron
+        39 => 28,            // seta roja
         _ => 0,
     }
 }
@@ -1677,6 +1679,28 @@ fn hud_corazones_tex(
     }
 }
 
+// Burbujas de Hud.a: diez sprites de 9x9 encima de los corazones. El jar
+// dibuja n7 llenas y el resto vacias; (16,18) es la llena y (25,18) la vacia.
+fn hud_aire_tex(
+    out: &mut Vec<Vertex>,
+    aire: i32,
+    width: u32,
+    height: u32,
+    tw: f32,
+    th: f32,
+) {
+    let sw = width as f32 * 240.0 / height.max(1) as f32;
+    let x0 = hud_hotbar_x0_gui(width, height);
+    let llenas = (((aire - 2) as f32 * 10.0 / 300.0).ceil() as i32).clamp(0, 10);
+    for i in 0..10i32 {
+        let x = x0 + i as f32 * 8.0;
+        // Hud.a: (g - 32 - 9), justo encima de los corazones (208).
+        let y = 199.0;
+        let (u, v) = if i < llenas { (16.0, 18.0) } else { (25.0, 18.0) };
+        hud_tex_quad(out, x, y, 9.0, 9.0, u, v, tw, th, sw);
+    }
+}
+
 fn hud_hotbar_x0_gui(width: u32, height: u32) -> f32 {
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     (sw - 182.0) / 2.0
@@ -1697,8 +1721,9 @@ fn hud_icono_barra_025(
     pop: Option<(f32, f32, f32)>,
 ) -> Vec<Vertex> {
     if id == 6 || matches!(id, 36..=39) {
-        // El arbusto y las plantas no son cubos: se dibujan como dos planos.
-        return hud_cubo_vertices_en(id, width, height, tx, ty, 0.625, pop);
+        // El arbusto y las plantas no son cubos: se dibujan como dos planos
+        // cruzados, con la misma escala 10 de la matriz del jar (no 0.625).
+        return hud_cubo_vertices_en(id, width, height, tx, ty, 1.0, pop);
     }
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     let sh = 240.0f32;
@@ -1882,12 +1907,19 @@ pub struct Renderer {
     pub pipeline: wgpu::RenderPipeline,
     pub liquid_pipeline: wgpu::RenderPipeline,
     pub bind_group: wgpu::BindGroup,
+    /// 0.24/0.25: roca y agua del borde con textura 16x16 y sampler Repeat.
+    /// No usan el atlas del mundo: asi el UV 0..128 repite cada bloque.
+    pub borde_bg: wgpu::BindGroup,
+    pub borde_agua_bg: wgpu::BindGroup,
     pub uniform_buf: wgpu::Buffer,
     pub depth_tex: wgpu::Texture,
     pub depth_view: wgpu::TextureView,
     pub chunks: Vec<Option<Chunk>>,
     pub chunks_liquidos: Vec<Option<Chunk>>,
     pub chunks_liquidos_fog: Vec<Option<Chunk>>,
+    // 0.24/0.25: borde de roca y plano de agua que el jar dibuja fuera del mundo.
+    pub borde: Option<Chunk>,
+    pub borde_agua: Option<Chunk>,
     pub hit_pipeline: wgpu::RenderPipeline,
     pub hit_preview_pipeline: wgpu::RenderPipeline,
     pub hit_uniform: wgpu::Buffer,
@@ -1995,6 +2027,8 @@ pub struct Renderer {
     pub hud_abajo_derecha: Vec<String>,
     /// 0.24/0.25: salud para los corazones; -1 los desactiva.
     pub hud_corazones: i32,
+    /// 0.24/0.25: airSupply para las burbujas; -1 las desactiva.
+    pub hud_aire: i32,
     /// Coordenadas del extra F3 en las versiones sin HUD propio.
     pub coords: Option<String>,
     /// F2: copia el frame actual a PNG al terminar de dibujarlo.
@@ -2885,6 +2919,37 @@ impl Renderer {
             } else {
                 (None, None, None)
             };
+        // Borde de 0.25: dos texturas de 16x16 independientes del atlas. El
+        // jar usa rock.png/water.png con GL_REPEAT; el UV 0..128 de la malla
+        // del borde necesita Repeat de verdad, no un tile estirado.
+        let tile_16 = |tile: u32| -> Vec<u8> {
+            let tx = (tile % 16) as usize * 16;
+            let ty = (tile / 16) as usize * 16;
+            let mut px = vec![0u8; 16 * 16 * 4];
+            for y in 0..16 {
+                let src = ((ty + y) * ATLAS_SIZE + tx) * 4;
+                let dst = y * 16 * 4;
+                px[dst..dst + 16 * 4]
+                    .copy_from_slice(&atlas_data[src..src + 16 * 4]);
+            }
+            px
+        };
+        let borde_bg = crear_bg_textura(
+            &uniform_buf,
+            &sampler_rep,
+            16,
+            16,
+            &tile_16(1), // piedra
+            "borde roca",
+        );
+        let borde_agua_bg = crear_bg_textura(
+            &uniform_buf,
+            &sampler_rep,
+            16,
+            16,
+            &tile_16(14), // agua de 0.25
+            "borde agua",
+        );
         let hud_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hud vbuf"),
             // Cubo de la esquina + nueve iconos de la barra rapida + 36 del
@@ -3659,12 +3724,16 @@ impl Renderer {
             pipeline,
             liquid_pipeline,
             bind_group,
+            borde_bg,
+            borde_agua_bg,
             uniform_buf,
             depth_tex,
             depth_view,
             chunks: Vec::new(),
             chunks_liquidos: Vec::new(),
             chunks_liquidos_fog: Vec::new(),
+            borde: None,
+            borde_agua: None,
             hit_pipeline,
             hit_preview_pipeline,
             hit_uniform,
@@ -3733,6 +3802,7 @@ impl Renderer {
             hud_derecha: Vec::new(),
             hud_abajo_derecha: Vec::new(),
             hud_corazones: -1,
+            hud_aire: -1,
             coords: None,
             pedir_captura: false,
             toast_inicio: None,
@@ -3962,6 +4032,17 @@ impl Renderer {
         self.chunks_liquidos_fog = b;
     }
 
+    /// Mallas estaticas del borde. Se pasan vacias para las versiones que no
+    /// tienen el borde de 0.24/0.25.
+    pub fn subir_borde(
+        &mut self,
+        roca: (Vec<Vertex>, Vec<u32>),
+        agua: (Vec<Vertex>, Vec<u32>),
+    ) {
+        self.borde = self.chunk_opcional(&roca.0, &roca.1);
+        self.borde_agua = self.chunk_opcional(&agua.0, &agua.1);
+    }
+
     pub fn actualizar_liquidos(
         &mut self,
         k: usize,
@@ -4121,7 +4202,15 @@ impl Renderer {
                 text.push('\n');
                 text.push_str(c);
             }
-            ui_verts.extend(ui_text_quads(&text, self.config.width, self.config.height));
+            // El jar pinta el FPS en (2,12), debajo del titulo de la version;
+            // el overlay de las Classic lo deja arriba del todo.
+            let y0 = if self.hud_jar { 10.0 } else { 0.0 };
+            ui_verts.extend(ui_text_quads(
+                &text,
+                self.config.width,
+                self.config.height,
+                y0,
+            ));
         }
         // Sprites del jar (0.24/0.25): primero los de gui.png (barra rapida) y
         // luego los de icons.png (cruz y corazones), en ese orden de dibujo.
@@ -4409,6 +4498,16 @@ impl Renderer {
                     self.hud_icons_tam[0],
                     self.hud_icons_tam[1],
                 );
+                if self.hud_aire >= 0 {
+                    hud_aire_tex(
+                        &mut tex_icons,
+                        self.hud_aire,
+                        self.config.width,
+                        self.config.height,
+                        self.hud_icons_tam[0],
+                        self.hud_icons_tam[1],
+                    );
+                }
             } else {
                 ui_verts.extend(hud_corazones_vertices(
                     self.hud_corazones,
@@ -4626,6 +4725,12 @@ impl Renderer {
                 pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..c.icount, 0, 0..1);
             }
+            if let Some(c) = &self.borde {
+                pass.set_bind_group(0, &self.borde_bg, &[]);
+                pass.set_vertex_buffer(0, c.vbuf.slice(..));
+                pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..c.icount, 0, 0..1);
+            }
             if self.nubes {
                 if let Some(bg) = &self.cloud_bg {
                     pass.set_pipeline(&self.cloud_pipeline);
@@ -4739,6 +4844,12 @@ impl Renderer {
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 for c in self.chunks_liquidos.iter().flatten() {
                     if c.icount == 0 { continue; }
+                    pass.set_vertex_buffer(0, c.vbuf.slice(..));
+                    pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..c.icount, 0, 0..1);
+                }
+                if let Some(c) = &self.borde_agua {
+                    pass.set_bind_group(0, &self.borde_agua_bg, &[]);
                     pass.set_vertex_buffer(0, c.vbuf.slice(..));
                     pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..c.icount, 0, 0..1);
@@ -5991,6 +6102,16 @@ mod tests {
         assert_eq!(id_de_jar("c0.0.15a"), "c0.0.15a-05311904");
         assert_eq!(id_de_jar("c0.0.20a"), "c0.0.20a_01");
         assert_eq!(id_de_jar("c0.0.20a_02"), "c0.0.20a_02");
+    }
+
+    #[test]
+    fn las_plantas_de_la_barra_usan_los_tiles_del_atlas() {
+        // En 0.25 el diente de leon/rosa/setas viven en 13/12/29/28. El
+        // 83-86 de la barra de 0.0.20a caia en telas y salia magenta.
+        assert_eq!(hud_textura(36, 1), 13);
+        assert_eq!(hud_textura(37, 1), 12);
+        assert_eq!(hud_textura(38, 1), 29);
+        assert_eq!(hud_textura(39, 1), 28);
     }
 
     #[test]

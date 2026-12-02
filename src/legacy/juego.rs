@@ -13,6 +13,7 @@ use super::level::Nivel;
 use super::tnt::Tnt;
 use super::mesh;
 use super::particula::{self, Particula};
+use super::sonido::Sonido;
 use super::tiles;
 use crate::entity::{randf, Fisica, TipoMob, Zombie};
 use crate::render::{tamano_inicial, Renderer, Vertex};
@@ -388,6 +389,14 @@ fn es_024(version: &str) -> bool {
 
 fn es_025(version: &str) -> bool {
     version == "0.25_SURVIVAL_TEST"
+}
+
+/// BasicAttackAI.doAttack: yRot usa el plano horizontal (x/y del port) y xRot
+/// la diferencia de altura (z). Devolver la pareja en la convencion del port
+/// evita repetir el error de usar z como si fuera una coordenada horizontal.
+fn rumbo_hacia(dx: f32, dy: f32, dz: f32) -> (f32, f32) {
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    (dx.atan2(dy), -(dz.atan2(dist)).to_degrees())
 }
 
 /// Titulo que enseña el HUD. El id interno del port no siempre coincide con
@@ -998,9 +1007,13 @@ struct App {
     inventario_ids: Vec<u8>,
     solid: bool,
     // 0.0.22a: sonido (M lo silencia) y 0.0.23a: menu de opciones con Escape.
-    // La opcion existe en el jar, pero el audio no: el original reproduce
-    // muestras /sound/*.wav que no tenemos, y no se inventan tonos.
+    // 0.24/0.25 solo reproducen los pasos: se leen los OGG de los recursos
+    // locales y no se inventan tonos para lo que el jar no llama.
     sonido: bool,
+    audio: Sonido,
+    // Entity.walkDist/nextStep: distancia acumulada * 0.6 y umbral del paso.
+    paso_dist: f32,
+    paso_siguiente: f32,
     pausa: bool,
     pausa_sel: usize,
     /// Pagina del menu de pausa: 0 = "Game menu" del jar, 1 = "Options".
@@ -1013,6 +1026,9 @@ struct App {
     // lastHealth del jar: la vida que se tenia antes del golpe, para pintar los
     // corazones blancos de la vida perdida.
     salud_previa: i32,
+    // airSupply de Mob.tick: 300 ticks (15 s) de aire; bajo el agua baja uno
+    // por tick y al llegar a cero quita 2 de vida por tick.
+    aire: i32,
     // invulnerableTime / hurtTime en ticks (Mob.hurt).
     invulnerable: i32,
     hurt_time: i32,
@@ -1339,6 +1355,9 @@ impl App {
             inventario_ids,
             solid: false,
             sonido: true,
+            audio: Sonido::nuevo(es_supervivencia(version)),
+            paso_dist: 0.0,
+            paso_siguiente: 0.0,
             pausa: false,
             pausa_sel: 0,
             pausa_pagina: 0,
@@ -1346,6 +1365,7 @@ impl App {
             distancia_corta: false,
             salud: 20,
             salud_previa: 20,
+            aire: 300,
             invulnerable: 0,
             hurt_time: 0,
             ticks: 0,
@@ -1368,6 +1388,73 @@ impl App {
             if let Ok(comando) = std::env::var("RD_SMOKE_COMANDO") {
                 app.ejecutar_comando(&comando);
             }
+            if std::env::var_os("RD_SMOKE_FPS").is_some() {
+                app.show_fps = true;
+            }
+            if std::env::var_os("RD_SMOKE_CAMINA").is_some() {
+                app.keys.insert("w".to_string());
+            }
+            if std::env::var_os("RD_SMOKE_PASOS").is_some() {
+                let bx = app.jugador.x.floor() as i32;
+                let by = app.jugador.y.floor() as i32;
+                let bz = (app.jugador.z - 1.82).floor() as i32;
+                app.nivel.set(bx, by, bz, tiles::PIEDRA);
+                app.jugador.on_ground = true;
+                app.paso_dist = 2.0;
+                app.paso_siguiente = 1.0;
+                app.actualizar_pasos();
+            }
+            // Verificacion real del audio: decodifica un paso local y espera a
+            // que waveOut lo reproduzca. Solo existe en el arnes.
+            if std::env::var_os("RD_SMOKE_SONIDO").is_some() {
+                match super::sonido::Sonido::probar() {
+                    Some((muestras, canales, hz, true)) => println!(
+                        "SONIDO OK muestras={muestras} canales={canales} hz={hz}"
+                    ),
+                    Some((muestras, canales, hz, false)) => println!(
+                        "SONIDO FALLO muestras={muestras} canales={canales} hz={hz}"
+                    ),
+                    None => println!("SONIDO FALLO sin ficheros o sin decodificador"),
+                }
+            }
+            // Verificacion del boton Save level: abre el menu y ejecuta la
+            // misma accion que el clic/Enter. El level.dat se escribe en el
+            // directorio de trabajo de la partida.
+            if std::env::var_os("RD_SMOKE_GUARDAR").is_some() {
+                app.abrir_pausa();
+                app.pausa_sel = 3;
+                app.accion_pausa();
+                println!("GUARDAR accion=Save level");
+            }
+            // RD_SMOKE_POS="x,y,z" y RD_SMOKE_YAW para las capturas del borde
+            // sin teletransporte (0.25 no tiene /tp).
+            if let Ok(p) = std::env::var("RD_SMOKE_POS") {
+                let n: Vec<f32> = p.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                if n.len() >= 3 {
+                    app.jugador.set_pos(n[0], n[1], n[2]);
+                }
+            }
+            if let Ok(y) = std::env::var("RD_SMOKE_YAW") {
+                app.jugador.y_rot = y.parse().unwrap_or(app.jugador.y_rot);
+            }
+            if let Ok(p) = std::env::var("RD_SMOKE_PITCH") {
+                app.jugador.x_rot = p.parse().unwrap_or(app.jugador.x_rot);
+            }
+            // Escena minima para mirar la punteria de un mob: uno delante,
+            // a la misma altura de los pies, y la camara mirandolo.
+            if std::env::var_os("RD_SMOKE_IA").is_some() {
+                app.zombis.clear();
+                let (px, py, pz) = (app.jugador.x, app.jugador.y, app.jugador.z);
+                app.zombis.push(Zombie::new_tipo(
+                    &app.nivel,
+                    px + 4.0,
+                    py,
+                    pz - 0.72,
+                    TipoMob::Zombi,
+                ));
+                app.jugador.y_rot = 90.0;
+                app.jugador.x_rot = 0.0;
+            }
             // Captura del menu de pausa sin tocar el teclado del equipo:
             // RD_SMOKE_PAUSA abre "Game menu" y RD_SMOKE_PAGINA=1, "Options".
             if std::env::var_os("RD_SMOKE_PAUSA").is_some() {
@@ -1384,9 +1471,9 @@ impl App {
                 app.puntuacion = 0;
             }
             // Barra rapida con contenido para las capturas: RD_SMOKE_BARRA=1.
-            // Cinco bloques con 2, 3, 4, 5 y 6 unidades.
+            // Bloques, flores y setas para comprobar sus iconos.
             if std::env::var_os("RD_SMOKE_BARRA").is_some() {
-                for (i, id) in [1u8, 3, 4, 5, 10].iter().enumerate() {
+                for (i, id) in [1u8, 3, 4, 5, 10, 36, 37, 38, 39].iter().enumerate() {
                     if let Some(s) = app.inv_add(*id) {
                         app.inv_count[s] = i as u32 + 2;
                     }
@@ -1531,7 +1618,7 @@ impl App {
                 "Continuar".to_string(),
                 format!(
                     "Mostrar FPS: {}",
-                    if self.hud_visible { "Si" } else { "No" }
+                    if self.show_fps { "Si" } else { "No" }
                 ),
                 format!(
                     "Invertir raton: {}",
@@ -1624,6 +1711,14 @@ impl App {
             r.hud_tick = self.ticks;
             r.hud_corazones = if es_supervivencia(self.version) && self.hud_visible {
                 self.salud
+            } else {
+                -1
+            };
+            r.hud_aire = if es_supervivencia(self.version)
+                && self.hud_visible
+                && self.aire < 300
+            {
+                self.aire
             } else {
                 -1
             };
@@ -1745,9 +1840,20 @@ impl App {
             // Chunk.rebuild actualiza las dos capas y suma dos updates.
             self.chunk_updates += (2 * nx * ny) as u32;
         }
+        // 0.24/0.25: LevelRenderer dibuja roca y agua fuera del mundo. Las
+        // Classic anteriores no tienen ese borde.
+        let (borde, borde_agua) = if es_supervivencia(self.version) {
+            (
+                mesh::borde_025(&self.nivel),
+                mesh::borde_agua_025(&self.nivel),
+            )
+        } else {
+            ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()))
+        };
         if let Some(r) = &mut self.renderer {
             r.subir_chunks(capa0, capa1);
             r.subir_liquidos(liquidos0, liquidos1);
+            r.subir_borde(borde, borde_agua);
         }
     }
 
@@ -1870,7 +1976,9 @@ impl App {
             let bz = pos[2].floor() as i32;
             // LevelRenderer.pick prueba todos los tiles no vacios, no solo los
             // solidos: el arbusto (isSolid=false) tambien se apunta y se rompe.
-            if self.nivel.get(bx, by, bz) != tiles::AIRE {
+            // El agua y la lava no son apuntables en 0.24/0.25.
+            let id = self.nivel.get(bx, by, bz);
+            if id != tiles::AIRE && id != tiles::AGUA && id != tiles::LAVA {
                 return Some(((bx, by, bz), (normal[0], normal[1], normal[2])));
             }
             let step = [
@@ -1908,6 +2016,52 @@ impl App {
 }
 
 impl App {
+    /// Entity.move: walkDist += distancia horizontal * 0.6; cada umbral
+    /// nextStep reproduce `step.` + SoundType del bloque bajo los pies.
+    fn actualizar_pasos(&mut self) {
+        if !es_supervivencia(self.version) || self.muerto || !self.sonido {
+            return;
+        }
+        let dx = self.jugador.x - self.jugador.xo;
+        let dy = self.jugador.y - self.jugador.yo;
+        self.paso_dist += (dx * dx + dy * dy).sqrt() * 0.6;
+        if !self.jugador.on_ground || self.paso_dist <= self.paso_siguiente {
+            return;
+        }
+        self.paso_siguiente += 1.0;
+        let x = self.jugador.x.floor() as i32;
+        let y = self.jugador.y.floor() as i32;
+        let z = (self.jugador.z - 1.82).floor() as i32;
+        let tipo = tiles::sonido(self.nivel.get(x, y, z));
+        if !tipo.is_empty() {
+            if std::env::var_os("RD_SMOKE_PASOS").is_some() {
+                println!("PASO tipo={tipo} bloque={}", self.nivel.get(x, y, z));
+            }
+            self.audio.tocar(&format!("step.{tipo}"));
+        }
+    }
+
+    /// Mob.tick: airSupply de 300 ticks. `isUnderWater` del jar mira el
+    /// bloque 0.12 por encima de los pies, no la altura de los ojos.
+    fn actualizar_aire(&mut self) {
+        if !es_supervivencia(self.version) || self.muerto {
+            self.aire = 300;
+            return;
+        }
+        let bx = self.jugador.x.floor() as i32;
+        let by = self.jugador.y.floor() as i32;
+        let bz = (self.jugador.z + 0.12).floor() as i32;
+        if self.nivel.get(bx, by, bz) == tiles::AGUA {
+            if self.aire > 0 {
+                self.aire -= 1;
+            } else {
+                self.dano_jugador_desde(2, None);
+            }
+        } else {
+            self.aire = 300;
+        }
+    }
+
     /// Mob.hurt del jar aplicado al jugador: invulnerableDuration 30 ticks,
     /// lastHealth para los corazones blancos, hurtTime 10 y empuje de 0.4 hacia
     /// atras (con el salto limitado a 0.4). Sin agresor, el jar solo sortea el
@@ -2016,32 +2170,16 @@ impl App {
             if d2 < 0.01 {
                 continue;
             }
-            let d = d2.sqrt();
-            otros.push((j, dx / d * 0.05, dy / d * 0.05));
+            // Entity.push: los dos componentes se dividen por d2.
+            otros.push((j, dx / d2 * 0.05, dy / d2 * 0.05));
         }
-        let jugador = if !self.muerto && self.jugador.bb.intersects(&bb) {
-            let (dx, dy) = (self.jugador.x - mx, self.jugador.y - my);
-            let d2 = dx * dx + dy * dy;
-            if d2 >= 0.01 {
-                let d = d2.sqrt();
-                Some((dx / d * 0.05, dy / d * 0.05))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        // El jugador no override isPushable() (Entity devuelve false), asi
+        // que Mob.push del jar NO empuja al jugador.
         for (j, ux, uy) in &otros {
             self.zombis[*j].e.xd += *ux;
             self.zombis[*j].e.yd += *uy;
             self.zombis[i].e.xd -= *ux;
             self.zombis[i].e.yd -= *uy;
-        }
-        if let Some((ux, uy)) = jugador {
-            self.jugador.xd += ux;
-            self.jugador.yd += uy;
-            self.zombis[i].e.xd -= ux;
-            self.zombis[i].e.yd -= uy;
         }
     }
 
@@ -2064,10 +2202,15 @@ impl App {
             if self.muerto || !it.caja().intersects(&area) {
                 continue;
             }
-            // Las setas se comen (contador de siempre); el resto va a la barra.
+            // 0.25: las setas tambien entran en la barra (Inventory.addResource),
+            // para poder comerlas con el derecho. El contador antiguo se
+            // conserva para el atajo H del port.
             match it.recurso {
                 tiles::CHAMPINON_MARRON | tiles::CHAMPINON_ROJO => {
                     self.setas_marrons += 1;
+                    self.bloques[it.recurso as usize] =
+                        self.bloques[it.recurso as usize].saturating_add(1);
+                    recogidos.push(it.recurso);
                 }
                 id => {
                     self.bloques[id as usize] = self.bloques[id as usize].saturating_add(1);
@@ -2671,6 +2814,10 @@ impl App {
 
     fn romper(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.nivel.get(x, y, z);
+        // 0.24/0.25: el agua y la lava no se rompen.
+        if id == tiles::AGUA || id == tiles::LAVA {
+            return false;
+        }
         // 0.27: golpear la TNT la enciende (Tile.destroy de j.class crea un
         // PrimedTnt en el centro) y el bloque desaparece sin soltar nada.
         if es_027(self.version) && id == tiles::TNT {
@@ -2840,16 +2987,16 @@ impl App {
                     "Render distance: {}",
                     if self.distancia_corta { "SHORT" } else { "FAR" }
                 ),
-                format!("Show FPS: {}", if self.hud_visible { "ON" } else { "OFF" }),
+                format!("Show FPS: {}", if self.show_fps { "ON" } else { "OFF" }),
             ]
         } else {
             vec![
                 "Back to game".to_string(),
                 "Options...".to_string(),
                 "Generate new level...".to_string(),
-                // c/m.java: sin sesion de servidor, Save y Load van apagados y
-                // con la etiqueta en gris (&7); el texto es el del jar.
-                "&7Save level..".to_string(),
+                // Save level guarda el level.dat local. Load sigue apagado:
+                // sin sesion de servidor no hay nivel remoto que cargar.
+                "Save level..".to_string(),
                 "&7Load level..".to_string(),
             ]
         }
@@ -2857,7 +3004,7 @@ impl App {
 
     fn boton_pausa_en(&self, mx: f32, my: f32) -> Option<usize> {
         for i in 0..self.etiquetas_pausa().len() {
-            if self.pausa_pagina == 0 && (i == 3 || i == 4) {
+            if es_supervivencia(self.version) && self.pausa_pagina == 0 && i == 4 {
                 continue;
             }
             let (bx, by) = self.boton_pausa_pos(i);
@@ -2902,7 +3049,7 @@ impl App {
                 let (bx, by) = self.boton_pausa_pos(i);
                 let dentro = mx >= bx && mx < bx + 200.0 && my >= by && my < by + 20.0;
                 // Estado 0 de gui.png = boton apagado.
-                let apagado = self.pausa_pagina == 0 && (i == 3 || i == 4);
+                let apagado = es_supervivencia(self.version) && self.pausa_pagina == 0 && i == 4;
                 let estado = if apagado {
                     0
                 } else if dentro {
@@ -2915,17 +3062,62 @@ impl App {
             .collect()
     }
 
+    /// Navegacion con flechas del menu de pausa. Salta el "Load level.."
+    /// apagado (0.25 sin servidor) para que Enter no caiga en un boton muerto.
+    /// F3: en las Classic anteriores a Survival oculta el HUD de depuracion;
+    /// en 0.24/0.25 solo alterna el contador de FPS, como showFrameRate.
+    fn alternar_fps(&mut self) {
+        if self.modo == Modo::Clasico && !es_supervivencia(self.version) {
+            self.hud_visible = !self.hud_visible;
+            self.actualizar_hud();
+        } else {
+            self.show_fps = !self.show_fps;
+        }
+    }
+
+    fn mover_pausa_sel(&mut self, delta: isize) {
+        let n = self.etiquetas_pausa().len().max(1) as isize;
+        for _ in 0..n {
+            self.pausa_sel = ((self.pausa_sel as isize + delta + n) % n) as usize;
+            if !(es_supervivencia(self.version) && self.pausa_pagina == 0 && self.pausa_sel == 4) {
+                break;
+            }
+        }
+    }
+
     fn accion_pausa(&mut self) {
+        // Las Classic anteriores a Survival usan el menu de texto de 0.0.23a:
+        // sus cinco lineas se activan con Enter/flechas, no con los botones del
+        // jar. Sin esta rama, Enter ejecutaba acciones del menu de 0.25.
+        if !es_supervivencia(self.version) {
+            match self.pausa_sel {
+                0 => self.cerrar_pausa(),
+                1 => self.show_fps = !self.show_fps,
+                2 => self.invertir_y = !self.invertir_y,
+                3 => self.distancia_corta = !self.distancia_corta,
+                4 => {
+                    self.sonido = !self.sonido;
+                    self.audio.activar(self.sonido);
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.pausa_pagina == 1 {
             match self.pausa_sel {
                 0 => {
                     self.pausa_pagina = 0;
                     self.pausa_sel = 0;
                 }
-                1 => self.sonido = !self.sonido,
+                1 => {
+                    self.sonido = !self.sonido;
+                    self.audio.activar(self.sonido);
+                }
                 2 => self.invertir_y = !self.invertir_y,
                 3 => self.distancia_corta = !self.distancia_corta,
-                4 => self.hud_visible = !self.hud_visible,
+                // "Show FPS" es el showFrameRate del jar: no apaga el resto
+                // del HUD, solo el contador.
+                4 => self.show_fps = !self.show_fps,
                 _ => {}
             }
             return;
@@ -2937,7 +3129,17 @@ impl App {
                 self.pausa_sel = 0;
             }
             2 => self.generar_nivel_nuevo(),
+            3 => self.guardar_nivel(),
             _ => {}
+        }
+    }
+
+    /// "Save level..": escribe level.dat con el mundo actual. No cierra el
+    /// menu; el aviso va a la consola del chat para que se vea al volver.
+    fn guardar_nivel(&mut self) {
+        match self.nivel.save() {
+            Ok(()) => self.chat("Nivel guardado en level.dat.".to_string()),
+            Err(e) => self.chat(format!("No se pudo guardar el nivel: {e}")),
         }
     }
 
@@ -3203,15 +3405,14 @@ impl ApplicationHandler for App {
                 if self.pausa {
                     if state == ElementState::Pressed && !repeat {
                         match &logical_key {
-                            Key::Named(NamedKey::ArrowUp) => {
-                                let n = self.etiquetas_pausa().len().max(1);
-                                self.pausa_sel = (self.pausa_sel + n - 1) % n;
-                            }
-                            Key::Named(NamedKey::ArrowDown) => {
-                                let n = self.etiquetas_pausa().len().max(1);
-                                self.pausa_sel = (self.pausa_sel + 1) % n;
-                            }
+                            Key::Named(NamedKey::ArrowUp) => self.mover_pausa_sel(-1),
+                            Key::Named(NamedKey::ArrowDown) => self.mover_pausa_sel(1),
                             Key::Named(NamedKey::Enter) => self.accion_pausa(),
+                            Key::Named(NamedKey::ArrowLeft) | Key::Named(NamedKey::ArrowRight)
+                                if self.pausa_pagina == 1 =>
+                            {
+                                self.accion_pausa()
+                            }
                             _ => {}
                         }
                     }
@@ -3329,14 +3530,7 @@ impl ApplicationHandler for App {
                             }
                         }
                         Key::Named(NamedKey::F3) => {
-                            if self.modo == Modo::Clasico {
-                                // Classic: F3 oculta o muestra su HUD (version y
-                                // "N fps, N chunk updates"), que ya viene visible.
-                                self.hud_visible = !self.hud_visible;
-                                self.actualizar_hud();
-                            } else {
-                                self.show_fps = !self.show_fps;
-                            }
+                            self.alternar_fps();
                         }
                         Key::Named(NamedKey::F2) => {
                             if self.extra_shots {
@@ -3377,6 +3571,7 @@ impl ApplicationHandler for App {
                             // port, pero el ajuste se conserva).
                             if c.eq_ignore_ascii_case("m") && es_022a(self.version) {
                                 self.sonido = !self.sonido;
+                                self.audio.activar(self.sonido);
                                 self.chat(format!(
                                     "Sonido {}.",
                                     if self.sonido { "activado" } else { "desactivado" }
@@ -3660,6 +3855,16 @@ impl ApplicationHandler for App {
         };
         let dt = now.duration_since(self.last).as_secs_f32().min(tope);
         self.last = now;
+        // Escena de borde: mantiene al jugador junto al limite sin que la
+        // gravedad lo hunda mientras se toma la captura.
+        if std::env::var_os("RD_SMOKE_BORDE").is_some() {
+            let z = std::env::var("RD_SMOKE_BORDE_Z")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(29.0);
+            self.jugador.set_pos(-6.0, 128.0, z);
+            self.tick_acc = 0.0;
+        }
         if es_familia_014(self.version) || es_supervivencia(self.version) {
             // Con una pantalla delante (pausa, muerte, inventario, consola) el
             // jar deja de repetir porque no lee el raton; el port tiene que
@@ -3694,8 +3899,16 @@ impl ApplicationHandler for App {
                 - (if self.keys.contains("a") || self.keys.contains("arrowleft") { 1.0 } else { 0.0 })
         };
         let jump = !bloqueado && self.keys.contains(" ");
-        let reset_mantenido = self.keys.contains("r") || self.keys.contains("R");
-        let version_13a = es_13a(self.version);
+        // 0.24/0.25 ya no reinician con R: alli la R es "Save location".
+        // El reinicio de posicion solo existio antes de Survival Test.
+        let reset_mantenido = (self.keys.contains("r") || self.keys.contains("R"))
+            && !es_supervivencia(self.version);
+        // 0.13a y todas las Classic siguientes (0.14a-0.25) usan la fisica
+        // nueva: salto 0.42, aceleracion 0.1/0.02, gravedad 0.08 y friccion
+        // 0.91/0.98/0.6. Las constantes RD solo valen para pre-Classic.
+        let version_13a = es_13a(self.version)
+            || es_familia_014(self.version)
+            || es_027(self.version);
         if !self.pausa {
             self.tick_acc += dt;
         }
@@ -3912,9 +4125,12 @@ impl ApplicationHandler for App {
                                     if z.atacando {
                                         let dist = tdist2.sqrt();
                                         // yRot = atan2(dz,dx) - 90 y
-                                        // xRot = -atan2(dy, dist3D).
-                                        z.rot = tdx.atan2(tdz);
-                                        z.x_rot = -(tdy.atan2(dist)).to_degrees();
+                                        // xRot = -atan2(dy, dist3D). En el port
+                                        // x/y son el plano horizontal y z la altura,
+                                        // asi que el yaw sale de x/y y el pitch de z.
+                                        let (rot, pitch) = rumbo_hacia(tdx, tdy, tdz);
+                                        z.rot = rot;
+                                        z.x_rot = pitch;
                                         if dist < 2.0 && z.attack_delay == 0 && vision {
                                             z.attack_time = 5;
                                             z.attack_delay = 10 + (randf() * 20.0) as i32;
@@ -4124,7 +4340,9 @@ impl ApplicationHandler for App {
                     &self.nivel,
                     f,
                     s,
-                    self.salto_presionado,
+                    // El jar mantiene `jumping` mientras se pulsa: al aterrizar
+                    // con la tecla apretada vuelve a saltar.
+                    jump,
                     jump,
                     self.reinicio_presionado,
                     true,
@@ -4140,6 +4358,10 @@ impl ApplicationHandler for App {
                     reset_mantenido,
                 );
             }
+            // Mob.tick: aire bajo el agua y dano al agotarse.
+            self.actualizar_aire();
+            // Entity.move: pasos sobre el bloque que hay bajo los pies.
+            self.actualizar_pasos();
         }
         // LevelRenderer.updateDirtyChunks: una vez por frame, despues de todos
         // los ticks, para que la hierba/arbustos cambiados por el nivel se vean.
@@ -4317,7 +4539,13 @@ impl ApplicationHandler for App {
         // caeria el bloque, no en la apuntada.
         // renderHit con mode 1: el preview va en la casilla contigua y dibuja
         // el bloque elegido, no el velo blanco del modo romper.
-        let mut hit = self.hit;
+        // 0.24/0.25 no dibujan la seleccion blanca: LevelRenderer.pick no
+        // tiene renderHit y el HUD no resalta el bloque apuntado.
+        let mut hit = if es_supervivencia(self.version) {
+            None
+        } else {
+            self.hit
+        };
         let mut preview = None;
         if self.modo == Modo::Clasico && self.modo_edicion && self.edit_mode == 1 {
             preview = Some(self.pintura);
@@ -5444,6 +5672,144 @@ mod tests {
         app.sincronizar_barra();
         app.pintura = tiles::PIEDRA;
         assert!(!app.usar_seleccionado());
+    }
+
+    #[test]
+    fn la_seta_recogida_entra_en_la_mano_y_se_puede_comer() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let (px, py, pz) = (app.jugador.x, app.jugador.y, app.jugador.z);
+        app.items.push(Item::nuevo(
+            px,
+            py,
+            pz - 0.5,
+            tiles::CHAMPINON_MARRON,
+            tiles::textura_particula(tiles::CHAMPINON_MARRON),
+        ));
+        app.recoger_items();
+        assert!(app.inv_slot(tiles::CHAMPINON_MARRON).is_some());
+        assert_eq!(app.pintura, tiles::CHAMPINON_MARRON);
+        app.salud = 10;
+        assert!(app.usar_seleccionado());
+        assert_eq!(app.salud, 15);
+    }
+
+    #[test]
+    fn el_agua_no_se_puede_apuntar_ni_romper() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.jugador.set_pos(100.5, 100.5, 60.0);
+        app.jugador.y_rot = 0.0;
+        app.jugador.x_rot = 0.0;
+        app.nivel.set(100, 99, 60, tiles::AGUA);
+        app.nivel.set(100, 97, 60, tiles::PIEDRA);
+        // El pick atraviesa el agua y llega a la piedra de detras.
+        let hit = app.raycast(app.jugador.camara(1.0)).unwrap();
+        assert_eq!(hit.0, (100, 97, 60));
+        assert!(!app.romper(100, 99, 60));
+        assert_eq!(app.nivel.get(100, 99, 60), tiles::AGUA);
+    }
+
+    #[test]
+    fn el_aire_baja_bajo_el_agua_y_se_recupera_fuera() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let (x, y) = (
+            app.jugador.x.floor() as i32,
+            app.jugador.y.floor() as i32,
+        );
+        let z = (app.jugador.z + 0.12).floor() as i32;
+        app.nivel.set(x, y, z, tiles::AGUA);
+        app.actualizar_aire();
+        assert_eq!(app.aire, 299);
+        app.nivel.set(x, y, z, tiles::AIRE);
+        app.actualizar_aire();
+        assert_eq!(app.aire, 300);
+    }
+
+    #[test]
+    fn el_menu_viejo_togglea_mostrar_fps_y_no_oculta_el_hud() {
+        let mut app = App::new("c0.0.23a", Modo::Clasico);
+        app.pausa = true;
+        app.pausa_sel = 1;
+        let hud_antes = app.hud_visible;
+        app.accion_pausa();
+        assert!(app.show_fps);
+        assert_eq!(app.hud_visible, hud_antes);
+    }
+
+    #[test]
+    fn show_fps_del_menu_025_solo_cambia_el_contador() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.pausa = true;
+        app.pausa_pagina = 1;
+        app.pausa_sel = 4;
+        let hud_antes = app.hud_visible;
+        app.accion_pausa();
+        assert!(app.show_fps);
+        assert_eq!(app.hud_visible, hud_antes);
+    }
+
+    #[test]
+    fn los_toggles_del_menu_025_cambian_solo_su_opcion() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.pausa = true;
+        app.pausa_pagina = 1;
+        let hud = app.hud_visible;
+        app.pausa_sel = 1;
+        let sonido = app.sonido;
+        app.accion_pausa();
+        assert_eq!(app.sonido, !sonido);
+        app.pausa_sel = 2;
+        let invertir = app.invertir_y;
+        app.accion_pausa();
+        assert_eq!(app.invertir_y, !invertir);
+        app.pausa_sel = 3;
+        let distancia = app.distancia_corta;
+        app.accion_pausa();
+        assert_eq!(app.distancia_corta, !distancia);
+        app.pausa_sel = 4;
+        app.accion_pausa();
+        assert!(app.show_fps);
+        assert_eq!(app.hud_visible, hud);
+        app.pausa_sel = 0;
+        app.accion_pausa();
+        assert_eq!(app.pausa_pagina, 0);
+    }
+
+    #[test]
+    fn f3_no_oculta_el_hud_de_025_y_si_el_de_023a() {
+        let mut survival = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let hud = survival.hud_visible;
+        survival.alternar_fps();
+        assert!(survival.show_fps);
+        assert_eq!(survival.hud_visible, hud);
+        let mut classic = App::new("c0.0.23a", Modo::Clasico);
+        let fps = classic.show_fps;
+        let hud_classic = classic.hud_visible;
+        classic.alternar_fps();
+        assert_eq!(classic.show_fps, fps);
+        assert_ne!(classic.hud_visible, hud_classic);
+    }
+
+    #[test]
+    fn el_rumbo_de_un_mob_usa_el_plano_x_y_y_la_altura_z() {
+        let (rot, pitch) = rumbo_hacia(5.0, 0.0, 0.0);
+        assert!((rot - std::f32::consts::FRAC_PI_2).abs() < 0.001);
+        assert!(pitch.abs() < 0.001);
+        let (rot, pitch) = rumbo_hacia(0.0, 5.0, 0.0);
+        assert!(rot.abs() < 0.001);
+        assert!(pitch.abs() < 0.001);
+        // Objetivo por encima: el port mira hacia arriba (pitch negativo).
+        let (_, arriba) = rumbo_hacia(5.0, 0.0, 5.0);
+        let (_, abajo) = rumbo_hacia(5.0, 0.0, -5.0);
+        assert!(arriba < 0.0);
+        assert!(abajo > 0.0);
+    }
+
+    #[test]
+    fn save_level_esta_activo_en_el_menu_de_pausa() {
+        let app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let etiquetas = app.etiquetas_pausa();
+        assert_eq!(etiquetas[3], "Save level..");
+        assert_eq!(etiquetas[4], "&7Load level..");
     }
 
     #[test]

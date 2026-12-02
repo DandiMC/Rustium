@@ -3,6 +3,26 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
+## 0.4.2
+
+**La 0.25 vuelve a beta y cierra su tanda de arreglos.** Se revisaron los
+pasos, la puntería de los mobs, el guardado y los toggles del menú, y el borde
+de roca y agua ya repite su textura como el jar:
+
+- **Pasos**: los OGG de `step/` se leen de los recursos locales, se decodifican
+  y se reproducen; el paso se dispara con `walkDist` y el sonido del bloque que
+  hay bajo los pies.
+- **Puntería**: el giro de los mobs usa el plano x/y y la altura z, en vez de
+  mezclar z con una coordenada horizontal.
+- **Guardado**: **Save level** escribe un `level.dat` gzip con el mundo; **Load**
+  sigue desactivado.
+- **Menú**: sonido, invertir ratón, distancia corta y FPS cambian su opción; F3
+  solo alterna el contador en 0.25 y no oculta el HUD.
+- **Borde**: la roca y el agua usan una textura de 16×16 con sampler Repeat y UV
+  en bloques, así que repiten una vez por bloque sin volver a los ~74.000 quads.
+- La 0.25 vuelve a llevar **BETA**: sigue siendo una reconstrucción, no el jar
+  original de 2009.
+
 ## 0.4.1
 
 **La 0.27 cierra lo que le faltaba.** Con la lluvia, las partículas nuevas y el
@@ -36,8 +56,8 @@ las losas, la TNT y los bloques de construcción ya se puede elegir y jugar:
   de 0.27, igual que el resto de texturas.
 
 En 0.4.0 la 0.27 seguía marcada **beta**: faltaban la lluvia, las partículas nuevas
-y el parpadeo de la TNT. La 0.4.1 los añade y la saca de beta. Las 0.24 y 0.25
-siguen auditadas y sin beta.
+y el parpadeo de la TNT. La 0.4.1 los añade y la saca de beta. La 0.24 sigue sin
+beta; la 0.25 vuelve a beta en 0.4.2.
 
 ## 0.3.19
 

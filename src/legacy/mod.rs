@@ -9,6 +9,7 @@ pub mod level;
 pub mod noisemap;
 pub mod mesh;
 pub mod particula;
+pub mod sonido;
 pub mod perlin;
 pub mod tiles;
 pub mod tnt;

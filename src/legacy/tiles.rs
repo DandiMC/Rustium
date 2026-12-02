@@ -286,6 +286,24 @@ pub fn nombre(id: u8) -> &'static str {
 
 /// Textura base del tile (`Tile.tex`), la que usa `Tile.destroy` para las
 /// particulas. El cesped suelta su lateral (3), no la cara de abajo (2).
+/// SoundType del jar de 0.25 para Entity.move: "step." + este nombre. Las
+/// flores, setas, arbusto, agua y lava son `none` y no suenan.
+pub fn sonido(id: u8) -> &'static str {
+    match id {
+        PIEDRA | LADRILLO | BEDROCK | MENA_ORO | MENA_HIERRO | MENA_CARBON | CRISTAL
+        | HIERRO | LOSA | LOSA_MITAD | LADRILLOS | ADOQUIN_MUSGO => "stone",
+        CESPED | TIERRA | HOJAS => "grass",
+        MADERA | TRONCO | LIBROS => "wood",
+        GRAVA | ARENA => "gravel",
+        ORO => "metal",
+        TELA_BLANCA | TELA_GRIS_CLARA | TELA_GRIS_OSCURA | TELA_ROJA | TELA_NARANJA
+        | TELA_AMARILLA | TELA_CHARTREUSE | TELA_VERDE | TELA_VERDE_PRIMAVERA
+        | TELA_CIAN | TELA_CAPRI | TELA_ULTRAMAR | TELA_VIOLETA | TELA_PURPURA
+        | TELA_MAGENTA | TELA_ROSA | TNT => "cloth",
+        _ => "",
+    }
+}
+
 pub fn textura_particula(id: u8) -> u32 {
     match id {
         CESPED => 3,

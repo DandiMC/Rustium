@@ -10,7 +10,7 @@ and, if there is none, draws its own.
 
 *[Leer en español](README.es.md)*
 
-> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic is beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. The 0.24 and 0.25 Survival Test builds are no longer beta: their models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, and the only deliberate addition left is the port's six-mob spawn. **0.27 is no longer beta**: its slabs, primed TNT, spider, rain, particles and TNT blink are ported from the jar; only the B palette is a testing aid. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
+> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic is beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. 0.24 is not in beta; **0.25 is beta again**: its models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, but its footsteps, mob aim, level saving and menu toggles are still reconstructions, and the port also adds a six-mob spawn. **0.27 is no longer beta**: its slabs, primed TNT, spider, rain, particles and TNT blink are ported from the jar; only the B palette is a testing aid. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
 
 ## How it looks
 
@@ -26,7 +26,7 @@ and, if there is none, draws its own.
 
 ## To play
 
-You only need **the installer**: `Rustium-0.4.1-setup.exe`.
+You only need **the installer**: `Rustium-0.4.2-setup.exe`.
 
 - Nothing else. No Rust, no Java, no official launcher, no account.
 - It installs per user into `%LOCALAPPDATA%\Rustium`, with no administrator prompt.
@@ -38,7 +38,7 @@ You only need **the installer**: `Rustium-0.4.1-setup.exe`.
 ## The versions
 
 The picker above the Play button starts any of the forty builds (the six
-pre-classics, the four private alphas and the first twenty Classics). **The six pre-classics are the 1:1 block and do not carry BETA or REC**, and neither do the two Survival Test builds; Classic and the alphas are beta, and among those the builds without their original jar also carry **REC**:
+pre-classics, the four private alphas and the first twenty Classics). **The six pre-classics are the 1:1 block and do not carry BETA or REC**; 0.24 and 0.27 do not carry it either. Classic and 0.25 are beta, and among those the builds without their original jar also carry **REC**:
 
 | build | what it brings |
 |---|---|
@@ -175,7 +175,7 @@ installed:
 powershell -ExecutionPolicy Bypass -File installer/build.ps1
 ```
 
-The `pequeno` profile strips symbols and optimises for size so the installer stays under the 64 MB update limit of older launchers. It writes `dist/Rustium-0.4.1-setup.exe`, the file to attach to a release. The launcher
+The `pequeno` profile strips symbols and optimises for size so the installer stays under the 64 MB update limit of older launchers. It writes `dist/Rustium-0.4.2-setup.exe`, the file to attach to a release. The launcher
 looks there for the `.exe` asset with its `size` and its `digest: sha256:…`, so a
 release without a published SHA-256 is neither downloaded nor run.
 

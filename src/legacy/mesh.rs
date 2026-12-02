@@ -249,9 +249,157 @@ fn construir_filtrado(
     (verts, idx)
 }
 
+// ---------------------------------------------------------------- borde 0.25
+// LevelRenderer del jar dibuja fuera del mundo un plano de roca a la altura
+// del suelo, paredes de roca en los cuatro bordes y un plano de agua 0.1
+// bloques por debajo del nivel del mar. Sin esto el borde se veia como vacio.
+
+fn quad_borde(
+    verts: &mut Vec<Vertex>,
+    idx: &mut Vec<u32>,
+    p: [[f32; 3]; 4],
+    uv: [(f32, f32); 4],
+    shade: f32,
+) {
+    // El renderer del borde usa una textura de 16x16 con sampler Repeat y
+    // recibe UV en bloques (0..128), no en fracciones del atlas. Asi la roca y
+    // el agua repiten una vez por bloque como rock.png/water.png en el jar.
+    let base = verts.len() as u32;
+    for i in 0..4 {
+        verts.push(Vertex {
+            pos: p[i],
+            uv: [uv[i].0, uv[i].1],
+            shade,
+        });
+    }
+    // Las paredes se ven desde dentro: se emiten las dos orientaciones para
+    // que el back-face culling deje la cara correcta en cada lado.
+    idx.extend_from_slice(&[
+        base, base + 1, base + 2, base, base + 2, base + 3,
+        base, base + 2, base + 1, base, base + 3, base + 2,
+    ]);
+}
+
+/// Plano de roca exterior y paredes de los cuatro bordes.
+pub fn borde_025(nivel: &Nivel) -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idx = Vec::new();
+    let w = nivel.ancho as f32;
+    let h = nivel.alto as f32;
+    let agua = nivel.fondo as f32 * 0.5;
+    let suelo = agua - 2.0;
+    // El jar usa quads de 128 (n4 = min(128, ancho, fondo)), no de 16: con
+    // 16 el borde añadia ~74.000 quads a cada frame. El interior va a y=0 y
+    // queda tapado por el terreno.
+    const BORDE: f32 = 128.0;
+    let mut x = -2048.0f32;
+    while x < w + 2048.0 {
+        let mut z = -2048.0f32;
+        while z < h + 2048.0 {
+            let dentro = x >= 0.0 && z >= 0.0 && x < w && z < h;
+            if !dentro {
+                quad_borde(
+                    &mut verts,
+                    &mut idx,
+                    [[x, suelo, z + BORDE], [x + BORDE, suelo, z + BORDE], [x + BORDE, suelo, z], [x, suelo, z]],
+                    [(0.0, BORDE), (BORDE, BORDE), (BORDE, 0.0), (0.0, 0.0)],
+                    0.5,
+                );
+            }
+            z += BORDE;
+        }
+        x += BORDE;
+    }
+    // Paredes: x=0/x=w y z=0/z=h, de y=0 al suelo.
+    let mut a = 0.0f32;
+    while a < w {
+        let b = (a + BORDE).min(w);
+        quad_borde(
+            &mut verts,
+            &mut idx,
+            [[a, 0.0, 0.0], [b, 0.0, 0.0], [b, suelo, 0.0], [a, suelo, 0.0]],
+            [(0.0, 0.0), (BORDE, 0.0), (BORDE, suelo), (0.0, suelo)],
+            0.8,
+        );
+        quad_borde(
+            &mut verts,
+            &mut idx,
+            [[b, 0.0, h], [a, 0.0, h], [a, suelo, h], [b, suelo, h]],
+            [(0.0, 0.0), (BORDE, 0.0), (BORDE, suelo), (0.0, suelo)],
+            0.8,
+        );
+        a += BORDE;
+    }
+    let mut a = 0.0f32;
+    while a < h {
+        let b = (a + BORDE).min(h);
+        quad_borde(
+            &mut verts,
+            &mut idx,
+            [[0.0, 0.0, a], [0.0, 0.0, b], [0.0, suelo, b], [0.0, suelo, a]],
+            [(0.0, 0.0), (BORDE, 0.0), (BORDE, suelo), (0.0, suelo)],
+            0.6,
+        );
+        quad_borde(
+            &mut verts,
+            &mut idx,
+            [[w, 0.0, b], [w, 0.0, a], [w, suelo, a], [w, suelo, b]],
+            [(0.0, 0.0), (BORDE, 0.0), (BORDE, suelo), (0.0, suelo)],
+            0.6,
+        );
+        a += BORDE;
+    }
+    (verts, idx)
+}
+
+/// Plano de agua exterior en getWaterLevel() - 0.1.
+pub fn borde_agua_025(nivel: &Nivel) -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut idx = Vec::new();
+    let w = nivel.ancho as f32;
+    let h = nivel.alto as f32;
+    let y = nivel.fondo as f32 * 0.5 - 0.1;
+    // Mismo paso de 128 que el plano de roca, como el jar.
+    const BORDE: f32 = 128.0;
+    let mut x = -2048.0f32;
+    while x < w + 2048.0 {
+        let mut z = -2048.0f32;
+        while z < h + 2048.0 {
+            let dentro = x >= 0.0 && z >= 0.0 && x < w && z < h;
+            if !dentro {
+                quad_borde(
+                    &mut verts,
+                    &mut idx,
+                    [[x, y, z + BORDE], [x + BORDE, y, z + BORDE], [x + BORDE, y, z], [x, y, z]],
+                    [(0.0, BORDE), (BORDE, BORDE), (BORDE, 0.0), (0.0, 0.0)],
+                    1.0,
+                );
+            }
+            z += BORDE;
+        }
+        x += BORDE;
+    }
+    (verts, idx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_borde_de_025_usa_los_quads_de_128_del_jar() {
+        let n = Nivel::nuevo_vacio(0, 256, 256, 64);
+        let (verts, _) = borde_025(&n);
+        // Plano exterior 34x34 menos el hueco del mundo, mas las paredes.
+        // Con paso 16 salian ~74.000 quads; con 128, ~1.160.
+        assert!(verts.len() / 4 < 2_000, "{} quads", verts.len() / 4);
+        // La textura del borde es 16x16 con Repeat: las UV van en bloques y
+        // deben llegar a 128, no quedarse en el 0..1 de un tile del atlas.
+        assert!(verts.iter().any(|v| v.uv[0] >= 128.0));
+        assert!(verts.iter().all(|v| (0.0..=128.0).contains(&v.uv[0])));
+        let (agua, _) = borde_agua_025(&n);
+        assert!(agua.iter().any(|v| v.uv[1] >= 128.0));
+    }
 
     #[test]
     fn el_cristal_va_en_la_malla_transparente_y_no_dibuja_caras_entre_cristales() {
