@@ -16,7 +16,7 @@ and, if there is none, draws its own.
 
 ![The Rustium launcher](docs/screenshots/launcher-0.4.3.png)
 
-![Classic 0.0.12a, with water and lava](docs/screenshots/classic012a.png)
+![0.25_SURVIVAL_TEST, with a zombie on the hills](docs/screenshots/survival025.png)
 
 ![The Worlds tab](docs/screenshots/launcher-worlds-0.4.3.png)
 

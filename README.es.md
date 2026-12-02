@@ -16,7 +16,7 @@ y, si no hay ninguna, dibuja las suyas.
 
 ![El launcher de Rustium](docs/screenshots/launcher-0.4.3.png)
 
-![Classic 0.0.12a, con agua y lava](docs/screenshots/classic012a.png)
+![0.25_SURVIVAL_TEST, con un zombi en la colina](docs/screenshots/survival025.png)
 
 ![La pestaña Mundos](docs/screenshots/launcher-worlds-0.4.3.png)
 
