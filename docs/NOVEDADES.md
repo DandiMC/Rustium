@@ -3,6 +3,21 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
+## 0.4.3
+
+**Mismo juego, número nuevo: así el aviso de actualización vuelve a salir.** El
+launcher compara el tag del último release con su propia versión, de modo que
+reemplazar el `.exe` de un release ya publicado no avisa a quien tenga instalada
+esa versión. Por eso los binarios y los seis arreglos de la 0.4.2 (hojas, física,
+orilla del agua, rueda del inventario, Generate new level y flechas) se publican
+bajo 0.4.3:
+
+- **Contenido**: no hay cambios respecto al instalador 0.4.2 ya recompilado. Son
+  los 40 binarios del perfil `pequeno` y los mismos arreglos, contados en la nota
+  de la 0.4.2.
+- **Actualización**: al subir el número, el launcher de 0.4.2 o anterior ve la
+  versión nueva, descarga el instalador y lo ejecuta por encima.
+
 ## 0.4.2
 
 **La 0.25 vuelve a beta y cierra su tanda de arreglos.** Se revisaron los
