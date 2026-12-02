@@ -5902,13 +5902,13 @@ pub fn parchear_atlas_014(data: &mut [u8]) {
 }
 
 /// Copia la flecha de `item/arrows.png` (las dos Survival Test) al atlas.
-/// `Arrow.render$2a8c5a` dibuja el arma con dos siluetas de 16x5 px dentro de ese
-/// PNG: las filas 0-4 son la flecha del jugador (type 0) y las filas 10-14 la
-/// del esqueleto (type 1), con v = (5 + 10 * type) / 32. Se copian tal cual, sin
-/// recolorear, a los tiles 90 y 91; el resto del tile queda vacio porque el UV
-/// de la particula solo cubre esas cinco filas. Los tiles 87/88 son de relleno
-/// en 0.25 y se dejan como estan en el jar: el atlas solo difiere donde viven
-/// las flechas, que ningun bloque de esa version usa.
+/// `Arrow.render$2a8c5a` usa dos trozos del PNG por flecha: la silueta entera
+/// de 16x5 px (u 0..0,5, v (0+10*type)/32..(5+10*type)/32) para los cuatro
+/// planos largos, y un trozo de 5x5 px del asta (u 0..5/32, v
+/// (5+10*type)/32..(10+10*type)/32) para el cuadrado de la cola. El tile del
+/// atlas guarda los dos: filas 0-4 la silueta completa y filas 5-9 (solo las
+/// cinco primeras columnas) el asta. Los tiles 90 y 91 son de relleno en 0.25
+/// (ningun bloque los usa), asi que ahi no se pisa ningun pixel del jar.
 fn importar_flechas_del_jar(data: &mut [u8], img_w: usize, img_h: usize, src: &[u8]) {
     if data.len() < ATLAS_SIZE * ATLAS_SIZE * 4 || src.len() < img_w * img_h * 4 {
         return;
@@ -5922,6 +5922,7 @@ fn importar_flechas_del_jar(data: &mut [u8], img_w: usize, img_h: usize, src: &[
                 data[i..i + 4].fill(0);
             }
         }
+        // Silueta completa (16 px de ancho, 5 de alto) en las filas 0-4.
         for py in 0..5 {
             let sy = fila0 + py;
             if sy >= img_h {
@@ -5930,6 +5931,18 @@ fn importar_flechas_del_jar(data: &mut [u8], img_w: usize, img_h: usize, src: &[
             for px in 0..TILE.min(img_w) {
                 let si = (sy * img_w + px) * 4;
                 let di = ((ty * TILE + py) * ATLAS_SIZE + tx * TILE + px) * 4;
+                data[di..di + 4].copy_from_slice(&src[si..si + 4]);
+            }
+        }
+        // Asta: las cinco primeras columnas de las cinco filas siguientes.
+        for py in 0..5 {
+            let sy = fila0 + 5 + py;
+            if sy >= img_h {
+                continue;
+            }
+            for px in 0..5.min(img_w) {
+                let si = (sy * img_w + px) * 4;
+                let di = ((ty * TILE + 5 + py) * ATLAS_SIZE + tx * TILE + px) * 4;
                 data[di..di + 4].copy_from_slice(&src[si..si + 4]);
             }
         }

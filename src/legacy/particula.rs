@@ -403,13 +403,12 @@ impl Particula {
             let v1 = v0 + if self.full_tile { 0.0625 * self.sprite_alto } else { 0.015609375 };
             (u0, u1, v0, v1)
         };
-        // La flecha se estira en la direccion de vuelo (el original dibuja un
-        // palo largo y fino; aqui el quad es una placa de 0.9 x 0.281 bloques).
-        let (der, arr) = if self.es_flecha {
-            ejes_flecha(self, der, arr)
-        } else {
-            (der, arr)
-        };
+        // La flecha es un modelo de seis quads girado en el espacio, no un
+        // cartel: se dibuja aparte con su propia geometria.
+        if self.es_flecha {
+            self.vertices_flecha(a, verts, idx);
+            return;
+        }
         let r = 0.1 * self.size * self.medio[0];
         let ra = 0.1 * self.size * self.medio[1];
         let cx = self.xo + (self.x - self.xo) * a;
@@ -437,31 +436,118 @@ impl Particula {
         idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         idx.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
     }
+
+    /// Arrow.render del jar: seis quads en vez de un cartel. Cuatro planos de
+    /// 0,9 x 0,225 girados 45 + 90k alrededor del eje (cada uno lleva la
+    /// silueta entera de item/arrows.png) y un cuadrado de 0,225 en la cola
+    /// con el trozo del asta. Escala 0,05625 y el centro baja 0,125
+    /// (heightOffset/2 = 0,25/2).
+    fn vertices_flecha(&self, a: f32, verts: &mut Vec<Vertex>, idx: &mut Vec<u32>) {
+        const S: f32 = 0.05625;
+        let cx = self.xo + (self.x - self.xo) * a;
+        let cy = self.yo + (self.y - self.yo) * a;
+        let cz = self.zo + (self.z - self.zo) * a - 0.125;
+        // Eje en ejes del port: x, fondo (y) y alto (z).
+        let mut d = [self.xd, self.yd, self.zd];
+        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if l < 1e-4 {
+            d = [0.0, 0.0, -1.0];
+        } else {
+            d = [d[0] / l, d[1] / l, d[2] / l];
+        }
+        // Base perpendicular estable; si la flecha vuela casi vertical se usa
+        // el eje de fondo para que el producto vectorial no se anule.
+        let arriba = if d[2].abs() > 0.99 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let mut u = [
+            arriba[1] * d[2] - arriba[2] * d[1],
+            arriba[2] * d[0] - arriba[0] * d[2],
+            arriba[0] * d[1] - arriba[1] * d[0],
+        ];
+        let n = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt().max(1e-4);
+        u = [u[0] / n, u[1] / n, u[2] / n];
+        let w = [
+            d[1] * u[2] - d[2] * u[1],
+            d[2] * u[0] - d[0] * u[2],
+            d[0] * u[1] - d[1] * u[0],
+        ];
+        let tu = (self.tex % 16) as f32 / 16.0;
+        let tv = (self.tex / 16) as f32 / 16.0;
+        let (u1, v5, v10) = (
+            tu + 1.0 / 16.0,
+            tv + 5.0 / 256.0,
+            tv + 10.0 / 256.0,
+        );
+        let u5 = tu + 5.0 / 256.0;
+        // Vertex.pos va en orden (x, alto, fondo): d[1] es la profundidad y
+        // d[2] la altura, asi que la salida cruza esos dos ejes como el resto
+        // de las particulas.
+        let punto = |fwd: f32, p1: [f32; 3], p2: [f32; 3], a1: f32, a2: f32| -> [f32; 3] {
+            [
+                cx + d[0] * fwd * S + p1[0] * a1 * S + p2[0] * a2 * S,
+                cz + d[2] * fwd * S + p1[2] * a1 * S + p2[2] * a2 * S,
+                cy + d[1] * fwd * S + p1[1] * a1 * S + p2[1] * a2 * S,
+            ]
+        };
+        let mut quad = |esquinas: [[f32; 3]; 4], uvs: [[f32; 2]; 4]| {
+            let base = verts.len() as u32;
+            for i in 0..4 {
+                verts.push(Vertex {
+                    pos: esquinas[i],
+                    uv: uvs[i],
+                    shade: self.brillo,
+                });
+            }
+            idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            idx.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+        };
+        // Los cuatro planos largos. El jar arranca con un giro de 45 grados
+        // sobre el eje y repite cada 90.
+        for k in 0..4 {
+            let ang = std::f32::consts::FRAC_PI_4 + k as f32 * std::f32::consts::FRAC_PI_2;
+            let (sa, ca) = ang.sin_cos();
+            let p = [
+                u[0] * ca + w[0] * sa,
+                u[1] * ca + w[1] * sa,
+                u[2] * ca + w[2] * sa,
+            ];
+            quad(
+                [
+                    punto(-8.0, p, w, -2.0, 0.0),
+                    punto(8.0, p, w, -2.0, 0.0),
+                    punto(8.0, p, w, 2.0, 0.0),
+                    punto(-8.0, p, w, 2.0, 0.0),
+                ],
+                [[tu, tv], [u1, tv], [u1, v5], [tu, v5]],
+            );
+        }
+        // Cuadrado de la cola (x=-7 del jar) girado 45 grados sobre el eje.
+        let (sa, ca) = std::f32::consts::FRAC_PI_4.sin_cos();
+        let p = [
+            u[0] * ca + w[0] * sa,
+            u[1] * ca + w[1] * sa,
+            u[2] * ca + w[2] * sa,
+        ];
+        let q = [
+            d[1] * p[2] - d[2] * p[1],
+            d[2] * p[0] - d[0] * p[2],
+            d[0] * p[1] - d[1] * p[0],
+        ];
+        quad(
+            [
+                punto(-7.0, p, q, -2.0, -2.0),
+                punto(-7.0, p, q, -2.0, 2.0),
+                punto(-7.0, p, q, 2.0, 2.0),
+                punto(-7.0, p, q, 2.0, -2.0),
+            ],
+            [[tu, v5], [u5, v5], [u5, v10], [tu, v10]],
+        );
+    }
 }
 
-/// Ejes del quad de una flecha: el largo sigue la velocidad y el corto queda
-/// perpendicular a ella en el plano de la camara. Asi la flecha apunta a donde
-/// vuela en vez de salir siempre horizontal.
-fn ejes_flecha(p: &Particula, der: [f32; 3], arr: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    let v = [p.xd, p.zd, p.yd];
-    let largo = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if largo < 1e-4 {
-        return (der, arr);
-    }
-    let d = [v[0] / largo, v[1] / largo, v[2] / largo];
-    let punto = arr[0] * d[0] + arr[1] * d[1] + arr[2] * d[2];
-    let mut c = [
-        arr[0] - d[0] * punto,
-        arr[1] - d[1] * punto,
-        arr[2] - d[2] * punto,
-    ];
-    let n = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-    if n < 1e-4 {
-        return (d, der);
-    }
-    c = [c[0] / n, c[1] / n, c[2] / n];
-    (d, c)
-}
 
 // Random uniforme en [0,1) para las particulas (Math.random del original).
 fn randf() -> f32 {

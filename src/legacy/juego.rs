@@ -22,7 +22,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{
+    DeviceEvent, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
@@ -597,6 +599,9 @@ struct Jugador {
     y_rot: f32,
     x_rot: f32,
     on_ground: bool,
+    // Entity.horizontalCollision: lo usa Mob.travel para subir 0.3 al tocar un
+    // borde nadando (salir del agua hacia una orilla).
+    colision_horizontal: bool,
     // La caja de colision se guarda, como en Entity del original. Antes se
     // recalculaba desde la altura del ojo en cada tick (z - 1.62) y el redondeo
     // de f32 la dejaba una milesima por debajo del suelo: el clip vertical ya no
@@ -658,6 +663,7 @@ impl Jugador {
             y_rot,
             x_rot,
             on_ground: false,
+            colision_horizontal: false,
             bb: BlockBox { x0: 0.0, x1: 0.0, y0: 0.0, y1: 0.0, z0: 0.0, z1: 0.0 },
             bb_ancho: 0.6,
             bb_alto: 1.8,
@@ -770,8 +776,22 @@ impl Jugador {
         let mut bb = self.bb;
 
         let mut dz = za;
-        for c in &cubes { dz = c.clip_z(&bb, dz); }
+        // Al aterrizar, `z0 + (tope - z0)` deja la caja una milesima por debajo
+        // del bloque y en el tick siguiente el suelo clava los clips
+        // horizontales: el jugador se queda quieto o se hunde. Se guarda el
+        // tope real y se ajusta la caja a el, como si el apoyo fuese exacto.
+        let mut apoyo: Option<f32> = None;
+        for c in &cubes {
+            let antes = dz;
+            dz = c.clip_z(&bb, dz);
+            if dz != antes && za < 0.0 {
+                apoyo = Some(apoyo.map_or(c.z1, |t: f32| t.max(c.z1)));
+            }
+        }
         bb.move_by(0.0, 0.0, dz);
+        if let Some(tope) = apoyo {
+            bb.move_by(0.0, 0.0, tope - bb.z0);
+        }
 
         let mut dx = xa;
         for c in &cubes { dx = c.clip_x(&bb, dx); }
@@ -782,6 +802,7 @@ impl Jugador {
         bb.move_by(0.0, dy, 0.0);
 
         self.on_ground = za0 != dz && za0 < 0.0;
+        self.colision_horizontal = xa0 != dx || ya0 != dy;
         if xa0 != dx { self.xd = 0.0; }
         if za0 != dz { self.zd = 0.0; }
         if ya0 != dy { self.yd = 0.0; }
@@ -824,6 +845,22 @@ impl Jugador {
         if tiles::es_liquido(id) { Some(id) } else { None }
     }
 
+    /// Entity.isInWater/isInLava: `containsLiquid` sobre la caja encogida 0.4
+    /// por arriba y por abajo, no sobre el tile de los pies. Con el tile suelto
+    /// el borde de una orilla contaba como agua y el jugador se quedaba pegado
+    /// o se colaba dentro del bloque.
+    fn en_liquido(&self, nivel: &Nivel) -> (bool, bool) {
+        nivel.liquidos(&self.bb.grown(0.0, 0.0, -0.4))
+    }
+
+    /// Entity.isFree: la caja desplazada no toca ni solidos ni liquido.
+    fn es_libre(&self, x: f32, y: f32, z: f32, nivel: &Nivel) -> bool {
+        let mut bb = self.bb;
+        bb.move_by(x, y, z);
+        let (agua, lava) = nivel.liquidos(&bb);
+        nivel.cubes(&bb).is_empty() && !agua && !lava
+    }
+
     fn move_relative(&mut self, xa: f32, za: f32, speed: f32) {
         let dist = (xa * xa + za * za).sqrt();
         if dist < 0.01 { return; }
@@ -861,34 +898,47 @@ impl Jugador {
             self.reset_pos();
         }
         if es_13a {
-            // Player.a() de 0.0.13a_03: salto 0.42, +0.04 por tick al nadar,
-            // gravedad 0.08/0.02 y friccion 0.8 en agua y 0.5 en lava.
-            let liquido = self.liquido(nivel);
-            if liquido.is_some() {
+            // Mob.travel de 0.0.13a en adelante: salto 0.42, +0.04 por tick al
+            // nadar, gravedad 0.08/0.02, roce 0.91 en el plano y 0.98 en la
+            // vertical (0.8/0.5 dentro de agua/lava). Ojo con los ejes: en el
+            // port `x`/`y` son el plano horizontal y `z` la altura, asi que la
+            // friccion horizontal (0.91) va en xd/yd y la vertical (0.98) en zd.
+            let (agua, lava) = self.en_liquido(nivel);
+            let en_liquido = agua || lava;
+            if en_liquido {
                 if jump_mantenido {
                     self.zd += 0.04;
                 }
             } else if jump_presionado && self.on_ground {
                 self.zd = 0.42;
             }
-            let accel = if liquido.is_some() { 0.02 } else if self.on_ground { 0.1 } else { 0.02 };
+            let accel = if en_liquido { 0.02 } else if self.on_ground { 0.1 } else { 0.02 };
             self.move_relative(f, s, accel);
             let (xd, yd, zd) = (self.xd, self.yd, self.zd);
+            let z_antes = self.z;
             self.mover(xd, yd, zd, nivel);
-            if liquido.is_some() {
-                let roce = if liquido == Some(tiles::LAVA) { 0.5 } else { 0.8 };
+            if en_liquido {
+                let roce = if lava { 0.5 } else { 0.8 };
                 self.xd *= roce;
                 self.yd *= roce;
                 self.zd *= roce;
                 self.zd -= 0.02;
+                // Mob.travel: nadando contra una orilla, si hay hueco 0.6 mas
+                // arriba se sube 0.3. Sin esto el jugador se queda pegado al
+                // borde del agua y acaba metido en el bloque.
+                if self.colision_horizontal
+                    && self.es_libre(xd, yd, zd + 0.6 - self.z + z_antes, nivel)
+                {
+                    self.zd = 0.3;
+                }
             } else {
                 self.xd *= 0.91;
-                self.yd *= 0.98;
-                self.zd *= 0.91;
+                self.yd *= 0.91;
+                self.zd *= 0.98;
                 self.zd -= 0.08;
                 if self.on_ground {
                     self.xd *= 0.6;
-                    self.zd *= 0.6;
+                    self.yd *= 0.6;
                 }
             }
             return;
@@ -1455,6 +1505,42 @@ impl App {
                 app.jugador.y_rot = 90.0;
                 app.jugador.x_rot = 0.0;
             }
+            // Dos flechas delante de la camara (una del jugador y otra de
+            // esqueleto) para la captura del modelo de Arrow.render.
+            if std::env::var_os("RD_SMOKE_FLECHA").is_some() {
+                let (px, py, pz) = (app.jugador.x, app.jugador.y, app.jugador.z);
+                app.jugador.y_rot = 90.0;
+                app.jugador.x_rot = 0.0;
+                // Vuelan de lado (eje +y) para que la camara las vea de perfil.
+                app.particulas.push(Particula::nueva_flecha(
+                    px + 3.0,
+                    py,
+                    pz + 0.55,
+                    0.0,
+                    1.0,
+                    0.0,
+                    true,
+                    None,
+                    1.2,
+                    7,
+                ));
+                app.particulas.push(Particula::nueva_flecha(
+                    px + 3.0,
+                    py,
+                    pz - 0.55,
+                    0.0,
+                    1.0,
+                    0.0,
+                    false,
+                    Some(99),
+                    1.0,
+                    3,
+                ));
+                for p in app.particulas.iter_mut() {
+                    // Quietas en el sitio para la foto (Arrow.hasHit).
+                    p.clavada = true;
+                }
+            }
             // Captura del menu de pausa sin tocar el teclado del equipo:
             // RD_SMOKE_PAUSA abre "Game menu" y RD_SMOKE_PAGINA=1, "Options".
             if std::env::var_os("RD_SMOKE_PAUSA").is_some() {
@@ -1570,7 +1656,7 @@ impl App {
         // a doble tamano en y=60 (30 con glScalef(2,2,2)), el Score en y=100 y
         // dos botones a h/4+72 y h/4+96; el segundo, apagado sin sesion.
         let mut grande = Vec::new();
-        if self.muerto && es_supervivencia(self.version) {
+        if self.muerto && self.pausa_pagina != 2 && es_supervivencia(self.version) {
             let (wg, hg) = self.tamano_gui();
             grande.push(("Game over!".to_string(), wg / 2.0, 60.0));
             // c/p.java: "Score: &e" + puntos, centrado con la fuente real.
@@ -1603,7 +1689,11 @@ impl App {
         // 0.24/0.25: menu de pausa con los botones de gui.png (c/m.java).
         if self.pausa && es_supervivencia(self.version) {
             let (wg, _) = self.tamano_gui();
-            let titulo = if self.pausa_pagina == 1 { "Options" } else { "Game menu" };
+            let titulo = match self.pausa_pagina {
+                1 => "Options",
+                2 => "Generate new level",
+                _ => "Game menu",
+            };
             let ancho_titulo = self.ancho_hud(titulo);
             lineas.push((titulo.to_string(), wg / 2.0 - ancho_titulo / 2.0, 40.0));
             for (i, texto) in self.etiquetas_pausa().iter().enumerate() {
@@ -1674,7 +1764,10 @@ impl App {
                 }
             }
         }
-        let botones_hud = if self.muerto && es_supervivencia(self.version) {
+        let botones_hud = if self.muerto
+            && self.pausa_pagina != 2
+            && es_supervivencia(self.version)
+        {
             self.botones_muerte_hud()
         } else if self.pausa && es_supervivencia(self.version) {
             self.botones_pausa_hud()
@@ -2134,24 +2227,7 @@ impl App {
     /// Entity.isInWater/isInLava: `containsLiquid` sobre la caja encogida 0.4
     /// por arriba y por abajo (en el port el eje vertical es `z`).
     fn liquidos(&self, bb: &BlockBox) -> (bool, bool) {
-        let caja = bb.grown(0.0, 0.0, -0.4);
-        let (mut agua, mut lava) = (false, false);
-        let (x0, x1) = (caja.x0.floor() as i32, caja.x1.floor() as i32);
-        let (y0, y1) = (caja.y0.floor() as i32, caja.y1.floor() as i32);
-        let (z0, z1) = (caja.z0.floor() as i32, caja.z1.floor() as i32);
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                for y in y0..=y1 {
-                    let id = self.nivel.get(x, y, z);
-                    if id == tiles::AGUA {
-                        agua = true;
-                    } else if id == tiles::LAVA {
-                        lava = true;
-                    }
-                }
-            }
-        }
-        (agua, lava)
+        self.nivel.liquidos(&bb.grown(0.0, 0.0, -0.4))
     }
 
     /// BasicAI.tick: tras travel, empuja a las entidades (jugador incluido)
@@ -2252,6 +2328,20 @@ impl App {
         self.inv_count[i] += 1;
         self.inv_pop[i] = 5;
         Some(i)
+    }
+
+    /// Inventory.swapPaint: `selected -= signo(n)`, con vuelta de 9 en 9.
+    fn swap_paint(&mut self, n: f32) {
+        let paso = if n > 0.0 { 1 } else { -1 };
+        let mut sel = self.hotbar_sel as i32 - paso;
+        while sel < 0 {
+            sel += 9;
+        }
+        while sel >= 9 {
+            sel -= 9;
+        }
+        self.hotbar_sel = sel as usize;
+        self.pintura = self.hotbar[self.hotbar_sel];
     }
 
     /// Copia el inventario a la barra rapida que pinta el renderer y deja en la
@@ -2435,12 +2525,20 @@ impl App {
         // Zombie/Pig/Creeper.die: `entity.awardKillScore(this, n)` y
         // `Player.awardKillScore` es el unico que suma.
         if matches!(asesino, Asesino::Jugador) {
+            // 0.27 cambio la tabla: 80 zombi, 120 esqueleto, 200 creeper y
+            // 105 arana (Minecraft Wiki, 0.27 SURVIVAL TEST). En 0.24/0.25
+            // valian 100/100/250 y la arana aun no existia.
+            let vieja = (100, 100, 250, 105);
+            let nueva = (80, 120, 200, 105);
+            let (zombi, esqueleto, creeper, arana) =
+                if es_027(self.version) { nueva } else { vieja };
             self.puntuacion += match tipo {
-                TipoMob::Zombi | TipoMob::Esqueleto => 100,
-                TipoMob::Creeper => 250,
+                TipoMob::Zombi => zombi,
+                TipoMob::Esqueleto => esqueleto,
+                TipoMob::Creeper => creeper,
                 TipoMob::Cerdo => 10,
                 // Spider.deathScore = 105.
-                TipoMob::Arana => 105,
+                TipoMob::Arana => arana,
             };
         }
         if tipo == TipoMob::Cerdo {
@@ -2918,6 +3016,8 @@ impl App {
 
     fn cerrar_pausa(&mut self) {
         self.pausa = false;
+        self.pausa_pagina = 0;
+        self.pausa_sel = 0;
         if let Some(w) = self.window.clone() {
             if w.set_cursor_grab(winit::window::CursorGrabMode::Locked).is_ok() {
                 w.set_cursor_visible(false);
@@ -2963,6 +3063,15 @@ impl App {
     /// cada 24; el de volver al juego va en h/4+120.
     fn boton_pausa_pos(&self, i: usize) -> (f32, f32) {
         let (wg, hg) = self.tamano_gui();
+        // c/f.java: Small/Normal/Huge a h/4, +24 y +48, y Cancel a h/4+120.
+        if self.pausa_pagina == 2 {
+            let y = if i == 3 {
+                hg / 4.0 + 120.0
+            } else {
+                hg / 4.0 + i as f32 * 24.0
+            };
+            return (wg / 2.0 - 100.0, y);
+        }
         let y = if i == 0 {
             hg / 4.0 + 120.0
         } else {
@@ -2975,6 +3084,15 @@ impl App {
     /// pausa y c/k.java para su pantalla de opciones. La geometria pone el
     /// ultimo boton abajo del todo: indice 0.
     fn etiquetas_pausa(&self) -> Vec<String> {
+        if self.pausa_pagina == 2 {
+            // c/f.java: los tres tamanos del generador y Cancel.
+            return vec![
+                "Small".to_string(),
+                "Normal".to_string(),
+                "Huge".to_string(),
+                "Cancel".to_string(),
+            ];
+        }
         if self.pausa_pagina == 1 {
             vec![
                 "Done".to_string(),
@@ -3103,6 +3221,20 @@ impl App {
             }
             return;
         }
+        if self.pausa_pagina == 2 {
+            match self.pausa_sel {
+                0..=2 => self.generar_nivel_nuevo(self.pausa_sel as u32),
+                3 => {
+                    self.pausa_pagina = 0;
+                    self.pausa_sel = 0;
+                    if self.muerto {
+                        self.pausa = false;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.pausa_pagina == 1 {
             match self.pausa_sel {
                 0 => {
@@ -3128,7 +3260,12 @@ impl App {
                 self.pausa_pagina = 1;
                 self.pausa_sel = 0;
             }
-            2 => self.generar_nivel_nuevo(),
+            // c/m.java -> c/p.java -> c/f.java: el boton abre la pantalla de
+            // tamanos, no genera el mundo de golpe.
+            2 => {
+                self.pausa_pagina = 2;
+                self.pausa_sel = 0;
+            }
             3 => self.guardar_nivel(),
             _ => {}
         }
@@ -3143,15 +3280,29 @@ impl App {
         }
     }
 
-    /// "Generate new level..." del jar: mundo nuevo con otra semilla y el
-    /// jugador otra vez en el punto de aparicion, con la vida, las flechas y
-    /// los puntos de una partida recien empezada.
-    fn generar_nivel_nuevo(&mut self) {
+    /// c/f.java + Minecraft.a(int): "Generate new level" genera un mundo nuevo
+    /// del tamano elegido (128 << n: Small 128, Normal 256, Huge 512) y su
+    /// `a(Level)` construye un Player NUEVO: inventario vacio, 20 de vida, 20
+    /// flechas y 0 puntos, en el findSpawn del mundo nuevo. Antes solo se
+    /// cambiaba el terreno y se reaprovechaban posicion, objetos y vida.
+    fn generar_nivel_nuevo(&mut self, tamano: u32) {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as i64)
             .unwrap_or(SPAWN_SEED);
-        self.nivel = Nivel::new_clasico_024(seed);
+        let lado = 128usize << tamano.min(2);
+        self.nivel = Nivel::new_clasico_024_con(seed, lado, lado);
+        let (sx, sy, sz) = self.nivel.find_spawn();
+        self.jugador = Jugador::new(self.nivel.ancho, self.nivel.alto, self.nivel.fondo);
+        self.jugador.nacer_en(&self.nivel, sx, sy, sz);
+        self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
+        // Player nuevo: Inventory() arranca con las nueve casillas vacias.
+        self.inv_slots = [-1; 9];
+        self.inv_count = [0; 9];
+        self.inv_pop = [0; 9];
+        self.hotbar = [0; 9];
+        self.hotbar_sel = 0;
+        self.pintura = 0;
         self.reiniciar_supervivencia();
         self.reconstruir_todo();
         self.cerrar_pausa();
@@ -3640,6 +3791,24 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            // 0.24/0.25: la rueda cambia de casilla en la barra rapida. El jar
+            // llama a Inventory.swapPaint(getEventDWheel()), que resta el signo
+            // y da la vuelta de 9 en 9 (`l.java`).
+            WindowEvent::MouseWheel { delta, .. } => {
+                if es_supervivencia(self.version)
+                    && !self.pausa
+                    && !self.muerto
+                    && !self.chat_abierto
+                {
+                    let n = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                    };
+                    if n != 0.0 {
+                        self.swap_paint(n);
+                    }
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.raton = (position.x as f32, position.y as f32);
             }
@@ -3669,7 +3838,10 @@ impl ApplicationHandler for App {
                     let (wg, hg) = self.tamano_gui();
                     let (bx, by) = (wg / 2.0 - 100.0, hg / 4.0 + 72.0);
                     if mx >= bx && mx < bx + 200.0 && my >= by && my < by + 20.0 {
-                        self.generar_nivel_nuevo();
+                        // c/p.java abre la pantalla de tamanos (c/f.java).
+                        self.pausa = true;
+                        self.pausa_pagina = 2;
+                        self.pausa_sel = 0;
                     }
                     return;
                 }
@@ -5211,6 +5383,66 @@ mod tests {
     }
 
     #[test]
+    fn la_tabla_de_puntos_de_027_es_la_suya() {
+        // 0.27: zombi 80, esqueleto 120, creeper 200.
+        let mut app = App::new("0.27_SURVIVAL_TEST", Modo::Clasico);
+        app.sonido = false;
+        let i = app
+            .zombis
+            .iter()
+            .position(|z| z.tipo == TipoMob::Zombi)
+            .expect("hay zombis en el mundo");
+        app.zombis[i].salud = 1;
+        app.golpear_mob(i);
+        assert_eq!(app.puntuacion, 80);
+        let j = app
+            .zombis
+            .iter()
+            .position(|z| z.tipo == TipoMob::Esqueleto)
+            .expect("hay esqueletos en el mundo");
+        app.zombis[j].salud = 1;
+        app.golpear_mob(j);
+        assert_eq!(app.puntuacion, 80 + 120);
+    }
+
+    #[test]
+    fn la_flecha_se_dibuja_con_el_modelo_de_seis_quads() {
+        // Arrow.render: cuatro planos largos girados 45 + 90k mas el cuadrado
+        // de la cola. Nada de un cartel plano.
+        let mut p = Particula::nueva_flecha(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, true, None, 1.2, 7);
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        p.vertices(1.0, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], &mut v, &mut i);
+        // Cuatro planos largos + el cuadrado de la cola = cinco quads.
+        assert_eq!(v.len(), 20, "cinco quads de cuatro vertices");
+        // Doble cara: 12 indices por quad (dos triangulos por lado).
+        assert_eq!(i.len(), 60);
+        let mut span = [0.0f32; 3];
+        for eje in 0..3 {
+            let min = v.iter().map(|x| x.pos[eje]).fold(f32::INFINITY, f32::min);
+            let max = v.iter().map(|x| x.pos[eje]).fold(f32::NEG_INFINITY, f32::max);
+            span[eje] = max - min;
+        }
+        // 0,9 de largo y 0,225 de ancho: el modelo ocupa las tres dimensiones.
+        assert!(span[0] > 0.85 && span[0] < 0.95, "largo {}", span[0]);
+        assert!(span[1] > 0.1 && span[2] > 0.1, "plano: {span:?}");
+        // Las UV caen dentro del tile 90 (`Arrow` usa 90 normal y 91 de
+        // esqueleto): u en [10/16, 11/16] y v en las diez filas del tile.
+        let (tu, tv) = (0.625f32, 0.3125f32);
+        for vert in &v {
+            assert!(
+                vert.uv[0] >= tu - 0.001 && vert.uv[0] <= tu + 1.0 / 16.0 + 0.001,
+                "u fuera del tile 90: {}",
+                vert.uv[0]
+            );
+            assert!(
+                vert.uv[1] >= tv - 0.001 && vert.uv[1] <= tv + 10.0 / 256.0 + 0.001,
+                "v fuera del tile 90: {}",
+                vert.uv[1]
+            );
+        }
+    }
+
+    #[test]
     fn la_lluvia_de_027_llena_el_anillo_y_dibuja_los_quads() {
         let mut app = App::new("0.27_SURVIVAL_TEST", Modo::Clasico);
         app.sonido = false;
@@ -5514,6 +5746,146 @@ mod tests {
                 "altura={altura}: el jugador se hundio hasta pie={peor:.3}"
             );
         }
+    }
+
+    #[test]
+    fn el_jugador_anda_sobre_una_plataforma_plana() {
+        // 0.25 usa la fisica de Mob.travel: sobre suelo firme el jugador tiene
+        // que avanzar con w. Si la caja queda una milesima dentro del bloque,
+        // los clips horizontales devuelven 0 y se queda clavado en el sitio.
+        let mut nivel = Nivel::new(12345);
+        for x in 64..192 {
+            for y in 64..192 {
+                for z in 0..nivel.fondo {
+                    let id = if z <= 40 { tiles::PIEDRA } else { tiles::AIRE };
+                    nivel.set(x as i32, y as i32, z as i32, id);
+                }
+            }
+        }
+        let mut j = Jugador::new(256, 256, 64);
+        j.set_pos(100.5, 170.5, 45.0);
+        for _ in 0..60 {
+            j.tick_con(&nivel, 0.0, 0.0, false, false, false, true);
+        }
+        println!("asentado x={:.4} y={:.4} pie={:.4} on={} v=({:.4},{:.4})",
+            j.x, j.y, j.bb.z0, j.on_ground, j.xd, j.yd);
+        let y0 = j.y;
+        for i in 0..40 {
+            j.tick_con(&nivel, 1.0, 0.0, false, false, false, true);
+            if i % 10 == 0 {
+                println!("  i={i} y={:.4} pie={:.4} on={} vy={:.4}", j.y, j.bb.z0, j.on_ground, j.yd);
+            }
+        }
+        println!("tras andar x={:.4} y={:.4} pie={:.4}", j.x, j.y, j.bb.z0);
+        assert!(y0 - j.y > 1.0, "no anduvo: {y0:.4} -> {:.4}", j.y);
+        assert!(j.bb.z0 >= 40.999, "se hundio: pie={:.4}", j.bb.z0);
+    }
+
+    #[test]
+    fn la_rueda_cambia_de_casilla_en_la_barra_rapida() {
+        // Inventory.swapPaint: selected -= signo(n), de 9 en 9.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        for (i, id) in [tiles::PIEDRA, tiles::TIERRA, tiles::MADERA]
+            .iter()
+            .enumerate()
+        {
+            if let Some(s) = app.inv_add(*id) {
+                app.inv_count[s] = 1;
+                let _ = i;
+            }
+        }
+        app.hotbar_sel = 0;
+        app.sincronizar_barra();
+        app.swap_paint(-1.0);
+        assert_eq!(app.hotbar_sel, 1);
+        assert_eq!(app.pintura, tiles::TIERRA);
+        app.swap_paint(1.0);
+        assert_eq!(app.hotbar_sel, 0);
+        assert_eq!(app.pintura, tiles::PIEDRA);
+        // Hacia atras desde la primera da la vuelta a la ultima casilla.
+        app.swap_paint(1.0);
+        assert_eq!(app.hotbar_sel, 8);
+    }
+
+    #[test]
+    fn el_nuevo_nivel_estrena_mundo_y_inventario() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.inv_add(tiles::PIEDRA);
+        app.salud = 4;
+        app.puntuacion = 17;
+        let viejo = (app.nivel.ancho, app.nivel.alto);
+        app.generar_nivel_nuevo(0);
+        // Small = 128x128 y un jugador nuevo: inventario vacio, vida y flechas
+        // a tope y en el spawn del mundo nuevo.
+        assert_eq!((app.nivel.ancho, app.nivel.alto), (128, 128));
+        assert_ne!((app.nivel.ancho, app.nivel.alto), viejo);
+        assert!(app.inv_slots.iter().all(|s| *s < 0));
+        assert_eq!(app.pintura, 0);
+        assert_eq!(app.salud, 20);
+        assert_eq!(app.flechas, 20);
+        assert_eq!(app.puntuacion, 0);
+        assert!(!app.muerto && !app.pausa);
+        assert!(app.jugador.x >= 0.0 && app.jugador.x < 128.0);
+    }
+
+    #[test]
+    fn la_pantalla_de_nuevo_nivel_ofrece_los_tres_tamanos() {
+        // c/f.java: Small, Normal, Huge y Cancel.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.pausa = true;
+        app.pausa_pagina = 2;
+        assert_eq!(
+            app.etiquetas_pausa(),
+            vec!["Small", "Normal", "Huge", "Cancel"]
+        );
+        app.pausa_sel = 3;
+        app.accion_pausa();
+        assert_eq!(app.pausa_pagina, 0);
+    }
+
+    #[test]
+    fn el_jugador_sale_del_agua_por_la_orilla_sin_hundirse() {
+        // Mob.travel: nadando contra un borde con hueco 0.6 mas arriba, sube
+        // 0.3 por tick. Antes se quedaba pegado y acababa dentro del bloque.
+        let mut nivel = Nivel::new(12345);
+        for x in 90..120 {
+            for y in 90..120 {
+                for z in 0..nivel.fondo {
+                    let id = if z <= 40 { tiles::PIEDRA } else { tiles::AIRE };
+                    nivel.set(x as i32, y as i32, z as i32, id);
+                }
+            }
+        }
+        // Orilla: columna de piedra hasta z=44 en y <= 100.
+        for x in 90..120 {
+            for y in 90..101 {
+                for z in 41..=44 {
+                    nivel.set(x, y, z, tiles::PIEDRA);
+                }
+            }
+        }
+        for x in 90..120 {
+            for y in 101..120 {
+                for z in 41..=44 {
+                    nivel.set(x, y, z, tiles::AGUA);
+                }
+            }
+        }
+        let mut j = Jugador::new(256, 256, 64);
+        j.set_pos(105.5, 108.5, 43.0);
+        j.y_rot = 0.0; // mira hacia -y, donde esta la orilla
+        let mut peor = f32::INFINITY;
+        for _ in 0..160 {
+            j.tick_con(&nivel, 1.0, 0.0, true, true, false, true);
+            peor = peor.min(j.bb.z0);
+            if j.y < 100.0 {
+                break;
+            }
+        }
+        println!("orilla y={:.2} pie={:.2} peor={peor:.2}", j.y, j.bb.z0);
+        assert!(peor >= 40.99, "se hundio hasta pie={peor:.3}");
+        assert!(j.y < 101.0, "no subio a la orilla: y={:.2}", j.y);
+        assert!(j.bb.z0 >= 43.9, "no salio del agua: pie={:.2}", j.bb.z0);
     }
 
     #[test]

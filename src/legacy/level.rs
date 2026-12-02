@@ -215,6 +215,20 @@ impl Nivel {
         Self::generar_024(seed)
     }
 
+    /// El mismo mundo de 0.24/0.25 con el tamano que pide la pantalla
+    /// "Generate new level": Small 128x128, Normal 256x256 y Huge 512x512
+    /// (`new LevelGenerator(seed).generate(nombre, 128 << n, 128 << n, 64)`).
+    pub fn new_clasico_024_con(seed: i64, ancho: usize, alto: usize) -> Self {
+        let mut n = Self::vacio(seed, ancho, alto, DEPTH, Formato::Cabecera13a);
+        n.lava_cada = 3;
+        n.plantas_no_decauen = true;
+        super::gen025::generar(&mut n, seed);
+        n.liquidos.clear();
+        n.calc_light(0, 0, n.ancho, n.alto);
+        n.volcar_si_toca();
+        n
+    }
+
     /// El mundo de 0.0.24/0.25 generado desde la semilla, sin leer `level.dat`.
     /// Es el mismo que `new_clasico_024` cuando no hay nivel guardado; existe
     /// para que el careo contra el jar pueda fijar la semilla.
@@ -1033,6 +1047,42 @@ impl Nivel {
 
     pub fn is_solid(&self, x: i32, y: i32, z: i32) -> bool {
         tiles::solido(self.get(x, y, z))
+    }
+
+    /// Level.containsLiquid del jar aplicado a una caja: recorre las celdas
+    /// que toca y dice si hay agua y/o lava. Lo usan isInWater/isInLava (la
+    /// caja encogida 0.4 por arriba y abajo) y la salida del agua.
+    pub fn liquidos(&self, bb: &BlockBox) -> (bool, bool) {
+        let (mut x0, mut y0, mut z0) =
+            (bb.x0.floor() as i32, bb.y0.floor() as i32, bb.z0.floor() as i32);
+        if bb.x0 < 0.0 {
+            x0 -= 1;
+        }
+        if bb.y0 < 0.0 {
+            y0 -= 1;
+        }
+        if bb.z0 < 0.0 {
+            z0 -= 1;
+        }
+        let (mut agua, mut lava) = (false, false);
+        let (x1, y1, z1) = (
+            bb.x1.floor() as i32,
+            bb.y1.floor() as i32,
+            bb.z1.floor() as i32,
+        );
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    let id = self.get(x, y, z);
+                    if id == tiles::AGUA {
+                        agua = true;
+                    } else if id == tiles::LAVA {
+                        lava = true;
+                    }
+                }
+            }
+        }
+        (agua, lava)
     }
 
     pub fn is_light_blocker(&self, x: usize, z: usize, y: usize) -> bool {

@@ -312,10 +312,14 @@ pub fn textura_particula(id: u8) -> u32 {
 }
 
 pub fn solido(id: u8) -> bool {
-    // Tile.isSolid() es true por defecto, pero Bush, Leaves y las plantas lo
-    // sobrescriben a false: se atraviesan y no frenan al jugador. El cristal si
-    // es solido: se choca con el aunque se vea a traves.
-    id != AIRE && id != ARBUSTO && id != HOJAS && !es_liquido(id) && !es_planta(id)
+    // Lo que decide la colision en el jar es `Tile.a(x,y,z)`, no isSolidTile:
+    // esa caja es la unidad entera para todo tile salvo aire, liquidos y
+    // plantas (clase l, que devuelve null). Las hojas (clase e, que hereda de
+    // b) y el arbusto (clase m) NO la sobrescriben, asi que se choca con ellos
+    // aunque se vean a traves. Lo que las hojas desactivan es isSolidTile
+    // (c(), solo culling del agua) y blocksLight (b()). El cristal tambien es
+    // solido. Solo flores y setas se atraviesan.
+    id != AIRE && !es_liquido(id) && !es_planta(id)
 }
 
 /// Arena y grava caen: en 0.0.14a se asientan de golpe en el fondo de la
@@ -461,10 +465,13 @@ mod tests {
     }
 
     #[test]
-    fn el_arbusto_se_atraviesa_y_deja_pasar_la_luz() {
-        // Bush sobrescribe isSolid() y blocksLight() a false; su getAABB() es
-        // null, asi que tampoco genera cajas de colision.
-        assert!(!solido(ARBUSTO));
+    fn las_hojas_y_el_arbusto_chocan_pero_no_tapan_la_luz() {
+        // Tile.a(x,y,z) devuelve la caja entera en las hojas (e -> b) y en el
+        // arbusto (m): se choca con los dos. blocksLight (b()) es false en las
+        // hojas, asi que la luz las atraviesa; el arbusto si la bloquea.
+        assert!(solido(HOJAS));
+        assert!(solido(ARBUSTO));
+        assert!(!bloquea_luz(HOJAS));
         assert!(!bloquea_luz(ARBUSTO));
         assert!(!solido(AIRE));
         assert!(!bloquea_luz(AIRE));
@@ -475,6 +482,9 @@ mod tests {
         assert!(solido(PIEDRA));
         assert!(bloquea_luz(PIEDRA));
         assert!(solido(BEDROCK));
+        // Flores y setas son las unicas que se atraviesan (clase l).
+        assert!(!solido(DENTELEON));
+        assert!(!solido(CHAMPINON_ROJO));
     }
 
     #[test]
