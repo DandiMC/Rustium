@@ -14,13 +14,13 @@ y, si no hay ninguna, dibuja las suyas.
 
 ## Cómo es
 
-![El launcher de Rustium](docs/screenshots/launcher.png)
+![El launcher de Rustium](docs/screenshots/launcher-0.4.3.png)
 
 ![Classic 0.0.12a, con agua y lava](docs/screenshots/classic012a.png)
 
-![La pestaña Mundos](docs/screenshots/launcher-worlds.png)
+![La pestaña Mundos](docs/screenshots/launcher-worlds-0.4.3.png)
 
-![Panel de rendimiento comparando Java y Rust](docs/screenshots/launcher-performance.png)
+![Panel de rendimiento comparando Java y Rust](docs/screenshots/launcher-performance-0.4.3.png)
 
 ![rd-131655, el Cave game tech test](docs/screenshots/rd-131655.png)
 
