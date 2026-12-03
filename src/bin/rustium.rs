@@ -4868,17 +4868,41 @@ mod ui {
             520.0,
             Color32::from_rgb(150, 90, 255),
         );
-        // A very quiet R anchors the empty lower-right corner without adding
-        // another panel to the layout.
-        let mark = Color32::from_rgba_unmultiplied(255, 61, 146, 8);
-        let g = ui
-            .painter()
-            .layout_no_wrap("R".to_owned(), pixel(ui.ctx(), 420.0), mark);
-        let at = egui::pos2(
-            r.right() - g.size().x - 46.0,
-            r.bottom() - g.size().y - 18.0,
+        // A grid of one-pixel dots: at this alpha it reads as texture on the
+        // gradient instead of a pattern, and it stops the wide empty areas
+        // from looking like flat paint.
+        let dot = Color32::from_rgba_unmultiplied(255, 255, 255, 7);
+        let mut y = r.top() + 14.0;
+        while y < r.bottom() {
+            let mut x = r.left() + 14.0;
+            while x < r.right() {
+                ui.painter().circle_filled(egui::pos2(x, y), 1.0, dot);
+                x += 28.0;
+            }
+            y += 28.0;
+        }
+        // A last, very quiet wash of magenta along the bottom edge ties the
+        // footer to the page without drawing a shape the eye can catch.
+        let mut foot = egui::Mesh::default();
+        foot.colored_vertex(
+            egui::pos2(r.left(), r.bottom() - 120.0),
+            Color32::TRANSPARENT,
         );
-        ui.painter().galley(at, g, mark);
+        foot.colored_vertex(
+            egui::pos2(r.right(), r.bottom() - 120.0),
+            Color32::TRANSPARENT,
+        );
+        foot.colored_vertex(
+            egui::pos2(r.left(), r.bottom()),
+            Color32::from_rgba_unmultiplied(255, 61, 146, 8),
+        );
+        foot.colored_vertex(
+            egui::pos2(r.right(), r.bottom()),
+            Color32::from_rgba_unmultiplied(255, 61, 146, 8),
+        );
+        foot.add_triangle(0, 1, 2);
+        foot.add_triangle(1, 3, 2);
+        ui.painter().add(egui::Shape::Mesh(foot.into()));
     }
 
     /// A glass card whose outer width is exactly `width`. The background is
@@ -4914,8 +4938,37 @@ mod ui {
             egui::pos2(left, top),
             egui::vec2(width, body_rect.height() + pad.y * 2.0),
         );
-        ui.painter()
-            .set(fill_slot, egui::Shape::rect_filled(outer, RADIUS, GLASS));
+        // Glass with a little depth: a touch more light at the top edge than
+        // at the bottom, plus a one-pixel highlight along the top border.
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(
+            outer.left_top(),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+        );
+        mesh.colored_vertex(
+            outer.right_top(),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+        );
+        mesh.colored_vertex(
+            outer.left_bottom(),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 7),
+        );
+        mesh.colored_vertex(
+            outer.right_bottom(),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 7),
+        );
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 3, 2);
+        ui.painter().set(fill_slot, egui::Shape::Mesh(mesh.into()));
+        let shine = egui::Rect::from_min_size(
+            outer.left_top() + egui::vec2(RADIUS as f32 * 0.7, 1.0),
+            egui::vec2((outer.width() - RADIUS as f32 * 1.4).max(0.0), 1.0),
+        );
+        ui.painter().rect_filled(
+            shine,
+            egui::CornerRadius::same(1),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 12),
+        );
         ui.painter().set(
             stroke_slot,
             egui::Shape::rect_stroke(
@@ -4959,7 +5012,7 @@ mod ui {
             0.06,
         );
         let base = if enabled {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 30)
         } else {
             Color32::from_rgba_unmultiplied(255, 255, 255, 10)
         };
@@ -4968,7 +5021,11 @@ mod ui {
         let fill = mix(base, mix(hover, press, down), t);
         let stroke = mix(
             mix(
-                Color32::from_rgba_unmultiplied(255, 255, 255, 46),
+                if enabled {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 120)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 30)
+                },
                 Color32::from_rgba_unmultiplied(255, 61, 146, 150),
                 down * 0.5,
             ),
@@ -5113,32 +5170,115 @@ mod ui {
         resp
     }
 
-    /// One page of the rail: the whole rail width as the click target, the
-    /// active one filled and marked with the accent bar.
-    fn nav_item(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
+    /// The little glyph at the head of a rail row. Drawn with the same stroke
+    /// weight as the rest of the chrome so it sits in the palette instead of
+    /// carrying an icon font.
+    #[derive(Clone, Copy)]
+    enum NavIcon {
+        Play,
+        News,
+        Worlds,
+        Shots,
+    }
+
+    fn nav_icon(p: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: Color32) {
+        let ink = egui::Stroke::new(1.6_f32, color);
+        match icon {
+            NavIcon::Play => {
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        c + egui::vec2(-4.0, -6.5),
+                        c + egui::vec2(7.0, 0.0),
+                        c + egui::vec2(-4.0, 6.5),
+                    ],
+                    color,
+                    egui::Stroke::NONE,
+                ));
+            }
+            NavIcon::News => {
+                for (i, w) in [11.0_f32, 8.0, 12.0].iter().enumerate() {
+                    let y = c.y - 5.0 + i as f32 * 4.6;
+                    p.line_segment(
+                        [egui::pos2(c.x - 6.0, y), egui::pos2(c.x - 6.0 + w, y)],
+                        ink,
+                    );
+                }
+            }
+            NavIcon::Worlds => {
+                p.circle_stroke(c, 6.5, ink);
+                p.line_segment(
+                    [egui::pos2(c.x - 6.5, c.y), egui::pos2(c.x + 6.5, c.y)],
+                    egui::Stroke::new(1.3_f32, color),
+                );
+                p.line_segment(
+                    [egui::pos2(c.x, c.y - 6.5), egui::pos2(c.x, c.y + 6.5)],
+                    egui::Stroke::new(1.3_f32, color),
+                );
+            }
+            NavIcon::Shots => {
+                let body = egui::Rect::from_center_size(c, egui::vec2(13.5, 10.5));
+                p.rect_stroke(body, 2.5, ink, egui::StrokeKind::Inside);
+                p.circle_stroke(c, 3.0, egui::Stroke::new(1.3_f32, color));
+            }
+        }
+    }
+
+    /// One page of the rail: glyph, label, and the whole rail width as the
+    /// click target. The active page is a filled pill with a magenta marker on
+    /// the edge; hovering eases the fill in instead of snapping it.
+    fn nav_item(ui: &mut egui::Ui, icon: NavIcon, text: &str, active: bool) -> egui::Response {
         let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 34.0), egui::Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 38.0), egui::Sense::click());
+        let ctx = ui.ctx().clone();
+        let h = ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.14);
         let p = ui.painter();
         if active {
-            p.rect_filled(rect, egui::CornerRadius::same(8), SELECTED);
-            let bar = egui::Rect::from_min_size(
-                rect.min + egui::vec2(0.0, 9.0),
-                egui::vec2(3.0, 16.0),
+            p.rect_filled(rect, egui::CornerRadius::same(9), SELECTED);
+            p.rect_stroke(
+                rect,
+                egui::CornerRadius::same(9),
+                egui::Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(255, 61, 146, 70),
+                ),
+                egui::StrokeKind::Inside,
             );
-            p.rect_filled(bar, egui::CornerRadius::same(2), MAGENTA);
-        } else if resp.hovered() {
-            p.rect_filled(rect, egui::CornerRadius::same(8), GLASS);
+            p.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + 1.0, rect.center().y - 8.0),
+                    egui::vec2(3.0, 16.0),
+                ),
+                egui::CornerRadius::same(2),
+                MAGENTA,
+            );
+        } else if h > 0.01 {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(9),
+                Color32::from_rgba_unmultiplied(255, 255, 255, (14.0 * h) as u8),
+            );
         }
+        let ink = if active {
+            Color32::from_rgb(255, 250, 252)
+        } else {
+            mix(SOFT, Color32::WHITE, h * 0.5)
+        };
+        nav_icon(
+            p,
+            egui::pos2(rect.left() + 16.0, rect.center().y),
+            icon,
+            if active {
+                Color32::from_rgb(255, 150, 196)
+            } else {
+                ink
+            },
+        );
         p.text(
-            rect.min + egui::vec2(16.0, 17.0),
+            egui::pos2(rect.left() + 38.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             text,
-            display(14.0),
-            if active {
-                Color32::from_rgb(255, 250, 252)
-            } else {
-                SOFT
-            },
+            display(14.5),
+            ink,
         );
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
@@ -5424,11 +5564,111 @@ mod ui {
         }
     }
 
+    /// Small state chip ("BETA", "Ready"): tinted fill, tinted border and the
+    /// label in the same colour, sized to its own text.
+    fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), display(10.5), color);
+        let (rect, resp) = ui.allocate_exact_size(
+            egui::vec2(galley.size().x + 16.0, 21.0),
+            egui::Sense::hover(),
+        );
+        let p = ui.painter();
+        p.rect(
+            rect,
+            10.5,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 24),
+            egui::Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 92),
+            ),
+            egui::StrokeKind::Inside,
+        );
+        p.galley(rect.center() - galley.size() * 0.5, galley, color);
+        resp
+    }
+
+    /// A row of secondary actions sharing one glass strip, divided by
+    /// hairlines. It reads as a single control instead of a button floating on
+    /// the card, and the hover fill only covers the cell under the pointer.
+    fn action_bar(ui: &mut egui::Ui, width: f32, items: &[(&str, bool)]) -> Option<usize> {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 42.0), egui::Sense::hover());
+        let p = ui.painter().clone();
+        p.rect(
+            rect,
+            14.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+            egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 44)),
+            egui::StrokeKind::Inside,
+        );
+        let n = items.len().max(1);
+        let cell = rect.width() / n as f32;
+        let mut hit = None;
+        for (i, (label, enabled)) in items.iter().enumerate() {
+            let r = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + i as f32 * cell, rect.top()),
+                egui::vec2(cell, rect.height()),
+            );
+            let resp = ui.interact(
+                r,
+                ui.id().with(("action", i, *label)),
+                if *enabled {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            let h = ui.ctx().animate_bool_with_time(
+                resp.id.with("hover"),
+                *enabled && resp.hovered(),
+                0.12,
+            );
+            if h > 0.01 {
+                p.rect_filled(
+                    r.shrink(1.0),
+                    13.0,
+                    Color32::from_rgba_unmultiplied(255, 61, 146, (30.0 * h) as u8),
+                );
+            }
+            if i > 0 {
+                p.line_segment(
+                    [
+                        egui::pos2(r.left(), r.top() + 11.0),
+                        egui::pos2(r.left(), r.bottom() - 11.0),
+                    ],
+                    egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
+                );
+            }
+            let color = if *enabled {
+                mix(SOFT, Color32::WHITE, h)
+            } else {
+                MUTED
+            };
+            let mut size = 15.5_f32;
+            let galley = loop {
+                let g = p.layout_no_wrap((*label).to_owned(), display(size), color);
+                if g.size().x <= cell - 20.0 || size <= 10.0 {
+                    break g;
+                }
+                size = (size - 0.5).max(10.0);
+            };
+            p.galley(r.center() - galley.size() * 0.5, galley, color);
+            if *enabled && resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if *enabled && resp.clicked() {
+                hit = Some(i);
+            }
+        }
+        hit
+    }
+
     pub fn gui(opts: Options) -> R<()> {
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1080.0, 630.0])
-                .with_min_inner_size([960.0, 560.0])
+                .with_inner_size([1120.0, 680.0])
+                .with_min_inner_size([1000.0, 600.0])
                 .with_icon(app_icon())
                 // Shown once the first frame is drawn, so the light background
                 // Windows paints on a fresh window never flashes at the user.
@@ -5482,6 +5722,9 @@ mod ui {
         new_inst: NewInstance,
         /// Set after creating an instance so the rail reveals its new row.
         scroll_to_sel: bool,
+        /// The first frame brings the saved instance into view; after that the
+        /// list stays where the player left it.
+        scrolled_to_sel: bool,
         worlds: Vec<WorldRow>,
         /// Two-step delete: the button turns into "Sure?" until it is confirmed.
         confirm_delete: Option<String>,
@@ -5490,6 +5733,10 @@ mod ui {
         game_dir: PathBuf,
         /// 0..1, restarted whenever the tab changes so the view eases in.
         fade: f32,
+        /// The panel of the selected instance fades in when it changes, so
+        /// picking one in the rail feels like a change of scene.
+        hero_fade: f32,
+        hero_key: String,
         shown_tab: Tab,
         /// Kept while the panel fades out, so it does not vanish mid-animation.
         panel_text: &'static str,
@@ -5632,10 +5879,13 @@ mod ui {
                 show_new: false,
                 new_inst,
                 scroll_to_sel: false,
+                scrolled_to_sel: false,
                 worlds,
                 confirm_delete: None,
                 game_dir,
                 fade: 0.0,
+                hero_fade: 0.0,
+                hero_key: String::new(),
                 shown_tab: Tab::Home,
                 panel_text: "",
                 t0: std::time::Instant::now(),
@@ -6692,6 +6942,32 @@ mod ui {
         }
 
         fn sidebar(&mut self, ui: &mut egui::Ui) {
+            // A soft wash behind the rail: the light of the backdrop spills
+            // onto it, so the rail is a surface and not a flat block.
+            let base = ui.max_rect();
+            let r = egui::Rect::from_min_max(
+                egui::pos2(base.left() - RAIL_PAD, base.top() - 2.0),
+                egui::pos2(base.right() + RAIL_PAD, base.bottom() + 2.0),
+            );
+            let mut m = egui::Mesh::default();
+            m.colored_vertex(r.left_top(), Color32::from_rgb(33, 15, 31));
+            m.colored_vertex(r.right_top(), Color32::from_rgb(25, 12, 27));
+            m.colored_vertex(r.left_bottom(), Color32::from_rgb(16, 9, 18));
+            m.colored_vertex(r.right_bottom(), Color32::from_rgb(14, 8, 16));
+            m.add_triangle(0, 1, 2);
+            m.add_triangle(1, 3, 2);
+            let mut wash = ui.painter().clone();
+            wash.set_clip_rect(ui.ctx().screen_rect());
+            wash.add(egui::Shape::Mesh(m.into()));
+            wash.circle_filled(
+                r.left_top() + egui::vec2(26.0, 0.0),
+                210.0,
+                Color32::from_rgba_unmultiplied(255, 61, 146, 9),
+            );
+            wash.line_segment(
+                [r.right_top(), r.right_bottom()],
+                egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 11)),
+            );
             let t = texts(self.lang);
             let u = ui_texts(self.lang);
             let pt = profile_texts(self.lang);
@@ -6709,13 +6985,13 @@ mod ui {
             ui.add_space(GAP_S);
 
             let mut go: Option<Tab> = None;
-            for (dest, label) in [
-                (Tab::Home, t.play),
-                (Tab::News, u.tab_news),
-                (Tab::Worlds, u.tab_worlds),
-                (Tab::Shots, u.tab_shots),
+            for (dest, icon, label) in [
+                (Tab::Home, NavIcon::Play, t.play),
+                (Tab::News, NavIcon::News, u.tab_news),
+                (Tab::Worlds, NavIcon::Worlds, u.tab_worlds),
+                (Tab::Shots, NavIcon::Shots, u.tab_shots),
             ] {
-                if nav_item(ui, label, self.tab == dest).clicked() {
+                if nav_item(ui, icon, label, self.tab == dest).clicked() {
                     go = Some(dest);
                 }
                 ui.add_space(1.0);
@@ -6865,14 +7141,45 @@ mod ui {
                         if row.clicked() {
                             pick = Some(i);
                         }
-                        if self.scroll_to_sel && i == self.sel {
+                        if (self.scroll_to_sel || !self.scrolled_to_sel) && i == self.sel {
                             ui.scroll_to_rect(row.rect, Some(egui::Align::Center));
                         }
                     }
                 });
+            // The list scrolls: a short fade at its lower edge says so
+            // instead of cutting the last row with a hard line.
+            let fade_bottom = foot_top - GAP_S;
+            let fade = egui::Rect::from_min_max(
+                egui::pos2(base.left() - RAIL_PAD, fade_bottom - 26.0),
+                egui::pos2(base.right() + RAIL_PAD, fade_bottom),
+            );
+            let mut fm = egui::Mesh::default();
+            fm.colored_vertex(
+                fade.left_top(),
+                Color32::from_rgba_unmultiplied(20, 11, 21, 0),
+            );
+            fm.colored_vertex(
+                fade.right_top(),
+                Color32::from_rgba_unmultiplied(19, 10, 20, 0),
+            );
+            fm.colored_vertex(
+                fade.left_bottom(),
+                Color32::from_rgba_unmultiplied(20, 11, 21, 255),
+            );
+            fm.colored_vertex(
+                fade.right_bottom(),
+                Color32::from_rgba_unmultiplied(19, 10, 20, 255),
+            );
+            fm.add_triangle(0, 1, 2);
+            fm.add_triangle(1, 3, 2);
+            let mut fp = ui.painter().clone();
+            fp.set_clip_rect(ui.ctx().screen_rect());
+            fp.add(egui::Shape::Mesh(fm.into()));
+
             if self.scroll_to_sel {
                 self.scroll_to_sel = false;
             }
+            self.scrolled_to_sel = true;
             if nuevo {
                 self.open_new_instance();
             }
@@ -6923,86 +7230,101 @@ mod ui {
                 .show(ui, |ui| {
                     for (i, row) in self.worlds.iter().enumerate() {
                         let confirm = self.confirm_delete.as_deref() == Some(row.id.as_str());
-                        egui::Frame::NONE
-                            .fill(GLASS)
-                            .stroke(egui::Stroke::new(1.0_f32, EDGE))
-                            .corner_radius(RADIUS)
-                            .inner_margin(egui::Margin::symmetric(16, 12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    let (dot, _) = ui.allocate_exact_size(
-                                        egui::vec2(9.0, 9.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    ui.painter().circle_filled(
-                                        dot.center(),
-                                        4.0,
-                                        if row.size.is_some() { GREEN } else { MUTED },
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(instance_title(
-                                            self.lang,
-                                            &row.name,
-                                            row.game,
-                                        ))
-                                        .size(14.0)
-                                        .strong()
-                                        .color(TEXT),
-                                    );
-                                    ui.label(
-                                        RichText::new(version_display(row.game)).size(10.5).color(SOFT),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if plain_button(ui, t.play, 92.0, true).clicked() {
-                                                action = Some(WorldAction::Play(i));
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.add_space(3.0);
-                                let info = match (row.size, row.modified) {
-                                    (Some(n), Some(m)) => {
-                                        format!("{} · {}", bytes_txt(n), fecha_txt(m))
-                                    }
-                                    (Some(n), None) => bytes_txt(n),
-                                    _ => u.world_none.to_string(),
-                                };
-                                ui.label(RichText::new(&info).size(12.0).color(if row.size.is_some() {
-                                    SOFT
-                                } else {
-                                    MUTED
-                                }));
-                                ui.label(
-                                    RichText::new(row.dir.display().to_string())
-                                        .size(10.5)
-                                        .color(MUTED),
+                        let meta = match (row.size, row.modified) {
+                            (Some(n), Some(m)) => format!("{} · {}", bytes_txt(n), fecha_txt(m)),
+                            (Some(n), None) => bytes_txt(n),
+                            _ => u.world_none.to_string(),
+                        };
+                        let shown = instance_title(self.lang, &row.name, row.game);
+                        let dir = row.dir.display().to_string();
+                        // The actions keep their own cell on the right, so a
+                        // long name never pushes Play past the card edge.
+                        let mut btn_w = 86.0 + 120.0 + 12.0;
+                        if row.size.is_some() {
+                            btn_w += if confirm { 104.0 + 96.0 + 18.0 } else { 96.0 + 6.0 };
+                        }
+                        panel(ui, ui.available_width(), egui::vec2(18.0, 12.0), |ui| {
+                            let text_w = (ui.available_width() - btn_w - 12.0).max(100.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(text_w, 44.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_width(text_w);
+                                        let (dot, _) = ui.allocate_exact_size(
+                                            egui::vec2(9.0, 9.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().circle_filled(
+                                            dot.center(),
+                                            4.0,
+                                            if row.size.is_some() { GREEN } else { MUTED },
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&shown)
+                                                    .size(14.0)
+                                                    .strong()
+                                                    .color(TEXT),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&shown);
+                                        ui.label(
+                                            RichText::new(version_display(row.game))
+                                                .size(10.5)
+                                                .color(SOFT),
+                                        );
+                                    },
                                 );
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    if plain_button(ui, u.folder, 150.0, true).clicked() {
-                                        action = Some(WorldAction::OpenDir(i));
-                                    }
-                                    if row.size.is_some() {
-                                        if confirm {
-                                            if plain_button(ui, u.delete_sure, 110.0, true)
-                                                .clicked()
-                                            {
-                                                action = Some(WorldAction::Delete(i));
-                                            }
-                                            if plain_button(ui, u.cancel, 100.0, true).clicked() {
-                                                action = Some(WorldAction::Cancel);
-                                            }
-                                        } else if plain_button(ui, u.delete, 110.0, true).clicked() {
-                                            action = Some(WorldAction::Ask(i));
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(btn_w, 44.0),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if plain_button(ui, t.play, 86.0, true).clicked() {
+                                            action = Some(WorldAction::Play(i));
                                         }
-                                    }
-                                });
+                                        if row.size.is_some() {
+                                            if confirm {
+                                                if plain_button(ui, u.delete_sure, 104.0, true)
+                                                    .clicked()
+                                                {
+                                                    action = Some(WorldAction::Delete(i));
+                                                }
+                                                if plain_button(ui, u.cancel, 96.0, true).clicked()
+                                                {
+                                                    action = Some(WorldAction::Cancel);
+                                                }
+                                            } else if plain_button(ui, u.delete, 96.0, true).clicked() {
+                                                action = Some(WorldAction::Ask(i));
+                                            }
+                                        }
+                                        if plain_button(ui, u.folder, 120.0, true).clicked() {
+                                            action = Some(WorldAction::OpenDir(i));
+                                        }
+                                    },
+                                );
                             });
-                        ui.add_space(10.0);
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&meta).size(11.5).color(if row.size.is_some() {
+                                        SOFT
+                                    } else {
+                                        MUTED
+                                    }),
+                                );
+                                ui.add_space(8.0);
+                                ui.add(
+                                    egui::Label::new(RichText::new(&dir).size(10.0).color(MUTED))
+                                        .truncate(),
+                                )
+                                .on_hover_text(&dir);
+                            });
+                        });
+                        ui.add_space(8.0);
                     }
 
                     ui.add_space(6.0);
@@ -7285,7 +7607,20 @@ mod ui {
                 self.fade = 0.0;
             }
             if self.fade < 1.0 {
-                self.fade = (self.fade + dt / 0.18).min(1.0);
+                self.fade = (self.fade + dt / 0.20).min(1.0);
+                ctx.request_repaint();
+            }
+            let sel_id = self
+                .instances
+                .get(self.sel)
+                .map(|i| i.id.clone())
+                .unwrap_or_default();
+            if self.hero_key != sel_id {
+                self.hero_key = sel_id;
+                self.hero_fade = 0.0;
+            }
+            if self.hero_fade < 1.0 {
+                self.hero_fade = (self.hero_fade + dt / 0.24).min(1.0);
                 ctx.request_repaint();
             }
             if self.busy
@@ -7303,7 +7638,7 @@ mod ui {
             ctx.request_repaint_after(std::time::Duration::from_secs(due.max(1)));
             let t = texts(self.lang);
             let u = ui_texts(self.lang);
-            let (l_ver, l_tex, l_perf, more_news) = extra_texts(self.lang);
+            let (_, _, l_perf, more_news) = extra_texts(self.lang);
             let busy = self.busy;
             // The texture status follows the build picked in the rail. Only
             // rd-132211 takes a hand-picked atlas; the legacy builds read their
@@ -7378,7 +7713,7 @@ mod ui {
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
                     backdrop(ui);
-                    ui.multiply_opacity(0.25 + 0.75 * self.fade);
+                    ui.multiply_opacity(0.12 + 0.88 * self.fade);
                     if self.show_new {
                         self.new_instance_page(ui);
                         return;
@@ -7386,6 +7721,7 @@ mod ui {
                     egui::Frame::NONE
                         .inner_margin(egui::Margin { left: 30, right: 30, top: 22, bottom: 16 })
                         .show(ui, |ui| {
+                            ui.add_space((1.0 - smooth_step(self.fade)) * 9.0);
                             // The page heading, as the launcher draws it: the
                             // section in the display face, with the players
                             // online on the right. Navigation lives in the rail.
@@ -7432,12 +7768,7 @@ mod ui {
                                 }
                             });
                             ui.add_space(GAP_M);
-                            let selected_is_beta = self
-                                .instances
-                                .get(self.sel)
-                                .map(|i| i.game.beta())
-                                .unwrap_or(false);
-                            if tab == Tab::News || (tab == Tab::Home && selected_is_beta) {
+                            if tab == Tab::News {
                                 ui.add_space(6.0);
                                 egui::Frame::NONE
                                     .fill(Color32::from_rgba_unmultiplied(255, 176, 64, 16))
@@ -7463,25 +7794,6 @@ mod ui {
                                     });
                                 ui.add_space(GAP_XS);
                             }
-                            if tab == Tab::Home {
-                                if let Some(inst) = self.instances.get(self.sel) {
-                                    let ready = if have {
-                                        u.instance_ready
-                                    } else {
-                                        u.instance_replacement
-                                    };
-                                    ui.label(
-                                        RichText::new(format!("{} · {}", version_display(inst.game), ready))
-                                            .size(12.5)
-                                            .color(if have { GREEN } else { AMBER }),
-                                    );
-                                }
-                                // The long path is only worth showing when something
-                                // is missing; otherwise it lives inside the texture card.
-                                if !have {
-                                    ui.label(RichText::new(&self.status).size(12.0).color(SOFT));
-                                }
-                            }
                             ui.add_space(10.0);
 
                             self.update_banner(ui, ctx);
@@ -7493,17 +7805,7 @@ mod ui {
                                     .max_height(home_h)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                // One width for the whole view: the chips, the
-                                // texture card and the benchmark card all end on
-                                // the same x, which is what makes them read as a
-                                // column instead of three detached boxes.
                                 let content_w = ui.available_width();
-                                // Gestalt: la accion principal va sola y las
-                                // herramientas forman su propio grupo, mas cerca
-                                // entre si que de Play.
-                                // The selected build gets its own card: name,
-                                // version and readiness on the left, the action on
-                                // the right, like the launcher's play tab.
                                 let (h_name, h_ver, h_ready) = self
                                     .instances
                                     .get(self.sel)
@@ -7519,77 +7821,180 @@ mod ui {
                                         )
                                     })
                                     .unwrap_or_else(|| ("Rustium".to_string(), String::new(), ""));
-                                panel(ui, content_w, egui::vec2(20.0, 16.0), |ui| {
+                                let game = self.opts.game;
+                                let cover = cover_art(game);
+                                let ready_color = if have { GREEN } else { AMBER };
+                                let has_world = self.game_dir.join("level.dat").is_file();
+                                let world_txt =
+                                    match std::fs::metadata(self.game_dir.join("level.dat")) {
+                                        Ok(m) => match m.modified().ok() {
+                                            Some(d) => format!(
+                                                "{} · {}",
+                                                bytes_txt(m.len()),
+                                                fecha_txt(d)
+                                            ),
+                                            None => bytes_txt(m.len()),
+                                        },
+                                        Err(_) => u.world_none.to_string(),
+                                    };
+                                let res_txt = self
+                                    .instances
+                                    .get(self.sel)
+                                    .map(|i| {
+                                        if i.width > 0 && i.height > 0 {
+                                            format!("{}x{}", i.width, i.height)
+                                        } else {
+                                            "auto".to_string()
+                                        }
+                                    })
+                                    .unwrap_or_else(|| "auto".to_string());
+                                // Solo lo que no repite el nombre: la version
+                                // cuando no es el titulo y una resolucion fija.
+                                let mut meta_parts: Vec<String> = Vec::new();
+                                if h_ver != h_name {
+                                    meta_parts.push(h_ver.clone());
+                                }
+                                if res_txt != "auto" {
+                                    meta_parts.push(res_txt.clone());
+                                }
+                                let meta = meta_parts.join(" · ");
+
+                                let cover_w = (content_w * 0.44).clamp(300.0, 460.0);
+                                let cover_h = (cover_w * 9.0 / 16.0).round();
+                                panel(ui, content_w, egui::vec2(22.0, 20.0), |ui| {
+                                    ui.multiply_opacity(0.3 + 0.7 * self.hero_fade);
+                                    ui.add_space((1.0 - smooth_step(self.hero_fade)) * 4.0);
                                     ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(&h_ver)
-                                                    .size(26.0)
-                                                    .strong()
-                                                    .color(TEXT),
-                                            );
-                                            ui.label(
-                                                RichText::new(&h_name).size(13.0).color(SOFT),
-                                            );
-                                            let dot = if have { GREEN } else { AMBER };
-                                            ui.horizontal(|ui| {
-                                                let (r, _) = ui.allocate_exact_size(
-                                                    egui::vec2(8.0, 8.0),
-                                                    egui::Sense::hover(),
+                                        ui.spacing_mut().item_spacing.x = 20.0;
+                                        let text_w =
+                                            (content_w - 44.0 - cover_w - 20.0).max(200.0);
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(text_w, cover_h),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.set_width(text_w);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing =
+                                                        egui::vec2(6.0, 4.0);
+                                                    if game.beta() {
+                                                        pill(ui, "BETA", AMBER).on_hover_text(
+                                                            beta_note(self.lang),
+                                                        );
+                                                    }
+                                                    pill(ui, h_ready, ready_color).on_hover_text(
+                                                        if have {
+                                                            t.found_title
+                                                        } else {
+                                                            t.missing_hint
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(10.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        disp(&h_name, 34.0).color(TEXT),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(&h_name);
+                                                if !meta.is_empty() {
+                                                    ui.add_space(3.0);
+                                                    ui.label(
+                                                        RichText::new(&meta)
+                                                            .size(12.5)
+                                                            .color(MUTED),
+                                                    );
+                                                }
+                                                ui.add_space(
+                                                    (ui.available_height() - 56.0).max(8.0),
                                                 );
-                                                ui.painter().circle_filled(r.center(), 3.5, dot);
-                                                ui.label(
-                                                    RichText::new(h_ready).size(11.5).color(dot),
-                                                );
-                                            });
-                                        });
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 16.0;
+                                                    if hero_button(
+                                                        ui,
+                                                        t.play,
+                                                        200.0,
+                                                        52.0,
+                                                        !busy,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.play();
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                disp(t.how, 14.5).color(MAGENTA),
+                                                            )
+                                                            .frame(false),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.show = if self.show
+                                                            == Some(t.how_text)
+                                                        {
+                                                            None
+                                                        } else {
+                                                            Some(t.how_text)
+                                                        };
+                                                    }
+                                                });
+                                            },
+                                        );
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if busy {
-                                                    ui.spinner();
-                                                    ui.add_space(GAP_S);
-                                                }
-                                                if hero_button(ui, t.play, 200.0, 56.0, !busy)
-                                                    .clicked()
-                                                {
-                                                    self.play();
-                                                }
+                                                cover_image(ui, cover, cover_w, cover_h);
                                             },
                                         );
                                     });
                                 });
-                                ui.add_space(GAP_M);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(GAP_S, GAP_S);
-                                    if plain_button(ui, t.refresh, 112.0, !busy).clicked() {
-                                        self.refresh();
-                                    }
-                                    if plain_button(ui, u.folder, 130.0, !self.game_dir.as_os_str().is_empty()).clicked() {
-                                        reveal_world_dir(&self.game_dir);
-                                    }
-                                    if plain_button(ui, t.how, 136.0, !busy).clicked() {
-                                        self.show = if self.show == Some(t.how_text) {
-                                            None
-                                        } else {
-                                            Some(t.how_text)
-                                        };
-                                    }
-                                });
 
-                                ui.add_space(GAP_L);
-                                panel(ui, content_w, egui::vec2(18.0, 14.0), |ui| {
-                                    let (title, color) = if have {
-                                        (t.found_title, GREEN)
-                                    } else {
-                                        (t.missing_title, AMBER)
-                                    };
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(title).size(12.5).strong().color(color));
-                                        ui.add_space(6.0);
-                                        let manual = self.opts.game == GameVersion::Rd132211 && !detected;
+                                ui.add_space(16.0);
+                                let card_w = ((content_w - 2.0 * GAP_M) / 3.0).max(210.0);
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = GAP_M;
+
+                                    panel(ui, card_w, egui::vec2(18.0, 14.0), |ui| {
+                                        ui.set_min_height(140.0);
+                                        let (title, color) = if have {
+                                            (t.found_title, GREEN)
+                                        } else {
+                                            (t.missing_title, AMBER)
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(title)
+                                                        .size(13.0)
+                                                        .strong()
+                                                        .color(color),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(title);
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                disp(t.refresh, 12.0).color(MUTED),
+                                                            )
+                                                            .frame(false),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.refresh();
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        let manual = self.opts.game == GameVersion::Rd132211
+                                            && !detected;
                                         let sub = if have {
-                                            if manual { t.manual_src } else { t.found_src }.to_string()
+                                            if manual { t.manual_src } else { t.found_src }
+                                                .to_string()
                                         } else if self.opts.game == GameVersion::Rd132211 {
                                             t.missing_src.to_string()
                                         } else {
@@ -7597,162 +8002,202 @@ mod ui {
                                                 .trim()
                                                 .to_string()
                                         };
-                                        ui.label(RichText::new(&sub).size(12.5).color(SOFT));
-                                    });
-                                    if !have && self.opts.game == GameVersion::Rd132211 {
-                                        ui.add_space(4.0);
-                                        ui.label(RichText::new(t.missing_hint).size(12.5).color(SOFT));
-                                    }
-                                    if self.opts.game == GameVersion::Rd132211 {
-                                        ui.add_space(10.0);
-                                        ui.label(RichText::new(t.path_label).size(11.0).color(MUTED));
-                                        ui.add_space(4.0);
-                                        ui.horizontal(|ui| {
-                                            let w = (ui.available_width() - 150.0).max(200.0);
+                                        ui.add_space(2.0);
+                                        ui.label(RichText::new(&sub).size(11.5).color(SOFT));
+                                        if self.opts.game != GameVersion::Rd132211 {
+                                            ui.add_space(8.0);
+                                            // The block these textures paint: the
+                                            // icon of the card, faded when the
+                                            // build is running on its own art.
+                                            ui.vertical_centered(|ui| {
+                                                ui.scope(|ui| {
+                                                    if !have {
+                                                        ui.multiply_opacity(0.38);
+                                                    }
+                                                    block_icon(ui);
+                                                });
+                                            });
+                                        }
+                                        if self.opts.game == GameVersion::Rd132211 {
+                                            ui.add_space(9.0);
+                                            ui.label(
+                                                RichText::new(t.path_label)
+                                                    .size(9.5)
+                                                    .color(MUTED),
+                                            );
+                                            ui.add_space(3.0);
                                             egui::Frame::NONE
-                                                .fill(Color32::from_rgba_premultiplied(14, 14, 14, 14))
-                                                .corner_radius(10)
-                                                .inner_margin(egui::Margin::symmetric(12, 9))
+                                                .fill(Color32::from_rgba_premultiplied(
+                                                    14, 14, 14, 22,
+                                                ))
+                                                .corner_radius(12)
+                                                .inner_margin(egui::Margin::symmetric(10, 7))
                                                 .show(ui, |ui| {
                                                     ui.add_sized(
-                                                        [w - 24.0, 18.0],
-                                                        egui::TextEdit::singleline(&mut self.path)
-                                                            .frame(false)
-                                                            .background_color(Color32::TRANSPARENT)
-                                                            .text_color(SOFT)
-                                                            .hint_text(r"C:\...\.minecraft\versions\rd-132211\rd-132211.jar"),
+                                                        [ui.available_width(), 18.0],
+                                                        egui::TextEdit::singleline(
+                                                            &mut self.path,
+                                                        )
+                                                        .frame(false)
+                                                        .background_color(
+                                                            Color32::TRANSPARENT,
+                                                        )
+                                                        .text_color(SOFT)
+                                                        .hint_text(r"C:\...\rd-132211.jar"),
                                                     );
                                                 });
-                                            let use_btn = egui::Button::new(
-                                                RichText::new(t.use_path).size(13.0).color(TEXT),
-                                            )
-                                            .fill(GLASS_HI)
-                                            .corner_radius(10)
-                                            .min_size(egui::vec2(138.0, 38.0));
-                                            if ui.add(use_btn).clicked() {
+                                            ui.add_space(6.0);
+                                            if plain_button(ui, t.use_path, 128.0, true).clicked() {
                                                 self.use_path();
                                             }
+                                        }
+                                    });
+
+                                    panel(ui, card_w, egui::vec2(18.0, 14.0), |ui| {
+                                        ui.set_min_height(140.0);
+                                        ui.add_space(22.0);
+                                        let running = self.bench.is_some();
+                                        let label = match &self.bench {
+                                            Some(run)
+                                                if run.rust_done && self.bench_java.is_none() =>
+                                            {
+                                                u.bench_java_wait.to_string()
+                                            }
+                                            Some(run) => fill(
+                                                &fill(
+                                                    &u.bench_running,
+                                                    "{step}",
+                                                    &run.fps.len().to_string(),
+                                                ),
+                                                "{total}",
+                                                &BENCH_STEPS.to_string(),
+                                            ),
+                                            None => u.measure_fps.to_string(),
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.label(disp(l_perf, 10.5).color(MUTED));
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if plain_button(
+                                                        ui,
+                                                        &label,
+                                                        132.0,
+                                                        !running,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.start_bench();
+                                                    }
+                                                },
+                                            );
                                         });
+                                        ui.add_space(10.0);
+                                        let meter_w =
+                                            ((ui.available_width() - 18.0) * 0.5).max(90.0);
+                                        let scale = self
+                                            .bench_java
+                                            .max(self.bench_fps)
+                                            .unwrap_or(0)
+                                            .div_ceil(50)
+                                            * 50;
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 18.0;
+                                            fps_meter(
+                                                ui,
+                                                "Java",
+                                                self.bench_java,
+                                                BLUE,
+                                                meter_w,
+                                                scale,
+                                            );
+                                            fps_meter(
+                                                ui,
+                                                "Rust",
+                                                self.bench_fps,
+                                                GREEN,
+                                                meter_w,
+                                                scale,
+                                            );
+                                        });
+                                        if let Some(run) = &self.bench {
+                                            ui.add_space(10.0);
+                                            let frac = if run.rust_done
+                                                && self.bench_java.is_none()
+                                            {
+                                                1.0
+                                            } else {
+                                                run.fps.len() as f32 / BENCH_STEPS as f32
+                                            };
+                                            bench_progress(
+                                                ui,
+                                                ui.available_width(),
+                                                frac,
+                                                MAGENTA,
+                                            );
+                                        }
+                                    });
+
+                                    panel(ui, card_w, egui::vec2(18.0, 14.0), |ui| {
+                                        ui.set_min_height(140.0);
+                                        ui.add_space(15.0);
+                                        ui.label(
+                                            disp(u.tab_worlds.to_uppercase(), 10.5).color(MUTED),
+                                        );
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            RichText::new(&world_txt).size(13.0).color(
+                                                if has_world { TEXT } else { MUTED },
+                                            ),
+                                        );
+                                        ui.add_space(4.0);
+                                        let dir = self.game_dir.display().to_string();
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&dir).size(9.5).color(MUTED),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&dir);
+                                        ui.add_space(10.0);
+                                        if action_bar(
+                                            ui,
+                                            card_w - 36.0,
+                                            &[(
+                                                u.folder,
+                                                !self.game_dir.as_os_str().is_empty(),
+                                            )],
+                                        )
+                                        .is_some()
+                                        {
+                                            reveal_world_dir(&self.game_dir);
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(14.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    for (i, line) in [
+                                        u.extra_coords,
+                                        u.extra_shots,
+                                        u.extra_fullscreen,
+                                    ]
+                                    .iter()
+                                    .enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.label(
+                                                RichText::new("·").size(10.5).color(MUTED),
+                                            );
+                                        }
+                                        ui.label(
+                                            RichText::new(*line).size(10.5).color(MUTED),
+                                        );
                                     }
                                 });
-
-                                ui.add_space(GAP_M);
-                                // Las dos fichas comparten ancho: una fila
-                                // alineada se lee como un bloque, no como dos
-                                // cajas sueltas.
-                                // stat_card suma 16+16 de margen interno, asi
-                                // que el ancho pedido es el del contenido: sin
-                                // descontarlo, la fila se sale de la ventana.
-                                // The gap is set once as item spacing: adding
-                                // space on top of it made the row wider than the
-                                // column, which was the overflow.
-                                let chip_w = ((content_w - GAP_S) * 0.5).max(140.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = GAP_S;
-                                    stat_card(ui, l_ver, self.opts.game.id(), TEXT, chip_w);
-                                    stat_card(
-                                        ui,
-                                        l_tex,
-                                        if have { "Original" } else { "Custom" },
-                                        if have { GREEN } else { AMBER },
-                                        chip_w,
-                                    );
-                                });
-
-                                ui.add_space(GAP_M);
-                                // Rendimiento: dos medidores con la misma barra
-                                // redondeada del resto del launcher.
-                                {
-                                    panel(ui, content_w, egui::vec2(16.0, 12.0), |ui| {
-                                            let running = self.bench.is_some();
-                                            let label = match &self.bench {
-                                                Some(run)
-                                                    if run.rust_done && self.bench_java.is_none() =>
-                                                {
-                                                    u.bench_java_wait.to_string()
-                                                }
-                                                Some(run) => fill(
-                                                    &fill(
-                                                        &u.bench_running,
-                                                        "{step}",
-                                                        &run.fps.len().to_string(),
-                                                    ),
-                                                    "{total}",
-                                                    &BENCH_STEPS.to_string(),
-                                                ),
-                                                None => u.measure_fps.to_string(),
-                                            };
-                                            ui.horizontal(|ui| {
-                                                ui.label(disp(l_perf, 11.5).color(MUTED));
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        if plain_button(
-                                                            ui,
-                                                            &label,
-                                                            150.0,
-                                                            !running,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            self.start_bench();
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                            ui.add_space(GAP_S);
-                                            let meter_w =
-                                                ((ui.available_width() - 22.0) * 0.5).max(150.0);
-                                            // Both bars share the bigger reading, rounded up
-                                            // to a round number: 582 and 105 stay apart.
-                                            let scale = self
-                                                .bench_java
-                                                .max(self.bench_fps)
-                                                .unwrap_or(0)
-                                                .div_ceil(50)
-                                                * 50;
-                                            ui.horizontal(|ui| {
-                                                fps_meter(
-                                                    ui,
-                                                    "Java",
-                                                    self.bench_java,
-                                                    BLUE,
-                                                    meter_w,
-                                                    scale,
-                                                );
-                                                ui.add_space(GAP_L);
-                                                fps_meter(
-                                                    ui,
-                                                    "Rust",
-                                                    self.bench_fps,
-                                                    GREEN,
-                                                    meter_w,
-                                                    scale,
-                                                );
-                                            });
-                                            if let Some(run) = &self.bench {
-                                                ui.add_space(10.0);
-                                                let frac = if run.rust_done
-                                                    && self.bench_java.is_none()
-                                                {
-                                                    1.0
-                                                } else {
-                                                    run.fps.len() as f32
-                                                        / BENCH_STEPS as f32
-                                                };
-                                                bench_progress(
-                                                    ui,
-                                                    ui.available_width(),
-                                                    frac,
-                                                    MAGENTA,
-                                                );
-                                            }
-                                        });
-                                }
-                                });
-
+                                ui.add_space(4.0);
+                                    });
                             } else if tab == Tab::News {
                                 // The cards grow when opened, so the list scrolls
                                 // instead of pushing the footer off the window.
@@ -8115,15 +8560,7 @@ mod ui {
 
     /// `width` is the whole chip, its 16+16 side margins included, so a row of
     /// chips can be sized straight from the column width.
-    fn stat_card(ui: &mut egui::Ui, label: &str, value: &str, color: egui::Color32, width: f32) {
-        panel(ui, width, egui::vec2(16.0, 12.0), |ui| {
-            ui.label(disp(label, 11.5).color(MUTED));
-            ui.add_space(3.0);
-            ui.label(disp(value, 21.0).color(color));
-        });
-    }
-
-    /// The picture used by the news card: the Rustium icon for launcher news
+    /// The picture used by the news card    /// The picture used by the news card: the Rustium icon for launcher news
     /// and real captures from the port for the version news. Stored as raw RGB
     /// (or painted) so the launcher needs no decoder.
     #[derive(Clone, Copy)]
@@ -8438,63 +8875,135 @@ mod ui {
         tex
     }
 
+    /// Where each picture lives: raw RGB written by the game, already shipped
+    /// for the news cards. One table so the cover and the cards never disagree.
+    fn art_bytes(art: Art) -> Option<(&'static str, &'static [u8])> {
+        Some(match art {
+            Art::World => ("news-world", include_bytes!("../../assets/news_game.rgb")),
+            Art::Bush => ("news-bush", include_bytes!("../../assets/news_bush.rgb")),
+            Art::Zombies => ("news-zombies", include_bytes!("../../assets/news_zombies.rgb")),
+            Art::Upright => ("news-upright", include_bytes!("../../assets/news_upright.rgb")),
+            Art::First => ("news-first", include_bytes!("../../assets/news_first.rgb")),
+            Art::Cave => ("news-cave", include_bytes!("../../assets/news_cave.rgb")),
+            Art::Worlds => ("news-worlds", include_bytes!("../../assets/news_worlds.rgb")),
+            Art::ClassicHit => (
+                "news-classic-hit",
+                include_bytes!("../../assets/news_classic_hit.rgb"),
+            ),
+            Art::ClassicBuild => (
+                "news-classic-build",
+                include_bytes!("../../assets/news_classic_build.rgb"),
+            ),
+            Art::Walk => ("news-walk", include_bytes!("../../assets/news_walk.rgb")),
+            Art::LauncherShot => ("news-020", include_bytes!("../../assets/news_020.rgb")),
+            Art::Counter => ("news-counter", include_bytes!("../../assets/news_counter.rgb")),
+            Art::Toast => ("news-toast", include_bytes!("../../assets/news_toast.rgb")),
+            Art::Alpha => ("news-alpha", include_bytes!("../../assets/news_alpha.rgb")),
+            Art::Classic003a => (
+                "news-classic003a",
+                include_bytes!("../../assets/news_classic003a.rgb"),
+            ),
+            Art::Inobtenibles => (
+                "news-inobtenibles",
+                include_bytes!("../../assets/news_inobtenibles.rgb"),
+            ),
+            Art::News014a => ("news-033", include_bytes!("../../assets/news_033.rgb")),
+            Art::News015a => ("news-034", include_bytes!("../../assets/news_034.rgb")),
+            Art::News017a => ("news-035", include_bytes!("../../assets/news_035.rgb")),
+            Art::News020a => ("news-036", include_bytes!("../../assets/news_036.rgb")),
+            Art::News023a => ("news-037", include_bytes!("../../assets/news_037.rgb")),
+            Art::News025 => ("news-038", include_bytes!("../../assets/news_038.rgb")),
+            Art::News025Hud => ("news-039", include_bytes!("../../assets/news_039.rgb")),
+            Art::NewsFlowers => ("news-040", include_bytes!("../../assets/news_040.rgb")),
+            Art::NewsTitles => ("news-041", include_bytes!("../../assets/news_041.rgb")),
+            Art::NewsClassicTitles => ("news-042", include_bytes!("../../assets/news_042.rgb")),
+            Art::NewsMobs025 => ("news-043", include_bytes!("../../assets/news_043.rgb")),
+            Art::NewsMobs024 => ("news-044", include_bytes!("../../assets/news_044.rgb")),
+            Art::Launcher => return None,
+        })
+    }
+
+    /// Which capture stands for the selected build on the play page. Every
+    /// family has one real screenshot, so the cover always shows the game the
+    /// instance is about to run.
+    fn cover_art(game: GameVersion) -> Art {
+        match game {
+            GameVersion::Rd131655 => Art::Cave,
+            GameVersion::Rd132211 => Art::First,
+            GameVersion::Rd132328 => Art::Zombies,
+            GameVersion::Rd20090515 => Art::Upright,
+            GameVersion::Rd160052 => Art::Bush,
+            GameVersion::Rd161348 => Art::Walk,
+            GameVersion::C0024 => Art::NewsMobs024,
+            GameVersion::C0025 => Art::NewsMobs025,
+            GameVersion::C0027 => Art::News025,
+            GameVersion::C003a => Art::Classic003a,
+            _ if game.beta() => Art::ClassicBuild,
+            _ => Art::World,
+        }
+    }
+
+    /// A square crop from the centre of a capture, rounded and framed like a
+    /// picture. The crop keeps some sky above the horizon instead of centring
+    /// on the middle of the frame. Decoded once per family and cached.
+    fn cover_image(ui: &mut egui::Ui, art: Art, w: f32, h: f32) {
+        let Some((name, bytes)) = art_bytes(art) else { return };
+        if bytes.len() < 8 {
+            return;
+        }
+        let id = egui::Id::new(("cover", name));
+        let tex = ui
+            .ctx()
+            .data(|d| d.get_temp::<egui::TextureHandle>(id))
+            .unwrap_or_else(|| {
+                let iw = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+                let ih = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+                if iw == 0 || ih == 0 || bytes.len() < 8 + iw * ih * 3 {
+                    return ui.ctx().load_texture(
+                        "cover-empty",
+                        egui::ColorImage::new([1, 1], vec![Color32::BLACK]),
+                        egui::TextureOptions::NEAREST,
+                    );
+                }
+                let target = (w / h.max(1.0)).max(0.2);
+                let (cw, ch) = if iw as f32 / ih as f32 > target {
+                    (((ih as f32) * target) as usize, ih)
+                } else {
+                    (iw, ((iw as f32) / target) as usize)
+                };
+                let cw = cw.clamp(1, iw);
+                let ch = ch.clamp(1, ih);
+                let x0 = (iw - cw) / 2;
+                let y0 = ((ih - ch) as f32 * 0.42) as usize;
+                let mut px = Vec::with_capacity(cw * ch * 3);
+                for y in 0..ch {
+                    let from = 8 + ((y0 + y) * iw + x0) * 3;
+                    px.extend_from_slice(&bytes[from..from + cw * 3]);
+                }
+                let img = egui::ColorImage::from_rgb([cw, ch], &px);
+                let t = ui.ctx().load_texture(
+                    format!("cover-{name}"),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                );
+                ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+                t
+            });
+        let resp = ui.add(
+            egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), egui::vec2(w, h)))
+                .fit_to_exact_size(egui::vec2(w, h))
+                .corner_radius(egui::CornerRadius::same(12)),
+        );
+        ui.painter().rect_stroke(
+            resp.rect,
+            egui::CornerRadius::same(12),
+            egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 34)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
     fn art_thumb(ui: &mut egui::Ui, art: Art, w: f32, h: f32) {
-        if !matches!(art, Art::Launcher) {
-            let (name, bytes): (&str, &'static [u8]) = match art {
-                Art::World => ("news-world", include_bytes!("../../assets/news_game.rgb")),
-                Art::Bush => ("news-bush", include_bytes!("../../assets/news_bush.rgb")),
-                Art::Zombies => ("news-zombies", include_bytes!("../../assets/news_zombies.rgb")),
-                Art::Upright => ("news-upright", include_bytes!("../../assets/news_upright.rgb")),
-                Art::First => ("news-first", include_bytes!("../../assets/news_first.rgb")),
-                Art::Cave => ("news-cave", include_bytes!("../../assets/news_cave.rgb")),
-                Art::Worlds => ("news-worlds", include_bytes!("../../assets/news_worlds.rgb")),
-                Art::ClassicHit => (
-                    "news-classic-hit",
-                    include_bytes!("../../assets/news_classic_hit.rgb"),
-                ),
-                Art::ClassicBuild => (
-                    "news-classic-build",
-                    include_bytes!("../../assets/news_classic_build.rgb"),
-                ),
-                Art::Walk => ("news-walk", include_bytes!("../../assets/news_walk.rgb")),
-                Art::LauncherShot => (
-                    "news-020",
-                    include_bytes!("../../assets/news_020.rgb"),
-                ),
-                Art::Counter => (
-                    "news-counter",
-                    include_bytes!("../../assets/news_counter.rgb"),
-                ),
-                Art::Toast => (
-                    "news-toast",
-                    include_bytes!("../../assets/news_toast.rgb"),
-                ),
-                Art::Alpha => (
-                    "news-alpha",
-                    include_bytes!("../../assets/news_alpha.rgb"),
-                ),
-                Art::Classic003a => (
-                    "news-classic003a",
-                    include_bytes!("../../assets/news_classic003a.rgb"),
-                ),
-                Art::Inobtenibles => (
-                    "news-inobtenibles",
-                    include_bytes!("../../assets/news_inobtenibles.rgb"),
-                ),
-                Art::News014a => ("news-033", include_bytes!("../../assets/news_033.rgb")),
-                Art::News015a => ("news-034", include_bytes!("../../assets/news_034.rgb")),
-                Art::News017a => ("news-035", include_bytes!("../../assets/news_035.rgb")),
-                Art::News020a => ("news-036", include_bytes!("../../assets/news_036.rgb")),
-                Art::News023a => ("news-037", include_bytes!("../../assets/news_037.rgb")),
-                Art::News025 => ("news-038", include_bytes!("../../assets/news_038.rgb")),
-                Art::News025Hud => ("news-039", include_bytes!("../../assets/news_039.rgb")),
-                Art::NewsFlowers => ("news-040", include_bytes!("../../assets/news_040.rgb")),
-                Art::NewsTitles => ("news-041", include_bytes!("../../assets/news_041.rgb")),
-                Art::NewsClassicTitles => ("news-042", include_bytes!("../../assets/news_042.rgb")),
-                Art::NewsMobs025 => ("news-043", include_bytes!("../../assets/news_043.rgb")),
-                Art::NewsMobs024 => ("news-044", include_bytes!("../../assets/news_044.rgb")),
-                Art::Launcher => unreachable!(),
-            };
+        if let Some((name, bytes)) = art_bytes(art) {
             let shot = news_shot(ui.ctx(), name, bytes);
             ui.add(
                 egui::Image::from_texture(egui::load::SizedTexture::new(
