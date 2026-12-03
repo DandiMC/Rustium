@@ -14,13 +14,13 @@ and, if there is none, draws its own.
 
 ## How it looks
 
-![The Rustium launcher](docs/screenshots/launcher-0.4.3.png)
+![The Rustium launcher](docs/screenshots/launcher-play-0.4.5.png)
 
 ![0.25_SURVIVAL_TEST, with a zombie on the hills](docs/screenshots/survival025.png)
 
-![The Worlds tab](docs/screenshots/launcher-worlds-0.4.3.png)
+![The Worlds tab](docs/screenshots/launcher-worlds-0.4.5.png)
 
-![Performance panel comparing Java and Rust](docs/screenshots/launcher-performance-0.4.3.png)
+![The News tab](docs/screenshots/launcher-news-0.4.5.png)
 
 ![rd-131655, the Cave game tech test](docs/screenshots/rd-131655.png)
 
