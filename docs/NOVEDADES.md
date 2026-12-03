@@ -3,6 +3,29 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
+## 0.4.5
+
+**La pagina de Play se rediseña.** Deja de repetir datos y pasa a un hero grande
+con la portada real del juego y tres tarjetas debajo:
+
+- **Hero**: el nombre de la instancia, la version y la resolucion solo cuando
+  aportan (fuera el "auto"), el chip de estado, **Play** con **How to install** al
+  lado y la portada 16:9 del juego recortada de verdad, no un cuadro.
+- **Tarjetas**: Texturas (con el bloque isometrico como icono y un solo
+  Refresh), Rendimiento (Java y Rust, con Measure FPS) y Mundo (tamano, fecha,
+  ruta y Open folder). Fuera la ficha lateral de instalacion, la tarjeta de
+  atajos, la barra segmentada de acciones y la fila de resolucion: cada dato vive
+  en un solo sitio y los atajos quedan como una linea al pie.
+- **Bordes**: tarjetas de 16 a 22, botones de 12 a 14/16, hero a 16, rail a 13,
+  pills a 11, portada a 18 e inputs a 10.
+- **Iconos**: Play, News, Worlds y Screenshots redibujados con trazo 1.9; Worlds
+  pasa a un cubo isometrico.
+- **Movimiento**: las paginas entran con un fundido y un deslizamiento corto, el
+  hero se funde al cambiar de instancia, y las filas, botones, pills y la barra
+  de acciones animan su hover.
+
+Solo cambia el launcher: los 40 binarios del juego son los de la 0.4.4.
+
 ## 0.4.4
 
 **El launcher vuelve a parecerse al original y el juego recuerda tu mundo.** La
