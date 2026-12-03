@@ -413,7 +413,7 @@ impl ApplicationHandler for App {
         if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
             let fps = if self.show_fps { Some(self.fps) } else { None };
             // RubyDung no inclina la camara al recibir dano: roll 0.
-            r.render([ex, ey, ez], yaw, pitch, 0.0, hit, fps, &[], &[]);
+            r.render([ex, ey, ez], yaw, pitch, 0.0, hit, fps, &[], &[], &[], &[]);
             w.request_redraw();
         }
     }

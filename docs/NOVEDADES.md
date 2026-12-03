@@ -3,6 +3,37 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
+## 0.4.4
+
+**El launcher vuelve a parecerse al original y el juego recuerda tu mundo.** La
+navegacion regresa al rail, cada pagina recupera su titulo grande y, de paso, la
+instalacion estrena nombre propio y skin, y la 0.24/0.25 retoma el `level.dat`
+guardado en vez de regenerar el terreno:
+
+- **Rail**: la cuenta arriba, las cuatro paginas como filas del rail (la activa
+  con su barra magenta) y las instancias como tarjetas separadas, con la
+  seleccion suave en vez de una banda a todo lo ancho.
+- **Pagina**: el titulo grande de la seccion y el contador de jugadores en linea
+  a la derecha.
+- **Perfil**: un nombre publico por instalacion, de 3 a 16 caracteres (empieza
+  por letra; letras, numeros y guion bajo), con los cambios limitados por el
+  servidor. No es una cuenta ni hace falta contrasena.
+- **Skin propia**: un PNG de 64x32 o 64x64 por instancia, elegido con el selector
+  de archivos; solo se usa para el jugador y el resto de mobs conserva la suya.
+  Se comprueba el tamano antes de aceptarlo.
+- **Mundo guardado**: al entrar en 0.24/0.25 se lee el `level.dat` de la carpeta
+  del mundo y la partida sigue tal cual, con la luz recalculada; antes se
+  regeneraba el terreno y el mundo cargado salia a oscuras.
+- **Borde**: una pared invisible en los cuatro lados, fuera del mundo, para que
+  no se pueda cruzar la bedrock decorativa del borde y caer al vacio.
+- **Mobs**: aparecen solos cada pocos segundos sobre cesped o tierra, a cierta
+  distancia del jugador y con un tope de 12 (16 en la 0.27). El jar de 0.24/0.25
+  deja `maybeSpawnMobs` vacio, asi que esto es un anadido del port.
+- **Dano**: el mob herido se redibuja en un segundo pase aditivo durante los 10
+  primeros ticks de invulnerabilidad, como `invulnerableTime` en el jar.
+- **Balanceo**: el paso guarda su foto por tick, asi que el mob deja de temblar
+  al caminar.
+
 ## 0.4.3
 
 **Mismo juego, número nuevo: así el aviso de actualización vuelve a salir.** El

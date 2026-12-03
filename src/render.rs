@@ -306,17 +306,32 @@ struct VOut {
     return o;
 }
 @fragment fn fs(v: VOut) -> @location(0) vec4<f32> {
-    let c = textureSample(tex, samp, v.uv);
-    // La piel del esqueleto trae el cuerpo transparente y el creeper trozos
-    // recortados: sin el corte de alfa el texel transparente sale negro.
-    if (c.a < 0.5) { discard; }
+    let c = sample_fog(v);
+    return vec4<f32>(c, 1.0);
+}
+// Segundo pase del destello de dano: Mob.render redibuja el modelo con
+// glColor4f(1,1,1,0.75), blending aditivo (GL_SRC_ALPHA, GL_ONE) y sin
+// escribir profundidad. El alfa 0.75 va en el color del fragmento y el
+// factor SrcAlpha lo usa para atenuar el blanco que se suma.
+@fragment fn fs_brillo(v: VOut) -> @location(0) vec4<f32> {
+    let c = sample_fog(v);
+    return vec4<f32>(c, 0.75);
+}
+fn sample_fog(v: VOut) -> vec3<f32> {
+    let c = sample_textura(v);
     let dist = max(v.fogz, 0.0);
     var fog = 1.0 - exp(-dist * dist * u.fog_density * u.fog_density);
     if (u.fog_exp > 0.5) {
         fog = 1.0 - exp(-dist * u.fog_density);
     }
-    let rgb = mix(c.rgb, u.fog_color.rgb, clamp(fog, 0.0, 1.0));
-    return vec4<f32>(rgb, 1.0);
+    return mix(c, u.fog_color.rgb, clamp(fog, 0.0, 1.0));
+}
+fn sample_textura(v: VOut) -> vec3<f32> {
+    let c = textureSample(tex, samp, v.uv);
+    // La piel del esqueleto trae el cuerpo transparente y el creeper trozos
+    // recortados: sin el corte de alfa el texel transparente sale negro.
+    if (c.a < 0.5) { discard; }
+    return c.rgb;
 }
 "#;
 
@@ -1961,6 +1976,7 @@ pub struct Renderer {
     pub hit_face_vbuf: wgpu::Buffer,
     // Modelos de personaje
     pub model_pipeline: wgpu::RenderPipeline,
+    pub model_brillo_pipeline: wgpu::RenderPipeline,
     pub model_uniform: wgpu::Buffer,
     pub model_bind_group: wgpu::BindGroup,
     pub model_fog_bind_group: wgpu::BindGroup,
@@ -3282,6 +3298,67 @@ impl Renderer {
             cache: None,
         });
 
+        // Destello de dano: mismo modelo y bind groups, pero el fragmento sale
+        // con alfa 0.75 y blending aditivo, sin escribir profundidad. Es el
+        // segundo pase de Mob.render cuando invulnerableTime > duracion - 10.
+        let model_brillo_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("model brillo pipeline"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("model pl"),
+                bind_group_layouts: &[&model_bgl, &model_tex_bgl],
+                push_constant_ranges: &[],
+            })),
+            vertex: wgpu::VertexState {
+                module: &model_shader,
+                entry_point: Some("vs"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 20,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute { offset: 0, shader_location: 0, format: wgpu::VertexFormat::Float32x3 },
+                        wgpu::VertexAttribute { offset: 12, shader_location: 1, format: wgpu::VertexFormat::Float32x2 },
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &model_shader,
+                entry_point: Some("fs_brillo"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         // ---- overlay de FPS (F3) ----
         let ui_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ui shader"),
@@ -3847,6 +3924,7 @@ impl Renderer {
             hit_flat_bg,
             hit_face_vbuf,
             model_pipeline,
+            model_brillo_pipeline,
             model_uniform,
             model_bind_group,
             model_fog_bind_group,
@@ -4122,7 +4200,8 @@ impl Renderer {
         }
     }
 
-    pub fn render(&mut self, eye: [f32; 3], yaw: f32, pitch: f32, roll: f32, hit: Option<((i32, i32, i32), (i32, i32, i32))>, fps: Option<u32>, modelos: &[[f32; 5]], modelos_fondo: &[[f32; 5]]) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(&mut self, eye: [f32; 3], yaw: f32, pitch: f32, roll: f32, hit: Option<((i32, i32, i32), (i32, i32, i32))>, fps: Option<u32>, modelos: &[[f32; 5]], modelos_fondo: &[[f32; 5]], modelos_brillo: &[[f32; 5]], modelos_brillo_fondo: &[[f32; 5]]) {
         // El original hace glTranslatef(0,0,-0.3) antes de rotar. Eso NO adelanta
         // la camara: la deja 0.3 bloques DETRAS del ojo (con yaw 0, en +z). Se
         // comprobo moviendo la camara del Java 0.6 y viendo que el zombi coincide
@@ -4643,15 +4722,34 @@ impl Renderer {
         let max_verts = 4 * 1024 * 1024 / 20;
         let lit_n = modelos.len().min(max_verts);
         let fondo_n = modelos_fondo.len().min(max_verts - lit_n);
-        if self.model_bg.is_some() && lit_n + fondo_n > 0 {
+        // Destellos de dano: los claros se dibujan tras la lista clara y los
+        // oscuros tras la oscura, para que cada uno lleve su niebla.
+        let brillo_n = modelos_brillo.len().min(max_verts - lit_n - fondo_n);
+        let brillo_fondo_n = modelos_brillo_fondo
+            .len()
+            .min(max_verts - lit_n - fondo_n - brillo_n);
+        let off_fondo = lit_n * 20;
+        let off_brillo = (lit_n + fondo_n) * 20;
+        let off_brillo_fondo = (lit_n + fondo_n + brillo_n) * 20;
+        if self.model_bg.is_some() && lit_n + fondo_n + brillo_n + brillo_fondo_n > 0 {
             if lit_n > 0 {
                 self.queue.write_buffer(&self.model_vbuf, 0, unsafe {
                     std::slice::from_raw_parts(modelos.as_ptr() as *const u8, lit_n * 5 * 4)
                 });
             }
             if fondo_n > 0 {
-                self.queue.write_buffer(&self.model_vbuf, (lit_n * 5 * 4) as u64, unsafe {
+                self.queue.write_buffer(&self.model_vbuf, off_fondo as u64, unsafe {
                     std::slice::from_raw_parts(modelos_fondo.as_ptr() as *const u8, fondo_n * 5 * 4)
+                });
+            }
+            if brillo_n > 0 {
+                self.queue.write_buffer(&self.model_vbuf, off_brillo as u64, unsafe {
+                    std::slice::from_raw_parts(modelos_brillo.as_ptr() as *const u8, brillo_n * 5 * 4)
+                });
+            }
+            if brillo_fondo_n > 0 {
+                self.queue.write_buffer(&self.model_vbuf, off_brillo_fondo as u64, unsafe {
+                    std::slice::from_raw_parts(modelos_brillo_fondo.as_ptr() as *const u8, brillo_fondo_n * 5 * 4)
                 });
             }
             let mu = Uniforms {
@@ -4750,6 +4848,16 @@ impl Renderer {
                     pass.draw(0..lit_n as u32, 0..1);
                 }
             }
+            // Destello de dano de los claros: segundo pase aditivo encima.
+            if brillo_n > 0 {
+                if let Some(bg) = &self.model_bg {
+                    pass.set_pipeline(&self.model_brillo_pipeline);
+                    pass.set_bind_group(0, &self.model_bind_group, &[]);
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.set_vertex_buffer(0, self.model_vbuf.slice(..));
+                    pass.draw(lit_n as u32..(lit_n + brillo_n) as u32, 0..1);
+                }
+            }
             // Particulas a plena luz (antes del cambio de niebla).
             if self.part_count > 0 {
                 pass.set_pipeline(&self.pipeline);
@@ -4808,6 +4916,19 @@ impl Renderer {
                         pass.set_bind_group(1, bg, &[]);
                         pass.set_vertex_buffer(0, self.model_vbuf.slice(..));
                         pass.draw(lit_n as u32..(lit_n + fondo_n) as u32, 0..1);
+                    }
+                    // Destello de dano de los oscuros, con su niebla.
+                    if brillo_fondo_n > 0 {
+                        if let Some(bg) = &self.model_bg {
+                            pass.set_pipeline(&self.model_brillo_pipeline);
+                            pass.set_bind_group(0, &self.model_fog_bind_group, &[]);
+                            pass.set_bind_group(1, bg, &[]);
+                            pass.set_vertex_buffer(0, self.model_vbuf.slice(..));
+                            pass.draw(
+                                (lit_n + fondo_n) as u32..(lit_n + fondo_n + brillo_fondo_n) as u32,
+                                0..1,
+                            );
+                        }
                     }
                     // Las particulas de fondo que vienen detras vuelven al
                     // pipeline del terreno, que quiere su bind group en 0:
@@ -5651,6 +5772,17 @@ pub fn cargar_png_del_jar(version: &str, nombre: &str) -> Option<(u32, u32, Vec<
     let mut entry = archive.by_name(nombre).ok()?;
     let mut png_bytes = Vec::new();
     std::io::Read::read_to_end(&mut entry, &mut png_bytes).ok()?;
+    decodificar_png(&png_bytes)
+}
+
+/// Una piel elegida por el jugador, ya en RGBA. Mismo formato que las que salen
+/// del jar, para que el juego no sepa de dónde vienen.
+pub fn cargar_png_de_ruta(ruta: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = std::fs::read(ruta).ok()?;
+    decodificar_png(&bytes)
+}
+
+fn decodificar_png(png_bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;

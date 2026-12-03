@@ -570,7 +570,7 @@ impl ApplicationHandler for App {
         let fps = if self.show_fps { Some(self.fps) } else { None };
         if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
             // rd-132328 no inclina la camara al recibir dano: roll 0.
-            r.render(eye, yaw, pitch, 0.0, hit, fps, &verts, &[]);
+            r.render(eye, yaw, pitch, 0.0, hit, fps, &verts, &[], &[], &[]);
             w.request_redraw();
             if smoke {
                 self.smoke_frames += 1;

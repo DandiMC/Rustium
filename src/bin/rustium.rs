@@ -249,6 +249,13 @@ impl GameVersion {
         !self.preclassic() && !matches!(self, GameVersion::C0024 | GameVersion::C0027)
     }
 
+    /// 0.27 handles G itself (dropping a block from the hand), so the port's
+    /// G auto-repeat would fight it and repeat what the game already does.
+    /// Its option is hidden in both dialogs and forced off when saving.
+    fn supports_g_repeat(self) -> bool {
+        !matches!(self, GameVersion::C0027)
+    }
+
     /// Builds whose 2009 jar is not archived. The launcher labels their
     /// display name; their id and world folder stay untouched.
     fn reconstructed(self) -> bool {
@@ -468,6 +475,8 @@ struct Instance {
     /// Initial window size; 0 on a side means that build's original size.
     width: u32,
     height: u32,
+    /// Own PNG skin for this instance; None uses the build's `char.png`.
+    skin: Option<PathBuf>,
 }
 
 impl Instance {
@@ -485,6 +494,7 @@ impl Instance {
             dir: None,
             width: 0,
             height: 0,
+            skin: None,
         }
     }
 }
@@ -503,6 +513,8 @@ struct NewInstance {
     dir: String,
     width: String,
     height: String,
+    /// Own PNG skin chosen in the dialog; empty means the build's own.
+    skin: Option<PathBuf>,
 }
 
 impl NewInstance {
@@ -517,12 +529,13 @@ impl NewInstance {
             dir: String::new(),
             width: String::new(),
             height: String::new(),
+            skin: None,
         }
     }
 }
 
 /// What the launcher passes to the game for the current instance.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Extras {
     coords: bool,
     shots: bool,
@@ -530,6 +543,7 @@ struct Extras {
     g_repeat: bool,
     width: u32,
     height: u32,
+    skin: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -1019,6 +1033,122 @@ struct UiTexts {
     measure_fps: &'static str,
     bench_running: &'static str,
     bench_java_wait: &'static str,
+}
+
+/// The profile dialog and the skin picker. Kept apart from `UiTexts` because
+/// these strings only make sense together and the struct stays small.
+struct ProfileTexts {
+    title: &'static str,
+    intro: &'static str,
+    label: &'static str,
+    rules: &'static str,
+    changes: &'static str,
+    noname: &'static str,
+    no_name: &'static str,
+    save: &'static str,
+    cancel: &'static str,
+    disclaimer: &'static str,
+    skin_label: &'static str,
+    skin_none: &'static str,
+    skin_choose: &'static str,
+    skin_clear: &'static str,
+    skin_hint: &'static str,
+    skin_bad: &'static str,
+}
+
+fn profile_texts(l: Lang) -> ProfileTexts {
+    match l {
+        Lang::En => ProfileTexts {
+            title: "Profile",
+            intro: "Choose the name other players see next to your install.",
+            label: "Username",
+            rules: "3 to 16 characters. Start with a letter; letters, numbers and _ only, no __ and no trailing _.",
+            changes: "Changes left today: {n}",
+            noname: "No name chosen yet",
+            no_name: "No name",
+            save: "Save",
+            cancel: "Cancel",
+            disclaimer: "The name is tied to this installation's anonymous id, not to an account. Whoever copies that id can use the name.",
+            skin_label: "Custom skin",
+            skin_none: "Using the game's default skin",
+            skin_choose: "Choose PNG…",
+            skin_clear: "Use default",
+            skin_hint: "64×32 or 64×64 PNG (classic model, top half is used).",
+            skin_bad: "That file is not a 64×32 or 64×64 PNG under 1 MB.",
+        },
+        Lang::Es => ProfileTexts {
+            title: "Perfil",
+            intro: "Elige el nombre que verán los demás jugadores junto a tu instalación.",
+            label: "Nombre de usuario",
+            rules: "De 3 a 16 caracteres. Empieza por una letra; solo letras, números y _, sin __ ni _ al final.",
+            changes: "Cambios que quedan hoy: {n}",
+            noname: "Todavía no has elegido nombre",
+            no_name: "Sin nombre",
+            save: "Guardar",
+            cancel: "Cancelar",
+            disclaimer: "El nombre va ligado al id anónimo de esta instalación, no a una cuenta. Quien copie ese id puede usar el nombre.",
+            skin_label: "Skin propia",
+            skin_none: "Usando la skin por defecto del juego",
+            skin_choose: "Elegir PNG…",
+            skin_clear: "Usar la de por defecto",
+            skin_hint: "PNG de 64×32 o 64×64 (modelo clásico, se usa la mitad superior).",
+            skin_bad: "Ese archivo no es un PNG de 64×32 o 64×64 de menos de 1 MB.",
+        },
+        Lang::Pt => ProfileTexts {
+            title: "Perfil",
+            intro: "Escolhe o nome que os outros jogadores veem junto à tua instalação.",
+            label: "Nome de utilizador",
+            rules: "De 3 a 16 caracteres. Começa por uma letra; só letras, números e _, sem __ nem _ no fim.",
+            changes: "Mudanças que restam hoje: {n}",
+            noname: "Ainda não escolheste nome",
+            no_name: "Sem nome",
+            save: "Guardar",
+            cancel: "Cancelar",
+            disclaimer: "O nome está ligado ao id anónimo desta instalação, não a uma conta. Quem copiar esse id pode usar o nome.",
+            skin_label: "Skin própria",
+            skin_none: "A usar a skin predefinida do jogo",
+            skin_choose: "Escolher PNG…",
+            skin_clear: "Usar a predefinida",
+            skin_hint: "PNG de 64×32 ou 64×64 (modelo clássico, usa-se a metade de cima).",
+            skin_bad: "Esse ficheiro não é um PNG de 64×32 ou 64×64 com menos de 1 MB.",
+        },
+        Lang::Fr => ProfileTexts {
+            title: "Profil",
+            intro: "Choisis le nom que les autres joueurs voient à côté de ton installation.",
+            label: "Nom d'utilisateur",
+            rules: "De 3 à 16 caractères. Commence par une lettre ; lettres, chiffres et _ seulement, sans __ ni _ final.",
+            changes: "Changements restants aujourd'hui : {n}",
+            noname: "Aucun nom choisi pour l'instant",
+            no_name: "Sans nom",
+            save: "Enregistrer",
+            cancel: "Annuler",
+            disclaimer: "Le nom est lié à l'identifiant anonyme de cette installation, pas à un compte. Quiconque copie cet identifiant peut utiliser le nom.",
+            skin_label: "Skin personnalisée",
+            skin_none: "Skin par défaut du jeu",
+            skin_choose: "Choisir un PNG…",
+            skin_clear: "Utiliser celle par défaut",
+            skin_hint: "PNG 64×32 ou 64×64 (modèle classique, la moitié supérieure est utilisée).",
+            skin_bad: "Ce fichier n'est pas un PNG 64×32 ou 64×64 de moins de 1 Mo.",
+        },
+        Lang::De => ProfileTexts {
+            title: "Profil",
+            intro: "Wähle den Namen, den andere Spieler neben deiner Installation sehen.",
+            label: "Benutzername",
+            rules: "3 bis 16 Zeichen. Beginne mit einem Buchstaben; nur Buchstaben, Ziffern und _, kein __ und kein _ am Ende.",
+            changes: "Heute noch möglich: {n} Änderungen",
+            noname: "Noch kein Name gewählt",
+            no_name: "Kein Name",
+            save: "Speichern",
+            cancel: "Abbrechen",
+            disclaimer: "Der Name hängt an der anonymen ID dieser Installation, nicht an einem Konto. Wer diese ID kopiert, kann den Namen verwenden.",
+            skin_label: "Eigener Skin",
+            skin_none: "Standard-Skin des Spiels",
+            skin_choose: "PNG wählen…",
+            skin_clear: "Standard verwenden",
+            skin_hint: "PNG mit 64×32 oder 64×64 (klassisches Modell, obere Hälfte wird genutzt).",
+            skin_bad: "Diese Datei ist kein PNG mit 64×32 oder 64×64 unter 1 MB.",
+        },
+    }
 }
 
 /// Friendly name for the instance that ships with the launcher, so the rail can
@@ -2538,7 +2668,7 @@ fn instances_path() -> Option<PathBuf> {
 }
 
 /// The instances file, one instance per line:
-/// id|name|version|coords|shots|fullscreen|grepeat|dir|width|height.
+/// id|name|version|coords|shots|fullscreen|grepeat|dir|width|height|skin.
 /// Plain text keeps the launcher dependency-free and easy to repair by hand.
 /// One instance out of the box, on the first version the launcher ships
 /// (rd-132211): the other builds are one click away in its options, and its
@@ -2565,10 +2695,11 @@ fn collapse_untouched_defaults(list: Vec<Instance>) -> Vec<Instance> {
             && i.dir.is_none()
             && i.width == 0
             && i.height == 0
+            && i.skin.is_none()
             && i.coords
             && i.shots
             && i.fullscreen
-            && !i.g_repeat
+            && (!i.g_repeat || !i.game.supports_g_repeat())
     };
     if list.iter().filter(|i| untouched(i)).count() < 2 {
         return list;
@@ -2617,7 +2748,8 @@ fn load_instances_from(path: &Path) -> Option<Vec<Instance>> {
             coords: flag(f.next()),
             shots: flag(f.next()),
             fullscreen: flag(f.next()),
-            g_repeat: f.next().map(|s| s.trim() == "1").unwrap_or(false),
+            g_repeat: f.next().map(|s| s.trim() == "1").unwrap_or(false)
+                && game.supports_g_repeat(),
             dir: f
                 .next()
                 .map(str::trim)
@@ -2625,6 +2757,11 @@ fn load_instances_from(path: &Path) -> Option<Vec<Instance>> {
                 .map(PathBuf::from),
             width: f.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
             height: f.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
+            skin: f
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
         });
     }
     Some(out)
@@ -2641,7 +2778,7 @@ fn save_instances_to(path: &Path, instances: &[Instance]) {
         let _ = std::fs::create_dir_all(dir);
     }
     let mut out = String::from(
-        "# id|name|version|coords|shots|fullscreen|grepeat|dir|width|height\n",
+        "# id|name|version|coords|shots|fullscreen|grepeat|dir|width|height|skin\n",
     );
     for i in instances {
         let dir = i
@@ -2652,7 +2789,7 @@ fn save_instances_to(path: &Path, instances: &[Instance]) {
             .replace('|', "-")
             .replace(['\n', '\r'], " ");
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
             i.id,
             i.name.replace('|', "-").replace(['\n', '\r'], " "),
             i.game.id(),
@@ -2662,7 +2799,13 @@ fn save_instances_to(path: &Path, instances: &[Instance]) {
             i.g_repeat as u8,
             dir,
             i.width,
-            i.height
+            i.height,
+            i.skin
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+                .replace('|', "-")
+                .replace(['\n', '\r'], " ")
         ));
     }
     let _ = std::fs::write(path, out);
@@ -3059,6 +3202,125 @@ fn check_online() -> Option<u64> {
         .into_string()
         .ok()?;
     body.trim().parse().ok()
+}
+
+/// The public profile of this installation: a chosen name next to the random
+/// install id. It is not an account and it is not authentication: whoever has
+/// the id file can use the name, as the dialog says.
+#[derive(Clone, Default)]
+struct Profile {
+    name: Option<String>,
+    changes_left: u64,
+}
+
+enum ProfileMsg {
+    Loaded(Result<Profile, String>),
+    Saved(Result<Profile, String>, String),
+}
+
+/// One RPC answer. `ok:false` becomes the server's error code, with the wait
+/// appended for `rate_limited` so the dialog can say how long it lasts.
+fn profile_call(rpc: &str, body: &str) -> Result<Profile, String> {
+    let result = ureq::post(&format!("{SUPABASE_URL}/rest/v1/rpc/{rpc}"))
+        .set("apikey", SUPABASE_KEY)
+        .set("Authorization", &format!("Bearer {SUPABASE_KEY}"))
+        .set("Content-Type", "application/json")
+        .timeout(std::time::Duration::from_secs(8))
+        .send_string(body);
+    let text = match result {
+        Ok(r) => r.into_string().map_err(|_| "offline".to_string())?,
+        Err(ureq::Error::Status(_, r)) => r.into_string().unwrap_or_default(),
+        Err(_) => return Err("offline".to_string()),
+    };
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if !compact.contains("\"ok\":true") {
+        let code = json_field(&text, "error").unwrap_or_else(|| "unknown".to_string());
+        return Err(match json_number(&text, "retry_after_seconds") {
+            Some(secs) => format!("{code}:{secs}"),
+            None => code,
+        });
+    }
+    Ok(Profile {
+        name: json_field(&text, "username"),
+        changes_left: json_number(&text, "changes_left").unwrap_or(0),
+    })
+}
+
+fn get_profile(id: &str) -> Result<Profile, String> {
+    profile_call("get_profile", &format!("{{\"p_id\":\"{id}\"}}"))
+}
+
+fn set_profile(id: &str, name: &str) -> Result<Profile, String> {
+    profile_call(
+        "set_profile",
+        &format!("{{\"p_id\":\"{id}\",\"p_name\":\"{name}\"}}"),
+    )
+}
+
+/// Username rules shared with the server: 3..16 characters, starts with a
+/// letter, letters/numbers/underscore, no double or trailing underscore. The
+/// server also rejects reserved words and names already taken.
+fn profile_name_ok(name: &str) -> bool {
+    let b = name.as_bytes();
+    (3..=16).contains(&b.len())
+        && b[0].is_ascii_alphabetic()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        && !name.contains("__")
+        && !name.ends_with('_')
+}
+
+fn profile_error(l: Lang, err: &str) -> String {
+    let (code, secs) = err
+        .split_once(':')
+        .map(|(c, s)| (c, s.parse::<u64>().ok()))
+        .unwrap_or((err, None));
+    match (l, code) {
+        (Lang::En, "bad_id") => "This installation has no valid id. Restart Rustium.".to_string(),
+        (Lang::Es, "bad_id") => "Esta instalación no tiene un id válido. Reinicia Rustium.".to_string(),
+        (Lang::Pt, "bad_id") => "Esta instalação não tem um id válido. Reinicia o Rustium.".to_string(),
+        (Lang::Fr, "bad_id") => "Cette installation n'a pas d'identifiant valide. Redémarre Rustium.".to_string(),
+        (Lang::De, "bad_id") => "Diese Installation hat keine gültige ID. Starte Rustium neu.".to_string(),
+        (Lang::En, "invalid_name") => "Use 3 to 16 letters, numbers or _, starting with a letter, without __ or a trailing _.".to_string(),
+        (Lang::Es, "invalid_name") => "Usa de 3 a 16 letras, números o _, empezando por una letra, sin __ ni _ al final.".to_string(),
+        (Lang::Pt, "invalid_name") => "Usa 3 a 16 letras, números ou _, começando por uma letra, sem __ nem _ no fim.".to_string(),
+        (Lang::Fr, "invalid_name") => "Utilise 3 à 16 lettres, chiffres ou _, en commençant par une lettre, sans __ ni _ final.".to_string(),
+        (Lang::De, "invalid_name") => "Nutze 3 bis 16 Buchstaben, Ziffern oder _, beginnend mit einem Buchstaben, ohne __ oder _ am Ende.".to_string(),
+        (Lang::En, "reserved_name") => "That name is reserved. Pick another one.".to_string(),
+        (Lang::Es, "reserved_name") => "Ese nombre está reservado. Elige otro.".to_string(),
+        (Lang::Pt, "reserved_name") => "Esse nome está reservado. Escolhe outro.".to_string(),
+        (Lang::Fr, "reserved_name") => "Ce nom est réservé. Choisis-en un autre.".to_string(),
+        (Lang::De, "reserved_name") => "Dieser Name ist reserviert. Wähle einen anderen.".to_string(),
+        (Lang::En, "name_taken") => "Someone already uses that name. Try another one.".to_string(),
+        (Lang::Es, "name_taken") => "Ese nombre ya lo usa otra persona. Prueba otro.".to_string(),
+        (Lang::Pt, "name_taken") => "Esse nome já está a ser usado. Tenta outro.".to_string(),
+        (Lang::Fr, "name_taken") => "Ce nom est déjà utilisé. Essaie-en un autre.".to_string(),
+        (Lang::De, "name_taken") => "Dieser Name ist schon vergeben. Versuche einen anderen.".to_string(),
+        (Lang::En, "rate_limited") => match secs {
+            Some(s) => format!("Too many changes. Wait {} minutes.", (s / 60).max(1)),
+            None => "Too many changes today. Try again later.".to_string(),
+        },
+        (Lang::Es, "rate_limited") => match secs {
+            Some(s) => format!("Demasiados cambios. Espera {} minutos.", (s / 60).max(1)),
+            None => "Demasiados cambios hoy. Prueba más tarde.".to_string(),
+        },
+        (Lang::Pt, "rate_limited") => match secs {
+            Some(s) => format!("Demasiadas mudanças. Espera {} minutos.", (s / 60).max(1)),
+            None => "Demasiadas mudanças hoje. Tenta mais tarde.".to_string(),
+        },
+        (Lang::Fr, "rate_limited") => match secs {
+            Some(s) => format!("Trop de changements. Attends {} minutes.", (s / 60).max(1)),
+            None => "Trop de changements aujourd'hui. Réessaie plus tard.".to_string(),
+        },
+        (Lang::De, "rate_limited") => match secs {
+            Some(s) => format!("Zu viele Änderungen. Warte {} Minuten.", (s / 60).max(1)),
+            None => "Heute zu viele Änderungen. Versuche es später.".to_string(),
+        },
+        (Lang::En, _) => "The profile server did not answer. Check your connection and try again.".to_string(),
+        (Lang::Es, _) => "El servidor de perfiles no respondió. Comprueba tu conexión e inténtalo de nuevo.".to_string(),
+        (Lang::Pt, _) => "O servidor de perfis não respondeu. Verifica a ligação e tenta de novo.".to_string(),
+        (Lang::Fr, _) => "Le serveur des profils n'a pas répondu. Vérifie ta connexion et réessaie.".to_string(),
+        (Lang::De, _) => "Der Profilserver hat nicht geantwortet. Prüfe die Verbindung und versuche es erneut.".to_string(),
+    }
 }
 
 /// Asks the project's release list whether there is something newer. Returns None
@@ -3691,9 +3953,10 @@ fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, lang: Lang)
             coords: inst.coords,
             shots: inst.shots,
             fullscreen: inst.fullscreen,
-            g_repeat: inst.g_repeat,
+            g_repeat: inst.g_repeat && inst.game.supports_g_repeat(),
             width: inst.width,
             height: inst.height,
+            skin: inst.skin.clone(),
         },
         atlas,
         lang,
@@ -3739,7 +4002,7 @@ fn start_game(
     if extras.fullscreen {
         cmd.env("RD_F11_FULLSCREEN", "1");
     }
-    if extras.g_repeat {
+    if extras.g_repeat && game.supports_g_repeat() {
         cmd.env("RD_G_REPEAT", "1");
     }
     if extras.width > 0 {
@@ -3747,6 +4010,9 @@ fn start_game(
     }
     if extras.height > 0 {
         cmd.env("RD_HEIGHT", extras.height.to_string());
+    }
+    if let Some(skin) = &extras.skin {
+        cmd.env("RD_SKIN", skin);
     }
     let mut child = cmd
         .spawn()
@@ -4088,6 +4354,8 @@ mod ui {
     // Rail width, shared by the panel and the backdrop so no window colour
     // shows through where the two meet.
     const RAIL_W: f32 = 250.0;
+    /// Inner padding of the rail. Blocks paint past it to reach the edges.
+    const RAIL_PAD: f32 = 20.0;
     const GREEN: Color32 = Color32::from_rgb(120, 220, 160);
     const AMBER: Color32 = Color32::from_rgb(240, 192, 102);
     const BLUE: Color32 = Color32::from_rgb(186, 168, 255);
@@ -4405,6 +4673,30 @@ mod ui {
         dialog.pick_folder()
     }
 
+    /// Native PNG picker for a custom skin. The file is only read to check its
+    /// size, so a wrong image is rejected in the dialog and never reaches the
+    /// instance.
+    fn elegir_skin() -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .pick_file()
+    }
+
+    fn skin_png_ok(path: &Path) -> bool {
+        match std::fs::metadata(path) {
+            Ok(m) if m.len() <= 1024 * 1024 => {}
+            _ => return false,
+        }
+        let Ok(bytes) = std::fs::read(path) else { return false };
+        match png_color_image(&bytes) {
+            Some(img) => {
+                let [w, h] = img.size;
+                (w == 64 && (h == 32 || h == 64)) && img.pixels.len() == w * h
+            }
+            None => false,
+        }
+    }
+
     /// "Open folder" on a build that has never saved anything: Explorer would
     /// answer with its own error box, so the empty world folder is made first.
     /// That keeps the launcher silent and gives the player somewhere to look.
@@ -4711,17 +5003,166 @@ mod ui {
         }
     }
 
-    /// One plain text link of the rail footer, with the full rail width as its
-    /// click target so the row does not stop at the last letter.
+    /// Square account tile, the spot where the official launcher shows the
+    /// player's head. Our identities have no skin, so it carries the initial of
+    /// the chosen name, which updates as the field is typed.
+    fn paint_avatar(p: &egui::Painter, rect: egui::Rect, name: Option<&str>) {
+        let stroke = if name.is_some() {
+            Color32::from_rgba_unmultiplied(255, 61, 146, 130)
+        } else {
+            EDGE
+        };
+        p.rect(
+            rect,
+            (rect.width() * 0.22).round(),
+            GLASS_HI,
+            egui::Stroke::new(1.0_f32, stroke),
+            egui::StrokeKind::Inside,
+        );
+        let letter = name
+            .and_then(|n| n.chars().next())
+            .map(|c| c.to_ascii_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string());
+        let color = if name.is_some() { TEXT } else { MUTED };
+        let galley = p.layout_no_wrap(letter, display(rect.width() * 0.44), color);
+        let at = rect.center() - galley.size() * 0.5;
+        p.galley(at, galley, color);
+    }
+
+    fn profile_avatar(ui: &mut egui::Ui, name: Option<&str>, size: f32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        paint_avatar(ui.painter(), rect, name);
+    }
+
+    /// The same rect reaching the rail edges: rows and rules are painted with
+    /// this so they run edge to edge like the launcher's rail.
+    fn bleed(rect: egui::Rect, pad: f32) -> egui::Rect {
+        egui::Rect::from_min_max(
+            egui::pos2(rect.left() - pad, rect.top()),
+            egui::pos2(rect.right() + pad, rect.bottom()),
+        )
+    }
+
+    /// Account block at the head of the rail, the launcher's top-left corner:
+    /// avatar, the name, the screen it opens under it and a chevron saying it
+    /// drops down. The whole block is the click target.
+    fn rail_account(
+        ui: &mut egui::Ui,
+        name: Option<&str>,
+        unnamed: &str,
+        caption: &str,
+    ) -> egui::Response {
+        const H: f32 = 62.0;
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, H), egui::Sense::click());
+        let p = ui.painter();
+        if resp.hovered() {
+            p.rect_filled(bleed(rect, RAIL_PAD), 0, GLASS);
+        }
+        let avatar = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.center().y - 15.0),
+            egui::vec2(30.0, 30.0),
+        );
+        paint_avatar(p, avatar, name);
+        let chev = rect.right() - 3.0;
+        let cy = rect.center().y;
+        let ink = egui::Stroke::new(1.6_f32, MUTED);
+        p.line_segment(
+            [
+                egui::pos2(chev - 10.0, cy - 2.5),
+                egui::pos2(chev - 5.5, cy + 2.0),
+            ],
+            ink,
+        );
+        p.line_segment(
+            [
+                egui::pos2(chev - 5.5, cy + 2.0),
+                egui::pos2(chev - 1.0, cy - 2.5),
+            ],
+            ink,
+        );
+        let shown = name.unwrap_or(unnamed).to_string();
+        let text = egui::Rect::from_min_max(
+            egui::pos2(avatar.right() + GAP_S + 2.0, rect.top()),
+            egui::pos2(chev - 20.0, rect.bottom()),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(text)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add_space(14.0);
+                ui.set_width(text.width());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&shown)
+                            .size(13.0)
+                            .strong()
+                            .color(if name.is_some() { TEXT } else { SOFT }),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&shown);
+                ui.label(RichText::new(caption).size(10.0).color(MUTED));
+            },
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp
+    }
+
+    /// One page of the rail: the whole rail width as the click target, the
+    /// active one filled and marked with the accent bar.
+    fn nav_item(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 34.0), egui::Sense::click());
+        let p = ui.painter();
+        if active {
+            p.rect_filled(rect, egui::CornerRadius::same(8), SELECTED);
+            let bar = egui::Rect::from_min_size(
+                rect.min + egui::vec2(0.0, 9.0),
+                egui::vec2(3.0, 16.0),
+            );
+            p.rect_filled(bar, egui::CornerRadius::same(2), MAGENTA);
+        } else if resp.hovered() {
+            p.rect_filled(rect, egui::CornerRadius::same(8), GLASS);
+        }
+        p.text(
+            rect.min + egui::vec2(16.0, 17.0),
+            egui::Align2::LEFT_CENTER,
+            text,
+            display(14.0),
+            if active {
+                Color32::from_rgb(255, 250, 252)
+            } else {
+                SOFT
+            },
+        );
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// One plain text link of the rail footer, the whole rail width as click
+    /// target so the row does not stop at the last letter.
     fn sidebar_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
         let w = ui.available_width();
-        ui.add(
-            egui::Button::new(RichText::new(text).size(12.5).color(SOFT))
-                .fill(Color32::TRANSPARENT)
-                .corner_radius(6)
-                .min_size(egui::vec2(w, 22.0)),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(bleed(rect, RAIL_PAD), 0, GLASS);
+        }
+        ui.painter().text(
+            egui::pos2(rect.left(), rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            display(12.5),
+            if resp.hovered() {
+                Color32::from_rgb(255, 250, 252)
+            } else {
+                SOFT
+            },
+        );
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
     fn field_label(ui: &mut egui::Ui, text: &str) {
@@ -4869,38 +5310,6 @@ mod ui {
         } else {
             resp
         }
-    }
-
-    /// One row of the rail navigation, the Minecraft Launcher shape: a label,
-    /// a filled active row and a gold marker on its left edge.
-    fn nav_item(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
-        let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 34.0), egui::Sense::click());
-        let p = ui.painter();
-        if active {
-            p.rect_filled(rect, egui::CornerRadius::same(8), SELECTED);
-        } else if resp.hovered() {
-            p.rect_filled(rect, egui::CornerRadius::same(8), GLASS);
-        }
-        if active {
-            let bar = egui::Rect::from_min_size(
-                rect.min + egui::vec2(0.0, 9.0),
-                egui::vec2(3.0, 16.0),
-            );
-            p.rect_filled(bar, egui::CornerRadius::same(2), AMBER);
-        }
-        p.text(
-            rect.min + egui::vec2(16.0, 17.0),
-            egui::Align2::LEFT_CENTER,
-            text,
-            display(14.0),
-            if active {
-                Color32::from_rgb(255, 250, 252)
-            } else {
-                SOFT
-            },
-        );
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
     /// One language shortcut in the rail. The active one is filled magenta so
@@ -5089,6 +5498,13 @@ mod ui {
         online: Option<u64>,
         online_rx: Option<Receiver<Option<u64>>>,
         online_t: std::time::Instant,
+        /// The name chosen for this installation, once the server answers.
+        profile: Option<Profile>,
+        profile_rx: Option<Receiver<ProfileMsg>>,
+        show_profile: bool,
+        profile_text: String,
+        profile_err: Option<String>,
+        profile_saving: bool,
         /// When the window opened, for the intro animation.
         t0: std::time::Instant,
         /// Set on the first drawn frame, when the window is allowed to show.
@@ -5123,6 +5539,13 @@ mod ui {
             std::thread::spawn(move || {
                 send_ping();
                 let _ = otx.send(check_online());
+            });
+            let (ptx, prx) = channel();
+            std::thread::spawn(move || {
+                let answer = install_id()
+                    .ok_or_else(|| "bad_id".to_string())
+                    .and_then(|id| get_profile(&id));
+                let _ = ptx.send(ProfileMsg::Loaded(answer));
             });
 
             let version_ready = GameVersion::ALL
@@ -5193,6 +5616,12 @@ mod ui {
                 online: None,
                 online_rx: Some(orx),
                 online_t: std::time::Instant::now(),
+                profile: None,
+                profile_rx: Some(prx),
+                show_profile: false,
+                profile_text: String::new(),
+                profile_err: None,
+                profile_saving: false,
                 bench: None,
                 bench_fps: None,
                 bench_java: None,
@@ -5353,10 +5782,11 @@ mod ui {
                 coords: d.coords,
                 shots: d.shots,
                 fullscreen: d.fullscreen,
-                g_repeat: d.g_repeat,
+                g_repeat: d.g_repeat && d.game.supports_g_repeat(),
                 dir: parse_custom_dir(&d.dir),
                 width,
                 height,
+                skin: d.skin,
             });
             self.sel = self.instances.len() - 1;
             save_instances(&self.instances);
@@ -5416,6 +5846,7 @@ mod ui {
             let mut d = self.new_inst.clone();
             let mut close = false;
             let mut create = false;
+            let mut skin_err: Option<&'static str> = None;
 
             let full = ui.max_rect();
             ui.painter()
@@ -5576,9 +6007,45 @@ mod ui {
                                 ui.checkbox(&mut d.shots, u.extra_shots);
                                 ui.end_row();
                                 ui.checkbox(&mut d.fullscreen, u.extra_fullscreen);
-                                ui.checkbox(&mut d.g_repeat, u.extra_grepeat);
+                                if d.game.supports_g_repeat() {
+                                    ui.checkbox(&mut d.g_repeat, u.extra_grepeat);
+                                }
                                 ui.end_row();
                             });
+                        ui.add_space(6.0);
+                        let pt = profile_texts(self.lang);
+                        ui.horizontal(|ui| {
+                            let shown = d
+                                .skin
+                                .as_ref()
+                                .and_then(|p| p.file_name())
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| pt.skin_none.to_string());
+                            ui.label(
+                                RichText::new(shown)
+                                    .size(11.0)
+                                    .color(if d.skin.is_some() { TEXT } else { MUTED }),
+                            );
+                            if plain_button(ui, pt.skin_choose, 112.0, true).clicked() {
+                                if let Some(p) = elegir_skin() {
+                                    if skin_png_ok(&p) {
+                                        d.skin = Some(p);
+                                        skin_err = None;
+                                    } else {
+                                        skin_err = Some(pt.skin_bad);
+                                    }
+                                }
+                            }
+                            if d.skin.is_some()
+                                && plain_button(ui, pt.skin_clear, 108.0, false).clicked()
+                            {
+                                d.skin = None;
+                            }
+                        });
+                        ui.label(RichText::new(pt.skin_hint).size(10.0).color(MUTED));
+                        if let Some(e) = skin_err {
+                            ui.label(RichText::new(e).size(10.5).color(AMBER));
+                        }
                     });
 
                     ui.add_space(16.0);
@@ -5602,6 +6069,126 @@ mod ui {
             }
             if create {
                 self.create_instance();
+            }
+        }
+
+        fn profile_modal(&mut self, ctx: &egui::Context) {
+            if !self.show_profile {
+                return;
+            }
+            let pt = profile_texts(self.lang);
+            let mut save = false;
+            let mut close = false;
+            egui::Window::new(pt.title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.set_width(540.0);
+                    // Same head as the account screen of the official launcher:
+                    // tile and name lead the window, and the field below is
+                    // plainly that name's editor. The tile follows the text so
+                    // typing already shows the name that will be saved.
+                    let typed = self.profile_text.trim().to_string();
+                    let head = if typed.is_empty() {
+                        None
+                    } else {
+                        Some(typed.as_str())
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = GAP_M;
+                        profile_avatar(ui, head, 84.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.add_space(GAP_S);
+                            match head {
+                                Some(n) => {
+                                    ui.label(disp(n, 26.0).color(TEXT).strong());
+                                }
+                                None => {
+                                    ui.label(disp(pt.no_name, 20.0).color(MUTED));
+                                }
+                            }
+                            ui.label(RichText::new(pt.intro).size(12.0).color(SOFT));
+                        });
+                    });
+                    ui.add_space(GAP_M);
+                    let (rule, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(rule, 0.0, EDGE);
+                    ui.add_space(GAP_M);
+                    let left = self
+                        .profile
+                        .as_ref()
+                        .map(|p| p.changes_left)
+                        .unwrap_or(3);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(pt.label).size(10.5).color(MUTED).strong());
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.label(
+                                    RichText::new(pt.changes.replace("{n}", &left.to_string()))
+                                        .size(10.5)
+                                        .color(MUTED),
+                                );
+                            },
+                        );
+                    });
+                    ui.add_space(6.0);
+                    framed_input_hint(
+                        ui,
+                        &mut self.profile_text,
+                        pt.noname,
+                        ui.available_width(),
+                        16,
+                        24.0,
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(pt.rules).size(10.5).color(MUTED));
+                    if let Some(e) = self.profile_err.as_deref() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(e).size(11.0).color(AMBER));
+                    }
+                    ui.add_space(GAP_L);
+                    ui.label(RichText::new(pt.disclaimer).size(10.0).color(MUTED));
+                    ui.add_space(GAP_M);
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            let ready = !self.profile_saving
+                                && !self.profile_text.trim().is_empty();
+                            let fg = if ready {
+                                Color32::from_rgb(24, 10, 18)
+                            } else {
+                                MUTED
+                            };
+                            let btn = egui::Button::new(disp(pt.save, 14.0).color(fg))
+                                .fill(if ready {
+                                    MAGENTA
+                                } else {
+                                    Color32::from_rgba_unmultiplied(255, 61, 146, 55)
+                                })
+                                .corner_radius(10)
+                                .min_size(egui::vec2(150.0, 44.0));
+                            if ui.add_enabled(ready, btn).clicked() {
+                                save = true;
+                            }
+                            ui.add_space(GAP_S);
+                            if plain_button(ui, pt.cancel, 120.0, true).clicked() {
+                                close = true;
+                            }
+                        },
+                    );
+                });
+            if save {
+                self.save_profile();
+            }
+            if close {
+                self.show_profile = false;
+                self.profile_err = None;
             }
         }
 
@@ -5632,6 +6219,7 @@ mod ui {
             let mut close = false;
             let mut duplicate = false;
             let mut delete = false;
+            let mut skin_err: Option<&'static str> = None;
             egui::Window::new(u.instance_options)
                 .collapsible(false)
                 .resizable(false)
@@ -5737,7 +6325,54 @@ mod ui {
                     ui.checkbox(&mut inst.coords, u.extra_coords);
                     ui.checkbox(&mut inst.shots, u.extra_shots);
                     ui.checkbox(&mut inst.fullscreen, u.extra_fullscreen);
-                    ui.checkbox(&mut inst.g_repeat, u.extra_grepeat);
+                    if inst.game.supports_g_repeat() {
+                        ui.checkbox(&mut inst.g_repeat, u.extra_grepeat);
+                    }
+                    ui.add_space(8.0);
+                    let pt = profile_texts(self.lang);
+                    ui.label(
+                        RichText::new(pt.skin_label)
+                            .size(10.5)
+                            .color(MUTED)
+                            .strong(),
+                    );
+                    ui.horizontal(|ui| {
+                        let shown = inst
+                            .skin
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| pt.skin_none.to_string());
+                        ui.label(
+                            RichText::new(shown)
+                                .size(11.5)
+                                .color(if inst.skin.is_some() { TEXT } else { MUTED }),
+                        );
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if inst.skin.is_some()
+                                    && plain_button(ui, pt.skin_clear, 108.0, false).clicked()
+                                {
+                                    inst.skin = None;
+                                }
+                                if plain_button(ui, pt.skin_choose, 112.0, true).clicked() {
+                                    if let Some(p) = elegir_skin() {
+                                        if skin_png_ok(&p) {
+                                            inst.skin = Some(p);
+                                            skin_err = None;
+                                        } else {
+                                            skin_err = Some(pt.skin_bad);
+                                        }
+                                    }
+                                }
+                            },
+                        );
+                    });
+                    ui.label(RichText::new(pt.skin_hint).size(10.0).color(MUTED));
+                    if let Some(e) = skin_err {
+                        ui.label(RichText::new(e).size(10.5).color(AMBER));
+                    }
                     ui.add_space(6.0);
                     ui.label(RichText::new(u.instance_delete_hint).size(10.5).color(MUTED));
                     ui.add_space(10.0);
@@ -5776,6 +6411,9 @@ mod ui {
                 }
             }
             inst.dir = parse_custom_dir(&dir_text);
+            if !inst.game.supports_g_repeat() {
+                inst.g_repeat = false;
+            }
             let (width, height) = parse_resolution(&width_text, &height_text);
             inst.width = width;
             inst.height = height;
@@ -5788,6 +6426,7 @@ mod ui {
                 || inst.dir != before.dir
                 || inst.width != before.width
                 || inst.height != before.height
+                || inst.skin != before.skin
             {
                 let dir_changed = inst.dir != before.dir;
                 let version_changed = inst.game != before.game;
@@ -5838,6 +6477,43 @@ mod ui {
             });
         }
 
+        fn open_profile(&mut self) {
+            self.show_profile = true;
+            self.profile_err = None;
+            self.profile_text = self
+                .profile
+                .as_ref()
+                .and_then(|p| p.name.clone())
+                .unwrap_or_default();
+        }
+
+        fn save_profile(&mut self) {
+            if self.profile_saving {
+                return;
+            }
+            let name = self.profile_text.trim().to_string();
+            if name.is_empty() {
+                self.profile_err = None;
+                return;
+            }
+            if !profile_name_ok(&name) {
+                self.profile_err = Some(profile_error(self.lang, "invalid_name"));
+                return;
+            }
+            let Some(id) = install_id() else {
+                self.profile_err = Some(profile_error(self.lang, "bad_id"));
+                return;
+            };
+            let (tx, rx) = channel();
+            self.profile_rx = Some(rx);
+            self.profile_saving = true;
+            self.profile_err = None;
+            let saved = name.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(ProfileMsg::Saved(set_profile(&id, &name), saved));
+            });
+        }
+
         fn start_update(&mut self) {
             let Some(u) = self.upd.clone() else { return };
             let (tx, rx) = channel();
@@ -5876,6 +6552,24 @@ mod ui {
                     send_ping();
                     let _ = tx.send(check_online());
                 });
+            }
+            if let Some(rx) = self.profile_rx.take() {
+                match rx.try_recv() {
+                    Ok(ProfileMsg::Loaded(Ok(p))) => self.profile = Some(p),
+                    Ok(ProfileMsg::Loaded(Err(_))) => {}
+                    Ok(ProfileMsg::Saved(Ok(p), name)) => {
+                        self.profile = Some(p);
+                        self.profile_saving = false;
+                        self.show_profile = false;
+                        self.profile_text = name;
+                    }
+                    Ok(ProfileMsg::Saved(Err(e), _)) => {
+                        self.profile_saving = false;
+                        self.profile_err = Some(profile_error(self.lang, &e));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => self.profile_rx = Some(rx),
+                    Err(_) => {}
+                }
             }
             if let Some(rx) = self.upd_rx.take() {
                 match rx.try_recv() {
@@ -6000,38 +6694,31 @@ mod ui {
         fn sidebar(&mut self, ui: &mut egui::Ui) {
             let t = texts(self.lang);
             let u = ui_texts(self.lang);
+            let pt = profile_texts(self.lang);
+            // Every gap in the rail is placed by hand, so the blocks sit where
+            // they are meant to instead of drifting with the default spacing.
+            ui.spacing_mut().item_spacing.y = 0.0;
 
-            // Brand: the same tile as the window icon, with the wordmark and
-            // the tagline as one block (proximity) so they read as a unit.
-            ui.add_space(GAP_XS);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP_S + 2.0;
-                brand_mark(ui, 34.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    pixel_text(ui, "RUSTIUM", 16.0, MAGENTA);
-                    ui.label(RichText::new("RubyDung RS").size(11.0).color(MUTED));
-                });
-            });
-            ui.add_space(GAP_L);
+            // The rail runs top to bottom the way the launcher's does: the
+            // account, then the pages, then the library of installs and the
+            // small print.
+            let name = self.profile.as_ref().and_then(|p| p.name.clone());
+            if rail_account(ui, name.as_deref(), pt.no_name, pt.title).clicked() {
+                self.open_profile();
+            }
+            ui.add_space(GAP_S);
 
-            // Navigation lives in the rail, as in the Minecraft Launcher; the
-            // content keeps the full width for the selected page.
             let mut go: Option<Tab> = None;
-            if nav_item(ui, t.play, self.tab == Tab::Home).clicked() {
-                go = Some(Tab::Home);
-            }
-            ui.add_space(2.0);
-            if nav_item(ui, u.tab_news, self.tab == Tab::News).clicked() {
-                go = Some(Tab::News);
-            }
-            ui.add_space(2.0);
-            if nav_item(ui, u.tab_worlds, self.tab == Tab::Worlds).clicked() {
-                go = Some(Tab::Worlds);
-            }
-            ui.add_space(2.0);
-            if nav_item(ui, u.tab_shots, self.tab == Tab::Shots).clicked() {
-                go = Some(Tab::Shots);
+            for (dest, label) in [
+                (Tab::Home, t.play),
+                (Tab::News, u.tab_news),
+                (Tab::Worlds, u.tab_worlds),
+                (Tab::Shots, u.tab_shots),
+            ] {
+                if nav_item(ui, label, self.tab == dest).clicked() {
+                    go = Some(dest);
+                }
+                ui.add_space(1.0);
             }
             if let Some(dest) = go {
                 self.tab = dest;
@@ -6062,19 +6749,105 @@ mod ui {
                     }
                 });
             });
-            ui.add_space(GAP_S);
+            ui.add_space(GAP_XS);
+
+            // Foot of the rail: the launcher's two links, the language row and
+            // the tiny signature line, anchored to the bottom edge. It is laid
+            // out first so it can report the exact line where the list stops:
+            // no dead space, and the signature sits on the rail's own margin.
+            let rest = ui.available_rect_before_wrap();
+            let foot_top;
+            let mut elegido = self.lang;
+            let legal_clicked;
+            let options_clicked;
+            {
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rest)
+                        .layout(egui::Layout::bottom_up(egui::Align::Min)),
+                );
+                let ui = &mut child;
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    brand_mark(ui, 16.0);
+                    pixel_text(ui, "RUSTIUM", 12.0, MUTED);
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.label(disp(format!("v{VERSION}"), 10.5).color(MUTED))
+                                .on_hover_text(u.version_label);
+                        },
+                    );
+                });
+                ui.add_space(GAP_M);
+                let (rule, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(bleed(rule, RAIL_PAD), 0.0, EDGE);
+                ui.add_space(GAP_S);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP_XS;
+                    for l in Lang::ALL {
+                        let code = l.code().to_uppercase();
+                        if lang_pill(ui, &code, l == self.lang)
+                            .on_hover_text(l.name())
+                            .clicked()
+                        {
+                            elegido = l;
+                        }
+                    }
+                });
+                ui.add_space(GAP_XS);
+                ui.label(RichText::new(u.language_label).size(10.0).color(MUTED));
+                ui.add_space(GAP_M);
+                legal_clicked = sidebar_link(ui, t.legal_title).clicked();
+                ui.add_space(1.0);
+                let link = sidebar_link(ui, u.instance_options);
+                options_clicked = link.clicked();
+                // The first line of the foot is the edge the list stops at.
+                foot_top = link.rect.top();
+            }
+            if legal_clicked {
+                self.show = if self.show == Some(t.legal) {
+                    None
+                } else {
+                    Some(t.legal)
+                };
+            }
+            if options_clicked {
+                self.show_new = false;
+                self.show_instance = true;
+            }
+            if elegido != self.lang {
+                self.lang = elegido;
+                if let Some(inst) = self.instances.get(self.sel) {
+                    save_config(elegido, self.opts.game, &inst.id);
+                } else {
+                    save_config(elegido, self.opts.game, "");
+                }
+                let t2 = texts(elegido);
+                // Old messages were written in the old language: drop them.
+                self.log.clear();
+                self.status = self.det.summary(&t2);
+                if let Some(p) = &self.det.path {
+                    self.path = p.display().to_string();
+                }
+                if self.show == Some(t.legal) {
+                    self.show = Some(t2.legal);
+                }
+            }
 
             // Every row is an instance: a version plus its own world and extras.
             let mut pick: Option<usize> = None;
-            // Room the app menu at the foot needs (both links, the language row
-            // and the version line, plus the hairline). Only caps the list; the
-            // menu itself hugs the bottom edge on its own.
-            const RAIL_BOTTOM_H: f32 = 170.0;
-            let rail_h = (ui.available_height() - RAIL_BOTTOM_H).max(120.0);
+            let list_h = (foot_top - GAP_S - ui.cursor().top()).max(96.0);
             egui::ScrollArea::vertical()
-                .max_height(rail_h)
+                .max_height(list_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // Una tarjeta por instancia, con aire entre ellas.
+                    ui.spacing_mut().item_spacing.y = 6.0;
                     for (i, inst) in self.instances.iter().enumerate() {
                         let slot = GameVersion::ALL
                             .iter()
@@ -6095,7 +6868,6 @@ mod ui {
                         if self.scroll_to_sel && i == self.sel {
                             ui.scroll_to_rect(row.rect, Some(egui::Align::Center));
                         }
-                        ui.add_space(4.0);
                     }
                 });
             if self.scroll_to_sel {
@@ -6108,73 +6880,6 @@ mod ui {
                 self.show_new = false;
                 self.select_instance(i);
             }
-
-            // App menu: two links, the language row and the version line, one
-            // group at the foot of the rail. Bottom-up so it hugs the bottom
-            // edge: no magic height and nothing clips on a short window. The
-            // hairline is this group's top edge instead of a floating rule.
-            ui.add_space(GAP_S);
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(
-                    RichText::new(format!("{} {VERSION}", u.version_label))
-                        .size(10.5)
-                        .color(MUTED),
-                );
-                ui.add_space(GAP_S);
-                let mut elegido = self.lang;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = GAP_XS;
-                    for l in Lang::ALL {
-                        let code = l.code().to_uppercase();
-                        if lang_pill(ui, &code, l == self.lang)
-                            .on_hover_text(l.name())
-                            .clicked()
-                        {
-                            elegido = l;
-                        }
-                    }
-                });
-                ui.add_space(GAP_XS);
-                ui.label(RichText::new(u.language_label).size(10.5).color(MUTED));
-                ui.add_space(GAP_M);
-                if sidebar_link(ui, t.legal_title).clicked() {
-                    self.show = if self.show == Some(t.legal) {
-                        None
-                    } else {
-                        Some(t.legal)
-                    };
-                }
-                ui.add_space(GAP_XS);
-                if sidebar_link(ui, u.instance_options).clicked() {
-                    self.show_new = false;
-                    self.show_instance = true;
-                }
-                ui.add_space(GAP_M);
-                let (rule, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 1.0),
-                    egui::Sense::hover(),
-                );
-                ui.painter().rect_filled(rule, 0.0, EDGE);
-                if elegido != self.lang {
-                    self.lang = elegido;
-                    if let Some(inst) = self.instances.get(self.sel) {
-                        save_config(elegido, self.opts.game, &inst.id);
-                    } else {
-                        save_config(elegido, self.opts.game, "");
-                    }
-                    let t2 = texts(elegido);
-                    // Old messages were written in the old language: drop them.
-                    self.log.clear();
-                    self.status = self.det.summary(&t2);
-                    if let Some(p) = &self.det.path {
-                        self.path = p.display().to_string();
-                    }
-                    if self.show == Some(t.legal) {
-                        self.show = Some(t2.legal);
-                    }
-                }
-            });
         }
 
         fn refresh_shots(&mut self) {
@@ -6584,6 +7289,7 @@ mod ui {
                 ctx.request_repaint();
             }
             if self.busy
+                || self.profile_rx.is_some()
                 || self.upd_rx.is_some()
                 || self.dl_rx.is_some()
                 || self.online_rx.is_some()
@@ -6680,21 +7386,16 @@ mod ui {
                     egui::Frame::NONE
                         .inner_margin(egui::Margin { left: 30, right: 30, top: 22, bottom: 16 })
                         .show(ui, |ui| {
-                            // One page heading for every tab. The brand is already
-                            // in the rail, so the old repeated "Rustium" title is
-                            // gone; the space goes to the content instead.
+                            // The page heading, as the launcher draws it: the
+                            // section in the display face, with the players
+                            // online on the right. Navigation lives in the rail.
                             let heading = match tab {
-                                // The page is the play tab; the instance name
-                                // lives in the card below, so it is not repeated
-                                // here.
                                 Tab::Home => t.play.to_string(),
                                 Tab::News => u.tab_news.to_string(),
                                 Tab::Worlds => u.worlds_title.to_string(),
                                 Tab::Shots => u.shots_title.to_string(),
                             };
                             ui.horizontal(|ui| {
-                                // El titulo de la instancia, recortado: con un
-                                // nombre largo empujaba la fila y dejaba un hueco.
                                 ui.add(
                                     egui::Label::new(
                                         disp(heading.clone(), 34.0)
@@ -6730,6 +7431,7 @@ mod ui {
                                     );
                                 }
                             });
+                            ui.add_space(GAP_M);
                             let selected_is_beta = self
                                 .instances
                                 .get(self.sel)
@@ -7312,6 +8014,7 @@ mod ui {
                         });
                 });
             self.instance_options(ctx);
+            self.profile_modal(ctx);
             self.splash(ctx);
             // The window was created hidden; show it now that this frame (black
             // curtain and all) is on its way to the screen.
@@ -8053,7 +8756,8 @@ mod ui {
             });
     }
 
-    /// A clickable rail card; the whole panel reacts, like a list row.
+    /// One install of the rail. Flat and full bleed with square corners and a
+    /// magenta edge marker when selected, the way the launcher lists its games.
     fn instance_row(
         ui: &mut egui::Ui,
         key: &str,
@@ -8062,25 +8766,27 @@ mod ui {
         dot: Color32,
         selected: bool,
     ) -> egui::Response {
-        let border = if selected {
-            Color32::from_rgba_unmultiplied(255, 61, 146, 150)
-        } else {
-            EDGE
-        };
-        // The frame margin sits outside the content width: without taking it
-        // off, the row grew past the rail and the text was clipped by the panel
-        // edge.
+        // Una tarjeta por instancia, con aire entre ellas. La banda a todo lo
+        // ancho con la seleccion en magenta macizo cargaba el raIl y no se
+        // parecia al launcher.
         const ROW_PAD: i8 = 14;
         let outer_w = ui.available_width();
         let inner = egui::Frame::NONE
             .fill(if selected { SELECTED } else { GLASS })
-            .stroke(egui::Stroke::new(1.0_f32, border))
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                if selected {
+                    Color32::from_rgba_unmultiplied(255, 61, 146, 150)
+                } else {
+                    EDGE
+                },
+            ))
             .corner_radius(RADIUS)
             .inner_margin(egui::Margin::symmetric(ROW_PAD, 7))
             .show(ui, |ui| {
                 ui.set_width((outer_w - 2.0 * ROW_PAD as f32).max(60.0));
-                // Un nombre largo no debe envolver la fila (dejaba un hueco
-                // negro debajo): se recorta y el completo sale al pasar el raton.
+                // Un nombre largo no debe envolver la fila: se recorta y el
+                // completo sale al pasar el raton.
                 ui.add(
                     egui::Label::new(RichText::new(name).size(12.5).strong().color(TEXT))
                         .truncate(),
@@ -8088,12 +8794,10 @@ mod ui {
                 .on_hover_text(name);
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
-                    let (rect, _) =
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let (r, _) =
                         ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 4.0, dot);
-                    ui.add_space(2.0);
-                    // Long version strings used to push the card wider than the
-                    // rail and the text was clipped by the panel edge.
+                    ui.painter().circle_filled(r.center(), 3.5, dot);
                     ui.add(
                         egui::Label::new(RichText::new(sub).size(10.5).color(SOFT))
                             .truncate(),

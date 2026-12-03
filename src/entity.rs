@@ -769,6 +769,10 @@ impl Zombie {
             self.hurt(10, None);
         }
         self.anim_step_o = self.anim_step;
+        // `run` entra en la interpolacion del render: sin esta foto se
+        // interpolaba siempre desde 0 y el balanceo del mob colapsaba en cada
+        // tick (el temblor que se veia al caminar).
+        self.run_o = self.run;
         self.yaw_cuerpo_o = self.yaw_cuerpo;
         self.x_rot_o = self.x_rot;
         self.yaw_o = self.yaw;

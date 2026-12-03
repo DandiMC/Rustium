@@ -19,6 +19,7 @@ use crate::entity::{randf, Fisica, TipoMob, Zombie};
 use crate::render::{tamano_inicial, Renderer, Vertex};
 use crate::world::BlockBox;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -1090,6 +1091,8 @@ struct App {
     /// deathTime del jugador: la camara rueda con 40 - 8000/(deathTime+200).
     death_t: i32,
     golpe_t: f32,
+    /// Ticks hasta el proximo intento de aparicion espontanea de mobs.
+    spawn_mob_t: u32,
     setas_marrons: i32,
     bloques: [u32; 256],
     // 0.0.19a limita el bucle a 100 fps.
@@ -1149,6 +1152,13 @@ impl App {
             Modo::Clasico => Nivel::new_clasico(seed),
             Modo::Legacy => Nivel::new(seed),
         };
+        // Level.load del jar: si en la carpeta del mundo hay un level.dat
+        // guardado con "Save level..", la partida se retoma tal cual en vez
+        // de regenerar el terreno con la semilla. El arnes de humo sigue
+        // generando siempre un mundo limpio.
+        if es_supervivencia(version) && std::env::var_os("RD_SMOKE").is_none() {
+            nivel.load();
+        }
         // El test necesita una cara de la capa de niebla: un techo sobre la
         // camara deja su columna a oscuras, como una casa del jugador.
         if std::env::var_os("RD_SMOKE").is_some()
@@ -1424,6 +1434,7 @@ impl App {
             muerto: false,
             death_t: 0,
             golpe_t: 0.0,
+            spawn_mob_t: 0,
             setas_marrons: 0,
             bloques: [0; 256],
             ultimo_frame: Instant::now(),
@@ -2384,6 +2395,64 @@ impl App {
             let mut z = Zombie::new_tipo(&self.nivel, x, y, pz + 2.0, *tipo);
             z.e.set_pos(x, y, pz + 2.0);
             self.zombis.push(z);
+        }
+    }
+
+    /// Aparicion periodica de mobs. El jar de 0.24/0.25 deja
+    /// `Level.maybeSpawnMobs` vacio, asi que esto es un anadido del port: cada
+    /// pocos segundos se intenta colocar un mob sobre cesped o tierra, a una
+    /// distancia del jugador y con un tope, en vez de la unica fila de prueba.
+    fn intentar_spawn_mobs(&mut self) {
+        if !es_supervivencia(self.version) || std::env::var_os("RD_SMOKE_FOTO").is_some() {
+            return;
+        }
+        let vivos = self.zombis.iter().filter(|z| z.salud > 0).count();
+        let tope = if es_027(self.version) { 16 } else { 12 };
+        if vivos >= tope {
+            return;
+        }
+        // Cuatro intentos por turno: el mundo tiene mucho borde de agua y no
+        // todos los puntos caen sobre un bloque valido.
+        for _ in 0..4 {
+            let ang = randf() * std::f32::consts::TAU;
+            let dist = 12.0 + randf() * 36.0;
+            let x = self.jugador.x + ang.cos() * dist;
+            let y = self.jugador.y + ang.sin() * dist;
+            let (bx, by) = (x.floor() as i32, y.floor() as i32);
+            if bx < 2 || by < 2 || bx >= self.nivel.ancho as i32 - 2 || by >= self.nivel.alto as i32 - 2 {
+                continue;
+            }
+            let z = altura_superficie(&self.nivel, x, y);
+            let zi = z as i32;
+            if zi < 2 || zi >= self.nivel.fondo as i32 - 2 {
+                continue;
+            }
+            let suelo = self.nivel.get(bx, by, zi - 1);
+            if suelo != tiles::CESPED && suelo != tiles::TIERRA {
+                continue;
+            }
+            if self.nivel.get(bx, by, zi) != tiles::AIRE
+                || self.nivel.get(bx, by, zi + 1) != tiles::AIRE
+            {
+                continue;
+            }
+            let r = randf();
+            let tipo = if r < 0.40 {
+                TipoMob::Zombi
+            } else if r < 0.60 {
+                TipoMob::Esqueleto
+            } else if r < 0.75 {
+                TipoMob::Creeper
+            } else if r < 0.92 || !es_027(self.version) {
+                TipoMob::Cerdo
+            } else {
+                TipoMob::Arana
+            };
+            let (x, y) = (x.floor() + 0.5, y.floor() + 0.5);
+            let mut mob = Zombie::new_tipo(&self.nivel, x, y, z, tipo);
+            mob.e.set_pos(x, y, z);
+            self.zombis.push(mob);
+            return;
         }
     }
 
@@ -3424,12 +3493,23 @@ impl ApplicationHandler for App {
         if es_027(version) {
             nombres.push("mob/spider.png");
         }
-        if let Some(base) = pedir_piel(nombres[0]) {
+        // Piel propia de la instancia (RD_SKIN, un PNG 64x32 o 64x64 del
+        // launcher). Se usa solo para el jugador: ocupa el primer trozo de la
+        // tira y los mobs conservan las suyas.
+        let propia = std::env::var_os("RD_SKIN")
+            .map(PathBuf::from)
+            .and_then(|p| crate::render::cargar_png_de_ruta(&p));
+        let base = propia.or_else(|| pedir_piel(nombres[0]));
+        if let Some(base) = base {
             let ancho = 64 * nombres.len() as u32;
             let mut tira = vec![0u8; (ancho * 32 * 4) as usize];
             for (i, nombre) in nombres.iter().enumerate() {
                 // Si el jar no trae la de un mob, ese tipo repite a Steve.
-                let piel = pedir_piel(nombre).unwrap_or_else(|| base.clone());
+                let piel = if i == 0 {
+                    base.clone()
+                } else {
+                    pedir_piel(nombre).unwrap_or_else(|| base.clone())
+                };
                 for y in 0..32u32.min(piel.1) {
                     for x in 0..64u32.min(piel.0) {
                         let src = ((y * piel.0 + x) * 4) as usize;
@@ -4400,6 +4480,15 @@ impl ApplicationHandler for App {
                     i += 1;
                 }
             }
+            // Aparicion periodica: cada 4 s un intento, con el tope dentro de
+            // `intentar_spawn_mobs`. La foto y el arnes de captura no la usan.
+            if es_supervivencia(self.version) && std::env::var_os("RD_SMOKE_FOTO").is_none() {
+                self.spawn_mob_t += 1;
+                if self.spawn_mob_t >= 80 {
+                    self.spawn_mob_t = 0;
+                    self.intentar_spawn_mobs();
+                }
+            }
             // Flechas (item/Arrow.java): danan a la primera entidad que tocan
             // y las clavadas del jugador se recogen al pasar por encima.
             if es_supervivencia(self.version) {
@@ -4659,6 +4748,10 @@ impl ApplicationHandler for App {
         }
         let mut mv: Vec<[f32; 5]> = Vec::new();
         let mut mv_fondo: Vec<[f32; 5]> = Vec::new();
+        // Destello de dano: el jar redibuja el mob herido en un segundo pase
+        // aditivo. Van en sus propias listas porque el pase cambia el pipeline.
+        let mut mv_brillo: Vec<[f32; 5]> = Vec::new();
+        let mut mv_brillo_fondo: Vec<[f32; 5]> = Vec::new();
         // 0.24/0.25: el objeto en la mano. En el jar se dibuja despues del
         // mundo con la MISMA matriz de camara, que alli va 0.3 bloques detras
         // del ojo (glTranslatef(0,0,-0.3)), asi que se calcula desde `eye_gl`.
@@ -4688,22 +4781,20 @@ impl ApplicationHandler for App {
         // las preclasicas conservan la ruta de siempre.
         let superv = es_supervivencia(self.version);
         for (i, z) in self.zombis.iter().enumerate() {
-            if smoke && i == 0 {
-                if superv {
-                    z.vertices_survival(a, &mut mv);
-                } else {
-                    z.vertices(a, &mut mv);
-                }
-            } else if self.nivel.is_lit(z.e.x as i32, z.e.y as i32, z.e.z as i32) {
-                if superv {
-                    z.vertices_survival(a, &mut mv);
-                } else {
-                    z.vertices(a, &mut mv);
-                }
-            } else if superv {
-                z.vertices_survival(a, &mut mv_fondo);
+            let claro = (smoke && i == 0)
+                || self.nivel.is_lit(z.e.x as i32, z.e.y as i32, z.e.z as i32);
+            // `invulnerableTime > invulnerableDuration - 10` del jar: el
+            // destello dura los 10 primeros ticks de los 30 de invulnerabilidad.
+            let destello = superv && z.invulnerable > 20;
+            let destino = if claro { &mut mv } else { &mut mv_fondo };
+            if superv {
+                z.vertices_survival(a, destino);
             } else {
-                z.vertices(a, &mut mv_fondo);
+                z.vertices(a, destino);
+            }
+            if destello {
+                let brillo = if claro { &mut mv_brillo } else { &mut mv_brillo_fondo };
+                z.vertices_survival(a, brillo);
             }
         }
 
@@ -4980,7 +5071,18 @@ impl ApplicationHandler for App {
                     0.0
                 }
             });
-            r.render(eye, yaw, pitch, roll, hit, fps, &mv, &mv_fondo);
+            r.render(
+                eye,
+                yaw,
+                pitch,
+                roll,
+                hit,
+                fps,
+                &mv,
+                &mv_fondo,
+                &mv_brillo,
+                &mv_brillo_fondo,
+            );
             w.request_redraw();
             if smoke {
                 self.smoke_frames += 1;

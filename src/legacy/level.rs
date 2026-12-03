@@ -75,6 +75,9 @@ pub struct Nivel {
     pub plantas_no_decauen: bool,
     /// Ticks transcurridos, para el flujo lento de la lava.
     pub ticks: u64,
+    /// 0.0.24/0.25: el borde del mundo lleva una pared que no se ve. La bedrock
+    /// decorativa del borde se puede cruzar, y sin pared se caia al vacio.
+    pub muro_invisible: bool,
     pub formato: Formato,
     pub nombre: String,
     pub creador: String,
@@ -104,6 +107,7 @@ impl Nivel {
             lava_cada: 2,
             plantas_no_decauen: false,
             ticks: 0,
+            muro_invisible: false,
             formato,
             nombre: "A Nice World".to_string(),
             creador: "noname".to_string(),
@@ -224,6 +228,7 @@ impl Nivel {
         n.plantas_no_decauen = true;
         super::gen025::generar(&mut n, seed);
         n.liquidos.clear();
+        n.muro_invisible = true;
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
         n
@@ -238,6 +243,7 @@ impl Nivel {
         n.plantas_no_decauen = true;
         super::gen025::generar(&mut n, seed);
         n.liquidos.clear();
+        n.muro_invisible = true;
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
         n
@@ -1131,6 +1137,28 @@ impl Nivel {
                 }
             }
         }
+        // Pared invisible del borde: un plano de un bloque de grosor justo fuera
+        // del mundo, en los cuatro lados y sin techo, para que la caida inicial
+        // desde encima del mundo siga funcionando. Solo se anade cuando la caja
+        // que se esta moviendo toca ese lado.
+        if self.muro_invisible {
+            let (w, l, h) = (self.ancho as f32, self.alto as f32, self.fondo as f32);
+            let mut pared = |caja: BlockBox| {
+                if caja.x0 < aabb.x1
+                    && caja.x1 > aabb.x0
+                    && caja.y0 < aabb.y1
+                    && caja.y1 > aabb.y0
+                    && caja.z0 < aabb.z1
+                    && caja.z1 > aabb.z0
+                {
+                    out.push(caja);
+                }
+            };
+            pared(BlockBox { x0: -1.0, x1: 0.0, y0: -64.0, y1: l + 64.0, z0: -64.0, z1: h + 64.0 });
+            pared(BlockBox { x0: w, x1: w + 1.0, y0: -64.0, y1: l + 64.0, z0: -64.0, z1: h + 64.0 });
+            pared(BlockBox { x0: -64.0, x1: w + 64.0, y0: -1.0, y1: 0.0, z0: -64.0, z1: h + 64.0 });
+            pared(BlockBox { x0: -64.0, x1: w + 64.0, y0: l, y1: l + 1.0, z0: -64.0, z1: h + 64.0 });
+        }
         out
     }
 }
@@ -1400,7 +1428,9 @@ impl Nivel {
             self.alto = alto;
             self.fondo = fondo;
             self.blocks = blocks;
-            self.light = vec![0; ancho * alto];
+            // La luz no se guarda en level.dat: se recalcula como al generar, o
+            // el mundo cargado saldria a oscuras.
+            self.calc_light(0, 0, ancho, alto);
             self.nombre = nombre;
             self.creador = creador;
             self.creado = creado;
@@ -1411,6 +1441,7 @@ impl Nivel {
         // tamaño con el que se construyó este Nivel.
         if datos.len() == self.ancho * self.alto * self.fondo {
             self.blocks.copy_from_slice(&datos);
+            self.calc_light(0, 0, self.ancho, self.alto);
             return Some(());
         }
         None

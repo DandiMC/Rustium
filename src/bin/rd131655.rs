@@ -196,7 +196,7 @@ impl ApplicationHandler for App {
         if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
             // Sin seleccion, sin cruz, sin contador de FPS: esta version no
             // tenia nada de eso.
-            r.render([ex, ey, ez], yaw, pitch, 0.0, None, None, &[], &[]);
+            r.render([ex, ey, ez], yaw, pitch, 0.0, None, None, &[], &[], &[], &[]);
             w.request_redraw();
         }
     }
