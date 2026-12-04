@@ -388,6 +388,7 @@ fn es_supervivencia(version: &str) -> bool {
         version,
         "0.24_SURVIVAL_TEST"
             | "0.25_SURVIVAL_TEST"
+            | "0.26_SURVIVAL_TEST"
             | "0.27_SURVIVAL_TEST"
             | "0.30-s"
     )
@@ -397,6 +398,18 @@ fn es_supervivencia(version: &str) -> bool {
 /// musgo. La paleta de pruebas se activa con B, como la de 0.0.20a.
 fn es_027(version: &str) -> bool {
     version == "0.27_SURVIVAL_TEST"
+}
+
+/// 0.26 SURVIVAL TEST es la version perdida que estreno los bloques nuevos, la
+/// TNT, la arana, la lluvia y las particulas; su jar no se archivo y se
+/// reconstruye sobre el de 0.27. Todo eso lo comparten las dos, asi que las
+/// comprobaciones de funcionalidad usan esta familia y no solo 0.27.
+fn es_026(version: &str) -> bool {
+    version == "0.26_SURVIVAL_TEST"
+}
+
+fn es_027_familia(version: &str) -> bool {
+    es_026(version) || es_027(version)
 }
 
 /// 0.28-0.30 creativo (Late Classic): el jar sale en modo creativo. 0.28_01
@@ -416,10 +429,28 @@ fn es_030_s(version: &str) -> bool {
     version == "0.30-s"
 }
 
+/// Nubes: `a/g.java` dibuja el plano de `clouds.png` a `depth + 2` desde
+/// 0.0.14a y no lo quita en ninguna Survival Test (0.24-0.30-s) ni en las
+/// Late Classic. La familia 0.24/0.25 ya entraba por `es_familia_014`; sin
+/// `es_supervivencia` la 0.26 y la 0.27 se quedaban sin nubes.
+fn hay_nubes(version: &str) -> bool {
+    es_familia_014(version) || es_supervivencia(version) || es_tardia(version)
+}
+
+/// Color del plano de cielo de `a/g.java`: (0.5,0.8,1.0) en 0.0.14a-0.0.23a y
+/// `Level.skyColor` (0x99CCFF) desde 0.24, incluidas las Late Classic.
+fn color_cielo_plano(version: &str) -> [f32; 3] {
+    if es_supervivencia(version) || es_tardia(version) {
+        [0.6, 0.8, 1.0]
+    } else {
+        [0.5, 0.8, 1.0]
+    }
+}
+
 /// 0.27-0.30 comparten la pantalla de opciones de dos columnas del jar
 /// (8 ajustes + Controls... + Done). 0.24/0.25 conservan la lista corta.
 fn es_opciones_largas(version: &str) -> bool {
-    es_027(version) || es_tardia(version) || es_030_s(version)
+    es_027_familia(version) || es_tardia(version) || es_030_s(version)
 }
 
 /// 0.27 y 0.30-s comparten los bloques y el HUD de Survival Test; 0.30-s no
@@ -474,6 +505,7 @@ fn titulo_hud(version: &'static str) -> &'static str {
         "0.25_SURVIVAL_TEST" => "0.25_05   SURVIVAL TEST",
         // El jar de 0.27 imprime "Minecraft 0.27   SURVIVAL TEST" y la esquina
         // lleva "0.27   SURVIVAL TEST" (tres espacios, como 0.25).
+        "0.26_SURVIVAL_TEST" => "0.26   SURVIVAL TEST",
         "0.27_SURVIVAL_TEST" => "0.27   SURVIVAL TEST",
         // 0.28/0.29 imprimen su nombre exacto; los tres jars de 0.30 (creativo,
         // survival y el reupload 0.30_01c) imprimen solo "0.30".
@@ -1203,8 +1235,8 @@ impl App {
             // 0.24/0.25: el atlas de 0.0.14a con el agua en el tile 14.
             tiles::usar_atlas_025();
         }
-        if es_027(version) || es_tardia(version) || es_030_s(version) {
-            // 0.27/0.28 usan el atlas de 0.25: bedrock 17, agua 14 y lava 30.
+        if es_027_familia(version) || es_tardia(version) || es_030_s(version) {
+            // 0.26/0.27/0.28 usan el atlas de 0.25: bedrock 17, agua 14 y lava 30.
             tiles::usar_atlas_014();
         }
         if es_familia_014(version) {
@@ -1370,7 +1402,7 @@ impl App {
                 TipoMob::Creeper,
             ));
             let mut fila_mobs = vec![TipoMob::Zombi, TipoMob::Esqueleto, TipoMob::Cerdo];
-            if es_027(version) {
+            if es_027_familia(version) {
                 fila_mobs.push(TipoMob::Arana);
             }
             for (i, tipo) in fila_mobs.iter().enumerate() {
@@ -1434,7 +1466,7 @@ impl App {
             paleta_tardia()
         } else if es_020a(version) {
             paleta_020()
-        } else if es_027(version) {
+        } else if es_027_familia(version) {
             paleta_027()
         } else {
             Vec::new()
@@ -1465,8 +1497,10 @@ impl App {
             particulas: Vec::new(),
             items: Vec::new(),
             tnts: Vec::new(),
-            lluvia: es_027(version) || es_030_s(version)
-                && std::env::var_os("RD_SMOKE_LLUVIA").is_some(),
+            // `l.H` del jar nace en false: solo F5 (tecla 63) la enciende. El
+            // arnes puede arrancar mojado con RD_SMOKE_LLUVIA.
+            lluvia: std::env::var_os("RD_SMOKE_LLUVIA").is_some()
+                && (es_027_familia(version) || es_030_s(version)),
             keys: HashSet::new(),
             grabbed: false,
             last: Instant::now(),
@@ -1769,7 +1803,7 @@ impl App {
         // 0.27: paleta de pruebas con los bloques nuevos. El jar no tiene
         // inventario; se reutiliza el de 0.0.20a (B) para poder colocar TNT y
         // losas sin teclas ni comandos inventados.
-        if es_027(version) && std::env::var_os("RD_SMOKE_VACIA").is_none() {
+        if es_027_familia(version) && std::env::var_os("RD_SMOKE_VACIA").is_none() {
             for id in [
                 tiles::HIERRO,
                 tiles::LOSA,
@@ -1903,7 +1937,7 @@ impl App {
             let ancho = self.ancho_hud("Select block");
             lineas.push(("Select block".to_string(), wg / 2.0 - ancho / 2.0, 40.0));
         }
-        if self.inventario_abierto && !es_027(self.version) && !es_tardia(self.version) {
+        if self.inventario_abierto && !es_027_familia(self.version) && !es_tardia(self.version) {
             lineas.push(("INVENTARIO: flechas + Enter, B cierra".to_string(), 2.0, 42.0));
             lineas.push((
                 format!(
@@ -2015,7 +2049,9 @@ impl App {
             r.hud_lineas = lineas;
             // 0.25, 0.27 y 0.30-s son los HUD de supervivencia con Score y
             // Arrows; 0.24 solo tenia flechas, sin ese texto en el HUD.
-            r.hud_derecha = if (es_025(self.version) || es_027_o_030_s(self.version))
+            r.hud_derecha = if (es_025(self.version)
+                || es_027_familia(self.version)
+                || es_030_s(self.version))
                 && self.hud_visible
                 && !self.pausa
                 && !self.inventario_abierto
@@ -2627,7 +2663,7 @@ impl App {
         } else {
             self.spawn
         };
-        let tipos = if es_027(self.version) { 5 } else { 4 };
+        let tipos = if es_027_familia(self.version) { 5 } else { 4 };
         for _ in 0..intentos {
             let tipo = match self.nivel.random.next_int(tipos) {
                 0 => TipoMob::Zombi,
@@ -5469,7 +5505,7 @@ impl ApplicationHandler for App {
             let destino = if claro { &mut mv } else { &mut mv_fondo };
             // 0.27 no hereda el getBrightness del creeper de 0.25; en 0.24 y
             // 0.25 el pulso va por vertice, como el glColor3f del jar.
-            let pulso = if !es_027(self.version) && z.tipo == TipoMob::Creeper {
+            let pulso = if !es_027_familia(self.version) && z.tipo == TipoMob::Creeper {
                 crate::entity::brillo_creeper(z.salud, z.tick_count as f32 + a)
             } else {
                 1.0
@@ -5538,8 +5574,12 @@ impl ApplicationHandler for App {
             // 0.0.14a base: plano de nubes a nivel.alto+2 (Level.depth+2 en el
             // original, donde depth es la altura). La extension del plano usa
             // el fondo del mundo. _08 no cambio las nubes.
-            r.nubes = (es_familia_014(self.version) || es_tardia(self.version))
+            r.nubes = hay_nubes(self.version)
                 && std::env::var_os("RD_SMOKE_SIN_NUBES").is_none();
+            // Plano de cielo de a/g.java, tambien a depth+10: (0.5,0.8,1.0) en
+            // 0.0.14a-0.0.23a y Level.skyColor (0x99CCFF) desde 0.24.
+            r.cielo_plano = hay_nubes(self.version);
+            r.cielo_plano_color = color_cielo_plano(self.version);
             r.nubes_dim = [
                 self.nivel.ancho as f32,
                 self.nivel.fondo as f32,
@@ -5902,6 +5942,52 @@ fn mano_bloque(
     idx: &mut Vec<u32>,
 ) {
     let duv = 0.0624375f32;
+    // Flores, setas y arbusto: el jar dibuja sus dos planos cruzados tambien en
+    // la mano (Tile.render de la clase l), no un cubo. Con el cubo, la ventana
+    // de 8x8 px recortaba la flor y la dejaba pequena y descentrada.
+    if tile == tiles::ARBUSTO || tiles::es_planta(tile) {
+        let tex = tiles::textura_con_025(tile, 1);
+        let u0 = (tex % 16) as f32 / 16.0;
+        let v0 = (tex / 16) as f32 / 16.0;
+        for r in 0..2usize {
+            let ang = r as f32 * std::f32::consts::PI / 2.0 + std::f32::consts::FRAC_PI_4;
+            let xa = ang.sin() * 0.5;
+            let ya = ang.cos() * 0.5;
+            // Modelo del bloque (0..1) bajo glScalef(0.4) + translate(-0.2).
+            let q = [
+                ([0.5 - xa, 1.0, 0.5 - ya], [u0 + duv, v0]),
+                ([0.5 + xa, 1.0, 0.5 + ya], [u0, v0]),
+                ([0.5 + xa, 0.0, 0.5 + ya], [u0, v0 + duv]),
+                ([0.5 - xa, 0.0, 0.5 - ya], [u0 + duv, v0 + duv]),
+            ];
+            let base = verts.len() as u32;
+            for (p, t) in q.iter() {
+                let local = [p[0] * 0.4 - 0.2, p[1] * 0.4 - 0.2, p[2] * 0.4 - 0.2];
+                verts.push(Vertex {
+                    pos: mano_a_mundo(cam.punto(local), eye, der, arr, fwd),
+                    uv: *t,
+                    shade: luz,
+                });
+            }
+            // Dos sentidos, como la cruz del mundo: el pipeline descarta las
+            // caras traseras y un plano solo se veria por un lado.
+            idx.extend_from_slice(&[
+                base,
+                base + 1,
+                base + 2,
+                base,
+                base + 2,
+                base + 3,
+                base + 2,
+                base + 1,
+                base,
+                base + 3,
+                base + 2,
+                base,
+            ]);
+        }
+        return;
+    }
     for (fi, cara) in MANO_ESQ.iter().enumerate() {
         let tex = tiles::textura_con_025(tile, MANO_CARA_TILE[fi]);
         let u0 = (tex % 16) as f32 / 16.0;
@@ -6228,6 +6314,38 @@ mod tests {
     }
 
     #[test]
+    fn la_026_conserva_la_tabla_de_puntos_de_025() {
+        // La wiki fecha el cambio de puntuacion en 0.27; la 0.26 perdida sigue
+        // con 100/100/250 y la arana con sus 105.
+        let mut app = App::new("0.26_SURVIVAL_TEST", Modo::Clasico);
+        app.sonido = false;
+        app.zombis.clear();
+        let mut zombi = Zombie::new_tipo(
+            &app.nivel,
+            app.jugador.x + 3.0,
+            app.jugador.y,
+            app.jugador.z,
+            TipoMob::Zombi,
+        );
+        zombi.salud = 1;
+        app.zombis.push(zombi);
+        app.golpear_mob(0);
+        assert_eq!(app.puntuacion, 100);
+        app.zombis.clear();
+        let mut creeper = Zombie::new_tipo(
+            &app.nivel,
+            app.jugador.x + 3.0,
+            app.jugador.y,
+            app.jugador.z,
+            TipoMob::Creeper,
+        );
+        creeper.salud = 1;
+        app.zombis.push(creeper);
+        app.golpear_mob(0);
+        assert_eq!(app.puntuacion, 100 + 250);
+    }
+
+    #[test]
     fn la_flecha_se_dibuja_con_el_modelo_de_seis_quads() {
         // Arrow.render: cuatro planos largos girados 45 + 90k mas el cuadrado
         // de la cola. Nada de un cartel plano.
@@ -6388,6 +6506,77 @@ mod tests {
         let setas = app.setas_marrons;
         app.recoger_items();
         assert_eq!(app.setas_marrons, setas + 1);
+    }
+
+    #[test]
+    fn el_plano_de_cielo_usa_el_color_del_jar() {
+        // a/g.java de 0.0.14a y 0.0.23a pinta (0.5,0.8,1.0).
+        assert_eq!(color_cielo_plano("c0.0.14a"), [0.5, 0.8, 1.0]);
+        assert_eq!(color_cielo_plano("c0.0.23a"), [0.5, 0.8, 1.0]);
+        // Desde 0.24, Level.skyColor = 0x99CCFF.
+        for v in [
+            "0.24_SURVIVAL_TEST",
+            "0.25_SURVIVAL_TEST",
+            "0.26_SURVIVAL_TEST",
+            "0.27_SURVIVAL_TEST",
+            "0.30-s",
+            "0.28_01",
+        ] {
+            assert_eq!(color_cielo_plano(v), [0.6, 0.8, 1.0], "{v}");
+        }
+    }
+
+    #[test]
+    fn las_survival_test_026_y_027_tienen_nubes() {
+        // a/g.java: plano de clouds.png a depth + 2 en toda la familia.
+        for v in [
+            "c0.0.14a",
+            "0.24_SURVIVAL_TEST",
+            "0.25_SURVIVAL_TEST",
+            "0.26_SURVIVAL_TEST",
+            "0.27_SURVIVAL_TEST",
+            "0.30-s",
+            "0.28_01",
+        ] {
+            assert!(hay_nubes(v), "{v} deberia tener nubes");
+        }
+        // Antes de 0.0.14a no hay nubes en el jar.
+        assert!(!hay_nubes("c0.0.13a"));
+        assert!(!hay_nubes("rd-160052"));
+    }
+
+    #[test]
+    fn la_cruz_de_una_planta_suelta_queda_centrada_en_su_vertical() {
+        // Flores y setas: dos planos cruzados de 0.25 centrados en el item.
+        for recurso in [tiles::DENTELEON, tiles::ROSA, tiles::CHAMPINON_ROJO] {
+            let mut it = Item::nuevo(
+                80.5,
+                80.5,
+                70.0,
+                recurso,
+                tiles::textura_particula(recurso),
+            );
+            let mut cruz = Vec::new();
+            it.vertices(0.0, false, &mut cruz);
+            assert_eq!(cruz.len(), 24);
+            // El mismo item como cubo (mismo giro y mismo tick): su caja da el
+            // centro dibujado sin repetir aqui la formula del seno.
+            it.recurso = tiles::PIEDRA;
+            it.tex = tiles::textura_particula(tiles::PIEDRA);
+            let mut cubo = Vec::new();
+            it.vertices(0.0, false, &mut cubo);
+            let extremos = |vs: &[crate::render::Vertex]| {
+                vs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
+                    (lo.min(v.pos[1]), hi.max(v.pos[1]))
+                })
+            };
+            // La vertical es pos[1] (pos = [x, z, y]).
+            let (cruz_lo, cruz_hi) = extremos(&cruz);
+            let (cubo_lo, cubo_hi) = extremos(&cubo);
+            assert!((cruz_hi - cruz_lo - 0.25).abs() < 1e-4);
+            // Antes la cruz iba de 0 a 0.25 y flotaba 0.125 sobre el item.
+            assert!(((cruz_lo + cruz_hi) / 2.0 - (cubo_lo + cubo_hi) / 2.0).abs() < 1e-4);
+        }
     }
 
     #[test]

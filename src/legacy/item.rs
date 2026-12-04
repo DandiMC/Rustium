@@ -8,6 +8,7 @@
 // recoge a un bloque del jugador y vuela hacia el durante 3 ticks.
 
 use super::level::Nivel;
+use super::tiles;
 use crate::render::Vertex;
 use crate::world::BlockBox;
 
@@ -193,6 +194,43 @@ impl Item {
         let cz = self.zo + (self.z - self.zo) * a + bob;
         let s = (f4 / 10.0).sin() * 0.5 + 0.5;
         let shade = if brillo { s * s * s * s * 0.4 } else { 1.0 };
+        // Flores, setas y arbusto: el jar dibuja sus dos planos cruzados tambien
+        // como objeto suelto (Tile.render de la clase l). El cubo de 8x8 px
+        // recortaba la flor y la dejaba pequena y descentrada.
+        if tiles::es_planta(self.recurso) || self.recurso == tiles::ARBUSTO {
+            let u0 = (self.tex % 16) as f32 / 16.0;
+            let v0 = (self.tex / 16) as f32 / 16.0;
+            const DUV: f32 = 0.0624375;
+            // Lado del Item: 0.25 bloques, como el cubo de b.java. La cruz se
+            // centra en su vertical: antes iba de 0 a 0.25 y flotaba 0.125.
+            for r in 0..2usize {
+                let ang = r as f32 * std::f32::consts::PI / 2.0 + std::f32::consts::FRAC_PI_4;
+                let xa = ang.sin() * MEDIO;
+                let ya = ang.cos() * MEDIO;
+                let q = [
+                    ([-xa, MEDIO, -ya], [u0 + DUV, v0]),
+                    ([xa, MEDIO, ya], [u0, v0]),
+                    ([xa, -MEDIO, ya], [u0, v0 + DUV]),
+                    ([-xa, -MEDIO, -ya], [u0 + DUV, v0 + DUV]),
+                ];
+                let mut p = [[0.0f32; 3]; 4];
+                let mut uv = [[0.0f32; 2]; 4];
+                for (i, (m, t)) in q.iter().enumerate() {
+                    let mx = m[0] * cs + m[2] * sn;
+                    let my = -m[0] * sn + m[2] * cs;
+                    p[i] = [cx + mx, cz + m[1], cy + my];
+                    uv[i] = *t;
+                }
+                for i in [0usize, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0] {
+                    verts.push(Vertex {
+                        pos: p[i],
+                        uv: uv[i],
+                        shade,
+                    });
+                }
+            }
+            return;
+        }
         // Las seis caras de b.java, en texels del modelo (-2..2).
         const CARAS: [[[f32; 3]; 4]; 6] = [
             [[2.0, -2.0, 2.0], [2.0, -2.0, -2.0], [2.0, 2.0, -2.0], [2.0, 2.0, 2.0]],

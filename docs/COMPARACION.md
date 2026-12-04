@@ -1,6 +1,6 @@
 # Rustium: comparación build por build
 
-**Estado: port experimental. Las seis preclásicas son el bloque 1:1 y no llevan BETA; la 0.24 tampoco; la 0.25 vuelve a llevar BETA, porque sus pasos, puntería de mobs, guardado y toggles del menú siguen siendo reconstrucciones aunque el resto se auditara contra el jar de 0.25; la 0.27 tampoco, porque su delta completo está portado de `c0.27_st`. Las familias beta son Classic, las alpha y la 0.25.** Este documento no vende Rustium como una recreación fiel. Recoge, una por una, qué se conserva, qué se reconstruyó y qué se sabe que está inventado o simplificado. El careo de las preclásicas con los jars originales está en `analisis/cinco/`.
+**Estado: port experimental. Las seis preclásicas son el bloque 1:1 y no llevan BETA; la 0.24 tampoco; la 0.25 vuelve a llevar BETA, porque sus pasos, puntería de mobs, guardado y toggles del menú siguen siendo reconstrucciones aunque el resto se auditara contra el jar de 0.25; la 0.27 tampoco, porque su delta completo está portado de `c0.27_st`; la 0.26 sí lleva **REC** (su jar no se conserva) pero queda fuera de beta, como la 0.24. Las familias beta son Classic, las alpha y la 0.25.** Este documento no vende Rustium como una recreación fiel. Recoge, una por una, qué se conserva, qué se reconstruyó y qué se sabe que está inventado o simplificado. El careo de las preclásicas con los jars originales está en `analisis/cinco/`.
 
 ## Lo que corrigió la 0.3.12
 
@@ -12,6 +12,25 @@
 ## Lo que corrigió la 0.3.13
 
 - **Títulos de todas las Classic:** el HUD ya no arrastra el prefijo `c0.0` de las carpetas del port. Cada build muestra el texto de su jar: `0.0.11a`, `0.0.16a_02`, `0.0.17a`, `0.0.18a_02`, `0.0.19a_04`, `0.0.20a_01`, `0.0.21a_01`, `0.0.22a_05` y `0.0.23a_01`, además de los `0.0.3a`/`0.0.9a`/`0.0.10a`/`0.0.12a`/`0.0.13a`/`0.0.14a`/`0.0.15a` sin prefijo.
+
+## Corrección de atribución: 0.26 frente a 0.27
+
+El careo 0.25 → 0.27 no puede separar la 0.26 porque su cliente no se archivó, y de ahí venía el
+error de atribuir a 0.27 las losas, la TNT, la araña, la lluvia y las partículas. La Minecraft Wiki
+documenta la 0.26 con página completa (Additions/Changes/Removals) y sitúa ahí todo eso; la 0.27
+solo cambia las texturas de lava y agua, ralentiza el brazo, mueve la puntuación a 80/120/200/105 y
+arregla el crash de la araña con lluvia. El jar de 0.27 **contiene** esas clases —por eso el delta
+las detecta—, pero no las introdujo.
+
+En la misma pasada se corrigieron tres cosas visibles:
+
+- **Iconos de la barra e inventario:** `hud_textura` acababa en `_ => 0`, así que los bloques 42–49
+  (hierro, losas, ladrillos, TNT, librería, adoquín con musgo y obsidiana) se dibujaban con el
+  césped de la preclásica. Ahora usan sus tiles del atlas.
+- **Flores, setas y arbusto:** como objeto suelto y en la mano se dibujan con los dos planos
+  cruzados del jar; el cubo de 8×8 px recortaba la flor y la dejaba pequeña y descentrada.
+- **TNT encendida:** cada esquina lleva la UV de `Tile.renderFace`; antes las seis caras compartían
+  la misma tabla y el rótulo salía del revés.
 
 ## Cómo se ha hecho esta comparación
 
@@ -30,7 +49,7 @@
 | **DEV** | Se conserva una build de desarrollo, no necesariamente la release que lleva ese nombre. |
 | **VÍDEO** | No hay jar; solo vídeo/documentación. |
 
-## Las 47 builds
+## Las 48 builds
 
 | Build | Base | Lo que hay | Diferencias conocidas |
 |---|---|---|---|
@@ -72,7 +91,8 @@
 | `c0.0.22a` | REC | Sonidos sintetizados al poner/romper, M silencia y lava más lenta. | Los sonidos se generan en memoria, no son los samples originales. La lava y el mezclador son aproximados. |
 | `c0.0.23a` | REC | Escape abre opciones: fps, invertir ratón, distancia y sonido. | El menú es propio. La distancia y la niebla no tienen por qué coincidir con las opciones de 2009. El HUD ya muestra `0.0.23a_01`, sin fps/chunks, y la barra rápida usa el panel oliva del jar. |
 | `0.24_SURVIVAL_TEST` | REC | Salud 20, flechas con Tab, creepers, cerdos, esqueletos, zombis, drops, puntuación, muerte, flores y setas en manchas. | Reconstrucción auditada contra el jar de 0.25: modelos `d/h`, `d/c` y `d/k`, IA `BasicAI`/`BasicAttackAI`, daño, flechas, drops, minado por dureza (`g+1` ticks y espera de 5), cielo `0x99CCFF` y HUD de `gui/gui.png` e `icons.png` con el título `0.24_SURVIVAL_TEST_03`; la puntuación solo aparece al morir. **Las pieles de los cuatro mobs salen de `mob/*.png` del jar.** El spawner es el `maybeSpawnMobs` del jar (4 tipos) y no hay bloque en la mano. Ver `docs/ANALISIS_0.25.md`. |
-| `0.27_SURVIVAL_TEST` | — | Losas de media altura y dobles, TNT con mecha de 40 ticks, parpadeo y explosión en cadena, lluvia con gotas, araña con modelo de ocho patas y `JumpAttackAI`, y los bloques 42/45/47/48 (hierro, ladrillos, librería, adoquín con musgo) con sus texturas y durezas del jar. | **En port**: las losas usan la caja de 0,5 en malla y colisión; la TNT reutiliza `Level.explode` con radio 4, su segundo pase aditivo y `SmokeParticle`; la araña corre, persigue y salta con el `JumpAttackAI` (1,4×0,9, 105 puntos); la lluvia dibuja el anillo 11×11 de `rain.png` y lanza 50 gotas por tick. El jar de 0.27 no tiene inventario; el port ya no abre ninguna paleta con B. |
+| `0.26_SURVIVAL_TEST` | REC | **La versión perdida que estrenó el contenido**: losas de media altura y dobles, TNT con mecha de 40 ticks y explosión en cadena, araña con modelo de ocho patas y `JumpAttackAI`, lluvia, partículas nuevas y los bloques 42–48 (hierro, ladrillos, librería, adoquín con musgo); también los nuevos drops (carbón→losas, oro→bloque de oro, hierro→bloque de hierro, piedra→adoquín) y la retirada de los carteles. | Portada sobre el motor de 0.27, que es el único jar que conserva esos tiles: mismo contenido, pero con la tabla de puntos de 0.25 (100/100/250/105), sin las texturas nuevas de lava/agua ni el brazo lento de 0.27. `terrain.png`, `rain.png` y `particles.png` se leen de `c0.27_st`; el título del HUD es `0.26   SURVIVAL TEST`. El jar de 0.26 no tiene inventario: la paleta de B es una ayuda de pruebas del port. |
+| `0.27_SURVIVAL_TEST` | JAR | El jar que se conserva: **contiene** lo que estrenó la 0.26 y añade solo las texturas nuevas de lava y agua, el brazo más lento (un golpe por segundo), la puntuación 80/120/200/105 y el arreglo del crash al matar una araña bajo la lluvia. | **En port**: las losas usan la caja de 0,5 en malla y colisión; la TNT reutiliza `Level.explode` con radio 4, su segundo pase aditivo y `SmokeParticle`; la araña corre, persigue y salta con el `JumpAttackAI` (1,4×0,9, 105 puntos); la lluvia dibuja el anillo 11×11 de `rain.png` y lanza 50 gotas por tick. El jar de 0.27 no tiene inventario: la paleta de B es un añadido del port para poder colocar los bloques nuevos. |
 | `0.25_SURVIVAL_TEST` | REC | Guardado, mobs más rápidos, reaparición, peleas entre monstruos, flechas moradas, setas y puntuación siempre visible. | Auditada contra el jar: escala `0.0625`, cajas de `d/c` y `d/k`, `animStep` por distancia, `yBodyRot` con retardo, pose de ataque `d/d`, inclinación por daño y caída de 20 ticks, IA de `BasicAI`/`BasicAttackAI`, creeper con radio 4 y drops 0,3, flechas ±22,5°, HUD con título `0.25_05   SURVIVAL TEST`, corazones y barra de `gui/gui.png`/`icons.png`, minado y cielo del jar. **Cada mob usa su piel de `mob/*.png` (incluido el cuerpo tumbado del cerdo en (28,8)).** Quedan fuera el casco/armadura del humanoide de red; el spawner ya es el del jar (4 tipos, 5242 intentos iniciales y tope de 320) y el pulso de brillo del creeper ya está; el jar no suena sin descargar sus samples. **Vuelve a BETA en 0.4.2**: pasos, puntería de mobs, guardado y toggles del menú se revisaron, pero siguen siendo reconstrucciones; el borde de roca y agua repite su textura 16×16 como el jar. Ver `docs/ANALISIS_0.25.md`. |
 | `0.28_01` | JAR | **Creativo**, que es el modo que publica este jar: obsidiana (id 49, tile 37), pantalla "Select block" con los 44 bloques, clic izquierdo que quita y derecho que pone, alcance 5, sin corazones, puntuación ni flechas. La barra arranca con los nueve primeros bloques del registro. | Portado del jar. Select block usa el panel de 240×150, el título, la rejilla de 9×5 con paso 24 y cubos isométricos, y el clic elige el bloque; los cubos no son píxel a píxel en proyección/UV. La oveja existe en el jar pero solo en Survival, que esta build no trae: no se genera. Ver `docs/ANALISIS_TARDIA.md`. |
 | `0.29` | JAR | Como 0.28_01 y `growTrees = false` en creativo: el arbusto ya no se seca sin apoyo ni a oscuras. Arreglos del protocolo multijugador. | La red no existe en el port; en solitario es 0.28_01 con el arbusto fijo. |
@@ -94,6 +114,6 @@
 ## Qué no se ha hecho
 
 - No se han reescrito los motores ni se han recuperado jars perdidos.
-- No se ha ejecutado una comparación visual de las 47 builds en esta pasada.
+- No se ha ejecutado una comparación visual de las 48 builds en esta pasada.
 - No se ha verificado el movimiento, la física, la IA ni el HUD contra el original fotograma a fotograma.
 - Las builds `REC` siguen siendo reconstrucciones, pero eso no implica **BETA**: `0.24_SURVIVAL_TEST` conserva `REC` solo porque su jar no está archivado, y no lleva BETA; `0.25_SURVIVAL_TEST` no es `REC` pero sí vuelve a llevar BETA desde 0.4.2, porque pasos, IA, guardado y menú siguen reconstruidos. Las seis preclásicas están fuera de ambos avisos: su bloque 1:1 se apoya en los careos de `rd-132211` y `rd-20090515`.

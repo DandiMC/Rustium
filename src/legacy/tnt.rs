@@ -148,32 +148,33 @@ impl Tnt {
         let cx = self.xo + (self.x - self.xo) * a - 0.5;
         let cy = self.yo + (self.y - self.yo) * a - 0.5;
         let cz = self.zo + (self.z - self.zo) * a - 0.5;
-        // Esquinas por cara en el orden de `Tile.render`, con la vertical en
-        // el segundo hueco (aqui z) y el fondo en el tercero (aqui y).
-        const CARAS: [[[f32; 3]; 4]; 6] = [
+        // Esquinas por cara en el orden de `Tile.renderFace`, con la vertical
+        // en el segundo hueco (aqui z) y el fondo en el tercero (aqui y). Cada
+        // esquina lleva su propia UV: con una sola tabla para las seis caras el
+        // texto de la TNT salia del reves y espejado en los laterales.
+        const CARAS: [[[f32; 5]; 4]; 6] = [
             // abajo
-            [[0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]],
+            [[0.0, 0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 1.0, 1.0, 1.0]],
             // arriba
-            [[1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0]],
+            [[1.0, 1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 1.0, 0.0, 1.0]],
             // fondo
-            [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            [[0.0, 1.0, 0.0, 1.0, 0.0], [1.0, 1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0, 1.0]],
             // frente
-            [[0.0, 1.0, 1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+            [[0.0, 1.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0, 0.0]],
             // x-
-            [[0.0, 1.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            [[0.0, 1.0, 1.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0, 1.0]],
             // x+
-            [[1.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]],
+            [[1.0, 0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0, 0.0], [1.0, 1.0, 1.0, 0.0, 0.0]],
         ];
-        let uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
         for (cara, esquinas) in CARAS.iter().enumerate() {
             let tex = tiles::textura(tiles::TNT, cara);
             let u0 = (tex % 16) as f32 / 16.0;
             let v0 = (tex / 16) as f32 / 16.0;
             const DUV: f32 = 0.0624375;
-            for (i, e) in esquinas.iter().enumerate() {
+            for e in esquinas.iter() {
                 out.push(Vertex {
                     pos: [cx + e[0], cz + e[1], cy + e[2]],
-                    uv: [u0 + uvs[i][0] * DUV, v0 + uvs[i][1] * DUV],
+                    uv: [u0 + e[3] * DUV, v0 + e[4] * DUV],
                     shade: 1.0,
                 });
             }

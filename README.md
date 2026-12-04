@@ -10,7 +10,7 @@ and, if there is none, draws its own.
 
 *[Leer en español](README.es.md)*
 
-> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic, 0.25 and the Late Classic 0.28-0.30 builds are beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. 0.24 is not in beta; **0.25 is beta again**: its models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, but its footsteps, mob aim, level saving and menu toggles are still reconstructions, and its mob spawner now matches the jar (4 types; 5 in 0.27 with the spider). **0.27 is no longer beta**: its slabs, primed TNT, spider, rain, particles and TNT blink are ported from the jar. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
+> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic, 0.25 and the Late Classic 0.28-0.30 builds are beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. 0.24 is not in beta; **0.25 is beta again**: its models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, but its footsteps, mob aim, level saving and menu toggles are still reconstructions, and its mob spawner now matches the jar (4 types; 5 from 0.26, with the spider). **0.27 is no longer beta**: its slabs, primed TNT, spider, rain, particles and TNT blink are ported from the jar, which does contain them. What the Minecraft Wiki dates to **0.26** is their introduction, not 0.27's: the lost 0.26 cannot be separated from the 0.25→0.27 diff, so the port labels them as 0.26's novelties and gives 0.27 only its own changes (new lava and water textures, a slower arm swing, the 80/120/200/105 score table and the spider-in-rain crash fix). 0.26 ships reconstructed (**REC**) and, like 0.24, outside beta. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
 
 ## How it looks
 
@@ -37,8 +37,8 @@ You only need **the installer**: `Rustium-0.4.7-setup.exe`.
 
 ## The versions
 
-The picker above the Play button starts any of the forty-seven builds (the six
-pre-classics, the four private alphas and the first twenty Classics). **The six pre-classics are the 1:1 block and do not carry BETA or REC**; 0.24 and 0.27 do not carry it either. Classic, 0.25 and the Late Classic 0.28-0.30 builds are beta, and among those the builds without their original jar also carry **REC**:
+The picker above the Play button starts any of the forty-eight builds (the six
+pre-classics, the four private alphas and the Classics up to 0.30). **The six pre-classics are the 1:1 block and do not carry BETA or REC**; 0.24, 0.26 and 0.27 do not carry BETA either (0.26 does carry REC). Classic, 0.25 and the Late Classic 0.28-0.30 builds are beta, and among those the builds without their original jar also carry **REC**:
 
 | build | what it brings |
 |---|---|
@@ -81,7 +81,8 @@ pre-classics, the four private alphas and the first twenty Classics). **The six 
 | c0.0.23a | Escape opens an options menu for FPS, mouse inversion, render distance and sound; the last creative Classic |
 | 0.24_SURVIVAL_TEST | survival mode: 20 health, 20 arrows fired with Tab, creepers, pigs, skeletons and zombies, block and mob drops, a score, and death without respawn |
 | 0.25_SURVIVAL_TEST | saved worlds, faster mobs with longer sight, mob respawning, monsters fighting each other, purple skeleton arrows, pigs dropping mushrooms and the score always on screen |
-| 0.27_SURVIVAL_TEST | half-height slabs that stack into double slabs, primed TNT with its 40-tick fuse and blink, chain explosions, rain, the new particles, the spider with its eight-legged model and JumpAttackAI, and the four new building blocks (iron, bricks, bookshelf, mossy cobblestone) |
+| 0.26_SURVIVAL_TEST | reconstructed from the wiki, because its jar was never archived: the version that introduced the half-height slabs and their double form, primed TNT with its 40-tick fuse, the spider, rain, the new particles, the four new building blocks (iron, bricks, bookshelf, mossy cobblestone), books, the new block drops and the removal of signs |
+| 0.27_SURVIVAL_TEST | the surviving jar of the same content: it changes the lava and water textures, slows the arm swing, moves the score table to 80/120/200/105 and fixes the crash when a spider dies in the rain |
 | 0.28_01 | the jar's creative mode: obsidian (id 49), the Select block screen with all 44 blocks, left click removes and right click places, reach 5, no hearts or score, and the hotbar starting with the nine first blocks of the registry |
 | 0.29 | 0.28_01 with `growTrees` off, so saplings no longer wither, plus the multiplayer angle fixes |
 | 0.29_01 | 0.29 reupload: multiplayer names, building through players and the creative rain toggle |
@@ -92,10 +93,12 @@ pre-classics, the four private alphas and the first twenty Classics). **The six 
 
 
 The four mc- builds, c0.0.3a, c0.0.9a, c0.0.10a, c0.0.12a, c0.0.12a_01, c0.0.12a_02,
-c0.0.13a, c0.0.14a, c0.0.15a, c0.0.15a_01, c0.0.15a_02, c0.0.16a, c0.0.16a_02,
-c0.0.17a, c0.0.18a, c0.0.18a_02, c0.0.19a, c0.0.20a, c0.0.21a, c0.0.22a, c0.0.23a and 0.24_SURVIVAL_TEST are **reconstructions**: their jars were never archived. They are built
+c0.0.13a, c0.0.14a, c0.0.15a, c0.0.15a_01, c0.0.15a_02,
+c0.0.16a, c0.0.16a_02,
+c0.0.17a, c0.0.18a, c0.0.18a_02, c0.0.19a, c0.0.20a, c0.0.21a, c0.0.22a, c0.0.23a, 0.24_SURVIVAL_TEST and
+0.26_SURVIVAL_TEST are **reconstructions**: their jars were never archived. They are built
 from c0.0.11a's code plus what the Minecraft Wiki documents for each, and use
-c0.0.11a's textures and font when there is no jar of their own. The launcher marks
+c0.0.11a's textures and font when there is no jar of their own; 0.26 borrows the 0.27 atlas, rain and particle sheets, the only jar that keeps those tiles. The launcher marks
 them with **REC** in the picker and the instance list; the id and world folder do not
 change.
 

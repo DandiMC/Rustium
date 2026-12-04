@@ -133,6 +133,7 @@ enum GameVersion {
     C0023a,
     C0024,
     C0025,
+    C0026,
     C0027,
     C0028,
     C0029,
@@ -144,7 +145,7 @@ enum GameVersion {
 }
 
 impl GameVersion {
-    const ALL: [GameVersion; 47] = [
+    const ALL: [GameVersion; 48] = [
         GameVersion::Rd131655,
         GameVersion::Rd132211,
         GameVersion::Rd132328,
@@ -184,6 +185,7 @@ impl GameVersion {
         GameVersion::C0023a,
         GameVersion::C0024,
         GameVersion::C0025,
+        GameVersion::C0026,
         GameVersion::C0027,
         GameVersion::C0028,
         GameVersion::C0029,
@@ -236,6 +238,7 @@ impl GameVersion {
             GameVersion::C0023a => "c0.0.23a",
             GameVersion::C0024 => "0.24_SURVIVAL_TEST",
             GameVersion::C0025 => "0.25_SURVIVAL_TEST",
+            GameVersion::C0026 => "0.26_SURVIVAL_TEST",
             GameVersion::C0027 => "0.27_SURVIVAL_TEST",
             GameVersion::C0028 => "0.28_01",
             GameVersion::C0029 => "0.29",
@@ -267,14 +270,15 @@ impl GameVersion {
     /// HUD, mining and sky were audited against the 0.25 jar, but sound, mob
     /// aim, saving and the menus are still reconstructions that can differ.
     fn beta(self) -> bool {
-        !self.preclassic() && !matches!(self, GameVersion::C0024 | GameVersion::C0027)
+        !self.preclassic()
+            && !matches!(self, GameVersion::C0024 | GameVersion::C0026 | GameVersion::C0027)
     }
 
     /// 0.27 handles G itself (dropping a block from the hand), so the port's
     /// G auto-repeat would fight it and repeat what the game already does.
     /// Its option is hidden in both dialogs and forced off when saving.
     fn supports_g_repeat(self) -> bool {
-        !matches!(self, GameVersion::C0027)
+        !matches!(self, GameVersion::C0026 | GameVersion::C0027)
     }
 
     /// Builds whose 2009 jar is not archived. The launcher labels their
@@ -309,6 +313,7 @@ impl GameVersion {
                 | GameVersion::C0022a
                 | GameVersion::C0023a
                 | GameVersion::C0024
+                | GameVersion::C0026
         )
     }
 
@@ -432,6 +437,9 @@ impl GameVersion {
             }
             GameVersion::C0025 => {
                 if win { "classic025.exe" } else { "classic025" }
+            }
+            GameVersion::C0026 => {
+                if win { "classic026.exe" } else { "classic026" }
             }
             GameVersion::C0027 => {
                 if win { "classic027.exe" } else { "classic027" }
@@ -3865,6 +3873,8 @@ fn version_textures(base: &Path, game: GameVersion) -> bool {
     }
     let game = match game {
         GameVersion::Rd131655 => GameVersion::Rd132211,
+        // El jar de 0.26 no se conserva: sus texturas se leen del de 0.27.
+        GameVersion::C0026 => GameVersion::C0027,
         GameVersion::Mc161607
         | GameVersion::Mc161616
         | GameVersion::Mc161625
@@ -8986,6 +8996,7 @@ mod ui {
             GameVersion::Rd161348 => Art::Walk,
             GameVersion::C0024 => Art::NewsMobs024,
             GameVersion::C0025 => Art::NewsMobs025,
+            GameVersion::C0026 => Art::News025,
             GameVersion::C0027 => Art::News025,
             GameVersion::C003a => Art::Classic003a,
             _ if game.beta() => Art::ClassicBuild,
@@ -9503,9 +9514,8 @@ mod tests {
     fn preclassics_survival_and_027_have_no_beta_badge() {
         for v in GameVersion::ALL {
             let label = version_display(v);
-            let out_of_beta = v.preclassic()
-                || matches!(v, GameVersion::C0024 | GameVersion::C0027);
-            if out_of_beta {
+            // `beta()` es la unica fuente de la insignia; el test no la repite.
+            if !v.beta() {
                 assert!(!label.contains("BETA"), "{} is still BETA", v.id());
             } else {
                 assert!(label.ends_with("BETA"), "{} is missing BETA", v.id());

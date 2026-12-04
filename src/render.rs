@@ -1351,6 +1351,21 @@ fn hud_textura(id: u8, cara: usize) -> u32 {
         37 => 12,            // rosa
         38 => 29,            // seta marron
         39 => 28,            // seta roja
+        // 0.26/0.27: los bloques nuevos del jar. Sin estas ramas caian en el
+        // `_ => 0` y todos los iconos salian con el cesped de la preclasica.
+        42 if cara == 0 => 55, // hierro: abajo
+        42 if cara == 1 => 23, // hierro: arriba
+        42 => 39,            // hierro: lados
+        43 | 44 if cara == 0 || cara == 1 => 6, // losas: cara plana
+        43 | 44 => 5,        // losas: perfil
+        45 => 7,             // ladrillos
+        46 if cara == 0 => 10, // TNT: abajo
+        46 if cara == 1 => 9,  // TNT: arriba
+        46 => 8,             // TNT: lados con el rotulo
+        47 if cara == 0 || cara == 1 => 4, // libreria: tablones
+        47 => 35,            // libreria: lomos
+        48 => 36,            // adoquin con musgo
+        49 => 37,            // obsidiana de 0.28
         _ => 0,
     }
 }
@@ -2152,6 +2167,14 @@ pub struct Renderer {
     pub nubes: bool,
     pub nubes_dim: [f32; 3],
     pub nubes_inicio: std::time::Instant,
+    // Plano de cielo de `a/g.java`: quad a Level.depth+10 con el color de la
+    // familia (0x99CCFF desde 0.24). El jar lo pinta sin textura, asi que va
+    // un texel de ese color que se reescribe cada frame.
+    pub cielo_plano: bool,
+    pub cielo_plano_color: [f32; 3],
+    cielo_tex: wgpu::Texture,
+    cielo_bg: wgpu::BindGroup,
+    cielo_vbuf: wgpu::Buffer,
 }
 
 pub struct Chunk {
@@ -2676,6 +2699,34 @@ impl Renderer {
                 ],
             })
         });
+        // Cielo: mismo plano grande que a/g.java a depth+10, sin textura.
+        let cielo_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cielo"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let cielo_view = cielo_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let cielo_samp = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let cielo_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cielo bg"),
+            layout: &bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&cielo_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&cielo_samp) },
+            ],
+        });
+        let cielo_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cielo vbuf"),
+            size: 4 * std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let cloud_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cloud vbuf"),
             size: 4 * std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
@@ -2951,7 +3002,7 @@ impl Renderer {
             })
         };
         let (rain_bg, part_alpha_bg, part_alpha_fog_bg) =
-            if version_atlas == "0.27_SURVIVAL_TEST" {
+            if matches!(version_atlas.as_str(), "0.26_SURVIVAL_TEST" | "0.27_SURVIVAL_TEST") {
                 let lluvia = cargar_png_del_jar(atlas_source, "rain.png");
                 let particulas = cargar_png_del_jar(atlas_source, "particles.png");
                 (
@@ -3975,6 +4026,11 @@ impl Renderer {
             nubes: false,
             nubes_dim: [0.0; 3],
             nubes_inicio: std::time::Instant::now(),
+            cielo_plano: false,
+            cielo_plano_color: [0.5, 0.8, 1.0],
+            cielo_tex,
+            cielo_bg,
+            cielo_vbuf,
         }
     }
 
@@ -4297,6 +4353,49 @@ impl Renderer {
         self.queue.write_buffer(&self.uniform_buf, 0, unsafe {
             std::slice::from_raw_parts(&u as *const Uniforms as *const u8, std::mem::size_of::<Uniforms>())
         });
+        // Cielo: el quad de a/g.java a depth+10, con el color fijo de la
+        // familia. El sesgo de niebla lo deja del mismo color que el fondo en
+        // el horizonte, como el original.
+        if self.cielo_plano {
+            let c = self.cielo_plano_color;
+            let px = [
+                (c[0] * 255.0).round() as u8,
+                (c[1] * 255.0).round() as u8,
+                (c[2] * 255.0).round() as u8,
+                255u8,
+            ];
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.cielo_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &px,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4),
+                    rows_per_image: Some(1),
+                },
+                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            );
+            let (w, d, h) = (self.nubes_dim[0], self.nubes_dim[1], self.nubes_dim[2]);
+            let (x0, x1) = (-2048.0f32, w + 2048.0);
+            let (y0, y1) = (-2048.0f32, d + 2048.0);
+            let z = h + 10.0;
+            let quad = [
+                Vertex { pos: [x0, z, y0], uv: [0.5, 0.5], shade: 1.0 },
+                Vertex { pos: [x1, z, y0], uv: [0.5, 0.5], shade: 1.0 },
+                Vertex { pos: [x1, z, y1], uv: [0.5, 0.5], shade: 1.0 },
+                Vertex { pos: [x0, z, y1], uv: [0.5, 0.5], shade: 1.0 },
+            ];
+            self.queue.write_buffer(&self.cielo_vbuf, 0, unsafe {
+                std::slice::from_raw_parts(
+                    quad.as_ptr() as *const u8,
+                    std::mem::size_of::<Vertex>() * 4,
+                )
+            });
+        }
         // Nubes: plano unico como el de LevelRenderer.a(float). La textura se
         // repite cada 2048 bloques y el desplazamiento es lento.
         if self.nubes {
@@ -4913,6 +5012,13 @@ impl Renderer {
                 pass.set_vertex_buffer(0, c.vbuf.slice(..));
                 pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..c.icount, 0, 0..1);
+            }
+            if self.cielo_plano {
+                pass.set_pipeline(&self.cloud_pipeline);
+                pass.set_bind_group(0, &self.cielo_bg, &[]);
+                pass.set_vertex_buffer(0, self.cielo_vbuf.slice(..));
+                pass.set_index_buffer(self.cloud_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..6, 0, 0..1);
             }
             if self.nubes {
                 if let Some(bg) = &self.cloud_bg {
@@ -5820,6 +5926,9 @@ fn id_de_jar(version: &str) -> &str {
     match version {
         "0.24_SURVIVAL_TEST" => "c0.24_st_03",
         "0.25_SURVIVAL_TEST" => "c0.25_05_st",
+        // El jar de 0.26 no se archivo; sus texturas son las del 0.27, que es la
+        // version siguiente y la unica que conserva esos tiles.
+        "0.26_SURVIVAL_TEST" => "c0.27_st",
         "0.27_SURVIVAL_TEST" => "c0.27_st",
         // Late Classic: el launcher de Mojang guarda la carpeta con la c.
         "0.28_01" => "c0.28_01",
@@ -6340,6 +6449,25 @@ mod tests {
         assert_eq!(id_de_jar("c0.0.15a"), "c0.0.15a-05311904");
         assert_eq!(id_de_jar("c0.0.20a"), "c0.0.20a_01");
         assert_eq!(id_de_jar("c0.0.20a_02"), "c0.0.20a_02");
+    }
+
+    #[test]
+    fn los_bloques_de_026_y_027_no_caen_en_el_cesped() {
+        // El `_ => 0` de hud_textura pintaba hierba en todos los iconos nuevos.
+        assert_eq!(hud_textura(42, 1), 23);
+        assert_eq!(hud_textura(42, 0), 55);
+        assert_eq!(hud_textura(42, 2), 39);
+        assert_eq!(hud_textura(43, 1), 6);
+        assert_eq!(hud_textura(44, 2), 5);
+        assert_eq!(hud_textura(45, 1), 7);
+        assert_eq!(hud_textura(46, 1), 9);
+        assert_eq!(hud_textura(46, 2), 8);
+        assert_eq!(hud_textura(47, 2), 35);
+        assert_eq!(hud_textura(48, 1), 36);
+        assert_eq!(hud_textura(49, 1), 37);
+        for id in 42..=49u8 {
+            assert_ne!(hud_textura(id, 1), 0, "el bloque {id} sigue en el cesped");
+        }
     }
 
     #[test]

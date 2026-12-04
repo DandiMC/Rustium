@@ -71,6 +71,23 @@ La lluvia ya está: `a/d.d(float)` recorre 11×11 columnas, dibuja dos quads cru
 UV de `rain.png` y alfa `(1 - (d/5)²)·0,7`; F5 la alterna como la tecla 63 del jar, y cada tick
 lanza 50 `WaterDropParticle` en ±4 bloques. Las partículas nuevas también: `SmokeParticle` sale de
 cada tick de la TNT y cambia de tile 7→0 en `particles.png`; `WaterDropParticle` usa el tile 16 y
-cae 0,06 por tick; `TerrainParticle` lleva el color 0,6 y la gravedad del tile (la TNT, 0). El
-renderer tiene un pase alfa para `particles.png` y otro para `rain.png`, separados del atlas de
+cae 0,06 por tick; `TerrainParticle` lleva el color 0,6 y la gravedad del tile (la TNT, 0). El renderer tiene un pase alfa para `particles.png` y otro para `rain.png`, separados del atlas de
 bloques. El jar de 0.27 no tiene inventario; el port ya no abre ninguna paleta con B.
+
+## 5. Cielo y nubes
+
+- `Level.java:78-86`: `skyColor` por defecto `0x99CCFF`, `cloudColor` `0xFFFFFF` y
+  `fogColor` `0xFFFFFF`.
+- `l.java:509-544`: el color de niebla se mezcla hacia `skyColor` con
+  `f6 = 1 - (1 / (4 - distancia))^0.25` y ese mismo valor va a `glClearColor`. Es la misma fórmula
+  que 0.24/0.25 y el port la reproduce en `juego.rs`.
+- `a/g.java:196-231`: nubes con `clouds.png`, plano a `depth + 2` (66 con el mundo de altura 64),
+  celdas de 512, UV `x / 2048` y desplazamiento `(frames + parcial) * 0.03 / 2048`, color
+  `cloudColor` sin teñir (el tinte gris es solo con fancy graphics). Después pinta el plano de
+  cielo con `skyColor` a `depth + 10`.
+- Port: `render.rs` dibuja el plano de nubes a `alto + 2` con la misma textura, el mismo
+  desplazamiento y `shade = 1.0`. La condición de las nubes no incluía `es_supervivencia`, así que
+  0.26 y 0.27 se quedaban sin ellas; ya está corregido con `hay_nubes`. El plano de cielo también
+  se dibuja a `alto + 10` con `0x99CCFF` (un texel de color, porque el jar lo pinta sin textura);
+  el `glClearColor` sigue siendo la mezcla de niebla y la niebla del quad lo iguala en el
+  horizonte.

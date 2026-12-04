@@ -10,7 +10,7 @@ y, si no hay ninguna, dibuja las suyas.
 
 *[Read in English](README.md)*
 
-> **Aviso: port experimental y beta.** Las seis preclásicas (rd-131655 a rd-161348) son el bloque 1:1 ya careado contra el original, y el launcher no las marca como beta. Classic, la 0.25 y las Late Classic 0.28-0.30 están en beta: las marcadas **REC** se reconstruyeron desde la wiki y todas usan el motor del port, así que hay geometría, física, IA, sonido e interfaz inventados o simplificados. La 0.24 no está en beta; **la 0.25 vuelve a beta**: sus modelos, IA, HUD, minado, cielo y peleas entre mobs se auditaron contra el jar de 0.25, pero sus pasos, la puntería de los mobs, el guardado de nivel y los toggles del menú siguen siendo reconstrucciones, y su spawner de mobs ya es el del jar (4 tipos; 5 en 0.27 con la araña). **La 0.27 ya no está en beta**: sus losas, su TNT, su araña, la lluvia, las partículas nuevas y el parpadeo de la TNT salen del jar. Las texturas de bloque no están redibujadas: se leen del `terrain.png` del jar de cada versión, así que una build sin su jar instalado cae en un atlas prestado o de reemplazo. Usa las builds beta para probar y comparar, no como referencia del original. La auditoría honesta, build por build, está en **[docs/COMPARACION.md](docs/COMPARACION.md)**.
+> **Aviso: port experimental y beta.** Las seis preclásicas (rd-131655 a rd-161348) son el bloque 1:1 ya careado contra el original, y el launcher no las marca como beta. Classic, la 0.25 y las Late Classic 0.28-0.30 están en beta: las marcadas **REC** se reconstruyeron desde la wiki y todas usan el motor del port, así que hay geometría, física, IA, sonido e interfaz inventados o simplificados. La 0.24 no está en beta; **la 0.25 vuelve a beta**: sus modelos, IA, HUD, minado, cielo y peleas entre mobs se auditaron contra el jar de 0.25, pero sus pasos, la puntería de los mobs, el guardado de nivel y los toggles del menú siguen siendo reconstrucciones, y su spawner de mobs ya es el del jar (4 tipos; 5 en 0.27 con la araña). **La 0.26 tampoco está en beta, pero sí lleva REC**: su jar nunca se archivó, así que se reconstruye sobre el motor de 0.27 y conserva la tabla de puntos anterior a 0.27. **La 0.27 ya no está en beta**: sus losas, su TNT, su araña, la lluvia, las partículas nuevas y el parpadeo de la TNT salen del jar. Las texturas de bloque no están redibujadas: se leen del `terrain.png` del jar de cada versión, así que una build sin su jar instalado cae en un atlas prestado o de reemplazo. Usa las builds beta para probar y comparar, no como referencia del original. La auditoría honesta, build por build, está en **[docs/COMPARACION.md](docs/COMPARACION.md)**.
 
 ## Cómo es
 
@@ -37,8 +37,8 @@ Solo hace falta **el instalador**: `Rustium-0.4.7-setup.exe`.
 
 ## Las versiones
 
-El selector encima de «Jugar» arranca cualquiera de las cuarenta y siete versiones (las seis
-pre-clásicas, las cuatro alpha privadas y las veinte primeras Classic). **Las seis preclásicas son el bloque 1:1 y no llevan BETA ni REC**; la 0.24 y la 0.27 tampoco. Classic, la 0.25 y las Late Classic 0.28-0.30 están en beta, y entre esas las que no conservan su jar original llevan además **REC**:
+El selector encima de «Jugar» arranca cualquiera de las cuarenta y ocho versiones (las seis
+pre-clásicas, las cuatro alpha privadas y las veinte primeras Classic). **Las seis preclásicas son el bloque 1:1 y no llevan BETA ni REC**; la 0.24 y la 0.27 tampoco (la 0.26 lleva REC, pero no BETA). Classic, la 0.25 y las Late Classic 0.28-0.30 están en beta, y entre esas las que no conservan su jar original llevan además **REC**:
 
 | versión | qué trae |
 |---|---|
@@ -81,6 +81,7 @@ pre-clásicas, las cuatro alpha privadas y las veinte primeras Classic). **Las s
 | c0.0.23a | Escape abre un menú de opciones para FPS, invertir el ratón, distancia y sonido; la última Classic creativa |
 | 0.24_SURVIVAL_TEST | modo supervivencia: 20 de salud, 20 flechas con Tab, creepers, cerdos, esqueletos y zombis, drops de bloques y mobs, puntuación y muerte sin reaparición |
 | 0.25_SURVIVAL_TEST | mundos guardados, mobs más rápidos y con más alcance, reaparición de mobs, monstruos que se pelean, flechas moradas de esqueleto, cerdos que sueltan setas y puntuación siempre en pantalla |
+| 0.26_SURVIVAL_TEST | reconstruida: la build perdida que estrenó el hierro, los ladrillos, la librería y el adoquín con musgo, las losas, la TNT con mecha, la araña, la lluvia y las partículas; se monta sobre el motor de 0.27 y mantiene la tabla de puntos de 0.25 |
 | 0.27_SURVIVAL_TEST | losas de media altura que se apilan en dobles, TNT con mecha de 40 ticks y parpadeo, explosión en cadena, lluvia, partículas nuevas, araña con su modelo de ocho patas y JumpAttackAI, y los bloques 42/45/47/48 |
 | 0.28_01 | el modo creativo del jar: obsidiana (id 49), pantalla Select block con los 44 bloques, clic izquierdo quita y derecho pone, alcance 5, sin corazones ni puntuación, y la barra arranca con los nueve primeros bloques del registro |
 | 0.29 | 0.28_01 con `growTrees` desactivado: el arbusto ya no se seca; más los arreglos de ángulo del multijugador |
@@ -92,7 +93,7 @@ pre-clásicas, las cuatro alpha privadas y las veinte primeras Classic). **Las s
 
 Las cuatro mc-, c0.0.3a, c0.0.9a, c0.0.10a, c0.0.12a, c0.0.12a_01, c0.0.12a_02,
 c0.0.13a, c0.0.14a, c0.0.15a, c0.0.15a_01, c0.0.15a_02, c0.0.16a, c0.0.16a_02,
-c0.0.17a, c0.0.18a, c0.0.18a_02, c0.0.19a, c0.0.20a, c0.0.21a, c0.0.22a, c0.0.23a y 0.24_SURVIVAL_TEST son **reconstrucciones**: sus jars nunca se archivaron. Salen del código de
+c0.0.17a, c0.0.18a, c0.0.18a_02, c0.0.19a, c0.0.20a, c0.0.21a, c0.0.22a, c0.0.23a, 0.24_SURVIVAL_TEST y 0.26_SURVIVAL_TEST son **reconstrucciones**: sus jars nunca se archivaron. Salen del código de
 c0.0.11a y de lo que documenta la Minecraft Wiki de cada una, y llevan las texturas y
 la fuente de c0.0.11a cuando no hay un jar propio. El launcher las marca con **REC**
 en el selector y en la lista de instancias; el id y la carpeta del mundo no cambian.

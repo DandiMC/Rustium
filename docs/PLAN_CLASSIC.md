@@ -1,56 +1,79 @@
 # Classic restantes: inventario y siguiente paso
 
-**Fecha:** 01-12-2026. **Fuente:** los jars instalados en `%APPDATA%\.minecraft\versions` y el
-código de `src/legacy/juego.rs`.
+**Fecha:** 04-12-2026. **Fuente:** los jars instalados en `%APPDATA%\.minecraft\versions`, el
+código de `src/legacy/juego.rs` y la Minecraft Wiki (páginas de 0.26 y 0.27 SURVIVAL TEST y
+`Missing_Java_Edition_versions`).
 
 ## 1. Lo que ya está
 
-El motor cubre `c0.0.3a` y de `c0.0.9a` a `c0.0.25_SURVIVAL_TEST`, más las seis preclásicas
-(`rd-131655` … `rd-161348`) y las cuatro alpha privadas de 1.6. Las Classic marcadas **REC** se
-reconstruyeron desde la wiki porque su jar nunca se archivó.
+El motor cubre `c0.0.3a` y de `c0.0.9a` a `0.30`, más las seis preclásicas
+(`rd-131655` … `rd-161348`) y las cuatro alpha privadas de 1.6. Son **48 builds**. Las Classic
+marcadas **REC** se reconstruyeron desde la wiki porque su jar nunca se archivó.
 
-## 2. Lo que falta, con jar original disponible
+## 2. Versiones sin jar
 
-| Versión | Jar instalado | Estado |
+| Versión | Estado | Qué se puede hacer |
 |---|---|---|
-| `0.27_SURVIVAL_TEST` | `c0.27_st` | portado (losas, TNT, araña, lluvia, partículas y alfa) |
-| `0.28` | `c0.28_01` | portado (creativo, obsidiana y "Select block") |
-| `0.29` / `0.29_01` / `0.29_02` | `c0.29*` | portados (0.28 con `growTrees` off; los reuploads solo cambian la red) |
-| `0.30` (creative y survival) | `c0.30-c-1900`, `c0.30-s-1858`, `c0.30_01c` | portados: creativo 0.30-c/0.30_01c y Survival 0.30-s con ovejas y spawner |
+| `0.0.4a`–`0.0.8a` | **No son versiones**: la wiki las lista como números saltados (`Missing_Java_Edition_versions#Skipped_version_numbers`) y no tienen página ni cambios | Nada. «Notch likely skipped straight from 0.0.3a to 0.0.9a»; no hay prueba de que existieran, así que no hay nada que reconstruir |
+| `0.0.26` / `0.26 SURVIVAL TEST` | **Perdida pero documentada**: página completa con Additions/Changes/Removals y el aviso «This version is currently lost» (cliente no archivado; circulan copias falsas) | Portada como **REC** sobre el motor de 0.27 (`classic026`). Usa el atlas, `rain.png` y `particles.png` del jar de 0.27, que es el único que conserva esos tiles |
+| `0.0.2a` | Alpha privada del 16-05-2009, perdida | Fuera del bloque del port. La wiki solo documenta el número de versión, el contador de fps/chunks y el arreglo del ratón; no hay jar |
 
-No hay jars instalados de `0.0.4a`–`0.0.8a` ni de `c0.0.26`: esas versiones no se pueden carear
-contra su código, así que no se tocan sin una fuente primaria.
+No hay jars instalados de `0.0.4a`–`0.0.8a` porque nunca se publicaron, ni de `0.0.26` porque su
+cliente no se conserva. La diferencia con el punto anterior del plan: **0.26 sí se puede portar**
+con base documental; los números saltados no.
 
-## 3. Delta medido 0.25 → 0.27
+## 3. Qué añadió la 0.26 y qué cambió la 0.27
 
-Comparando los dos jars clase a clase, la 0.27 añade:
+El careo 0.25 → 0.27 mezcla dos versiones porque la 0.26 está perdida. La wiki separa el reparto:
 
-- **Mobs:** `mob/Spider.class`, `mob/ai/JumpAttackAI.class` y el modelo `d/l` (araña).
-- **Entidades:** `item/PrimedTnt.class` (TNT encendida).
-- **Bloques nuevos (ids del jar):** 42 bloque de hierro, 43/44 losas, 45 ladrillos, 46 TNT, 47
-  librería y 48 adoquín con musgo. El 41 (oro) ya existía en 0.25, aunque allí era un cubo de una
-  sola textura y aquí pasa a `d` con arriba 24 y abajo 56.
-- **Partículas:** `particles.png`, `SmokeParticle`, `TerrainParticle`, `WaterDropParticle`.
-- **Assets:** `mob/spider.png` y `rain.png`.
-- **Se pierde:** `item/Sign` y `item/b`, que la 0.25 sí tiene.
+**La 0.26 (24-10-2009) introduce:**
 
-**Corrección de la primera medición:** las seis clases `level/tile/o`…`t` no son seis bloques
-nuevos. `o` es el líquido en flujo (ids 9/11), `p` la losa, `q` el césped que sustituye a `k`/`c`
-(id 2), `r` la flor, `s` la esponja y `t` el brote: cuatro de ellas son clases renombradas de
-bloques que la 0.25 ya tiene (y el port ya dibuja desde 0.0.20a). Lo nuevo de verdad son los ids
-42–48, la losa como única forma nueva y la TNT (id 46, texturas 8/9/10) con su entidad.
+- **Bloques:** losas de media altura y dobles, TNT, bloque de hierro, ladrillos, librería y
+  adoquín con musgo; también libros y el musgo del adoquín.
+- **Entidades:** `PrimedTnt` (mecha de 40 ticks, parpadeo y explosión en cadena) y la araña
+  (`Spider`, `JumpAttackAI`, modelo de ocho patas, 105 puntos).
+- **Clima y efectos:** lluvia (`rain.png`) y las partículas nuevas (`particles.png`:
+  `SmokeParticle`, `TerrainParticle`, `WaterDropParticle`).
+- **Cambios:** nuevos drops (mena de carbón → losas, oro → bloque de oro, hierro → bloque de
+  hierro, piedra → adoquín), textura del creeper, el creeper deja de romper tierra y piedra, el
+  daño es más rápido, menús sin degradado y B deja de colocar carteles.
+- **Quita:** los carteles.
 
-Estado del port: los siete ids (42–48) están en `tiles.rs`; las losas tienen caja de 0,5 en malla y
-colisión y se apilan; la TNT enciende al golpe, arde 40 ticks, explota con radio 4 y encadena; y
-`classic027` ya trae la araña (`Spider`/`JumpAttackAI`, modelo `d/j` y `mob/spider.png`). Ya están las partículas nuevas, `rain.png` y el parpadeo alfa de la
-TNT. Detalle y líneas en `docs/ANALISIS_0.27.md`. Todo se puede leer del jar, sin inventar valores.
+**La 0.27 (mismo día) solo cambia:**
 
-## 4. Orden propuesto
+- Texturas de lava y agua.
+- El brazo golpea más lento (un golpe por segundo).
+- Puntuación: zombi 80, esqueleto 120, creeper 200 y araña 105 (en 0.24/0.25 eran 100/100/250).
+- Arregla el crash al matar una araña bajo la lluvia.
 
-1. **0.27_ST** primero: es la base de las demás y su delta está medido arriba. Los cubos nuevos
-   ya están; siguen las losas, la TNT, la araña y las partículas.
-2. **0.28**, **0.29** y **0.30** ya están portados: las creativas (0.28_01, 0.29*, 0.30-c y
+Por eso el jar de 0.27 **contiene** `Spider.class`, `PrimedTnt.class`, los ids 42–48 y
+`particles.png`, pero no los **añadió**: el delta medido clase a clase con 0.25 no puede separar la
+0.26 perdida. Decir «0.27 añade» era incorrecto; lo correcto es «0.27 contiene lo que estrenó
+0.26».
+
+**Cómo queda en el port:** las dos builds comparten los ids 42–48, las losas (caja de 0,5 en malla
+y colisión, apilado en doble), la TNT (mecha, parpadeo, radio 4 y cadena), la araña
+(`Spider`/`JumpAttackAI`), la lluvia y las partículas. La 0.26 conserva la tabla de puntos anterior
+(100/100/250) y no aplica los cambios propios de 0.27; su atlas es el de 0.27 porque el suyo no se
+conserva, y el brazo mantiene la velocidad del motor de 0.27.
+
+## 4. Estado y orden
+
+1. **0.26_ST**: portada. `classic026` reutiliza el motor de 0.27, la paleta de pruebas (B, añadido
+   del port porque ninguno de los dos jars tiene inventario) y el HUD de Survival Test, y ajusta la
+   tabla de puntos a la de 0.25.
+2. **0.27_ST**: ya estaba y sigue sin BETA. Su jar es la referencia de todo el bloque.
+3. **0.28**, **0.29** y **0.30** ya están portados: las creativas (0.28_01, 0.29*, 0.30-c y
    0.30_01c) y el Survival de 0.30-s con su spawner y sus ovejas. No queda ninguna build de la
    familia Late Classic sin port.
-3. Cada paso: descompilar el jar, comparar clase a clase con la versión anterior, portar solo lo que
+4. Cada paso: descompilar el jar, comparar clase a clase con la versión anterior, portar solo lo que
    cambie y añadir el bin, la entrada del launcher y la fila del README. Sin recortes ni añadidos.
+
+## 5. Arreglos de esta pasada
+
+- **Iconos del HUD:** `hud_textura` acababa en `_ => 0`, así que los bloques 42–49 se pintaban con
+  el césped de la preclásica. Ahora tienen sus tiles del atlas.
+- **Flores y setas:** el objeto suelto y el bloque en la mano se dibujan como los dos planos
+  cruzados del jar, no como un cubo con la ventana central de 8×8 que recortaba la flor.
+- **TNT encendida:** las seis caras usaban la misma tabla de UV, lo que volteaba el rótulo. Ahora
+  cada esquina lleva la UV de `Tile.renderFace`, como el cubo del mundo.

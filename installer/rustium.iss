@@ -11,7 +11,7 @@
 ; also where the launcher keeps its config (lang=...) and downloaded updates.
 
 #define MyAppName "Rustium"
-#define MyAppVersion "0.4.7"
+#define MyAppVersion "0.4.8"
 #define MyAppPublisher "DandiMC"
 #define MyAppExeName "Rustium.exe"
 
@@ -107,6 +107,7 @@ Source: "..\target\x86_64-pc-windows-gnu\pequeno\classic023a.exe"; DestDir: "{ap
 ; Survival Test: salud, flechas, mobs, puntos y guardado.
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\classic024.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\classic025.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\x86_64-pc-windows-gnu\pequeno\classic026.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\classic027.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\classic028.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\classic029.exe"; DestDir: "{app}"; Flags: ignoreversion
