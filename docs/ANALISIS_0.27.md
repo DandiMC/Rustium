@@ -59,8 +59,8 @@ arriba 24 y abajo 56. El port conserva el oro de 0.25 y no lo cambia.
 - `tiles.rs`: 42, 43, 44, 45, 46, 47 y 48 con texturas, durezas, nombres y `pintable_027`.
 - `mesh.rs`: losas a media altura y culling por altura; `level.rs`: caja de 0,5.
 - `tnt.rs`: entidad con la física del jar, la mecha y el cubo.
-- `juego.rs`: encendido al romper, tick/render, explosión con 100 partículas y cadena, apilado de
-  losas y paleta de pruebas (B) con los bloques nuevos.
+- `juego.rs`: encendido al romper, tick/render, explosión con 100 partículas y cadena y apilado de
+  losas. El jar no tiene inventario, así que el port no abre ninguna paleta con B.
 - `classic027` arranca con el atlas de `c0.27_st` y el título `0.27   SURVIVAL TEST`.
 
 La araña ya está: `Spider` mide 1,4×0,9, usa `heightOffset` 0,72 y el modelo `d/j` (cabeza 8³,
@@ -73,5 +73,4 @@ lanza 50 `WaterDropParticle` en ±4 bloques. Las partículas nuevas también: `S
 cada tick de la TNT y cambia de tile 7→0 en `particles.png`; `WaterDropParticle` usa el tile 16 y
 cae 0,06 por tick; `TerrainParticle` lleva el color 0,6 y la gravedad del tile (la TNT, 0). El
 renderer tiene un pase alfa para `particles.png` y otro para `rain.png`, separados del atlas de
-bloques. La paleta con B sigue siendo una ayuda de pruebas del port: el jar de 0.27 no tiene
-inventario.
+bloques. El jar de 0.27 no tiene inventario; el port ya no abre ninguna paleta con B.

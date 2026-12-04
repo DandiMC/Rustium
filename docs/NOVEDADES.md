@@ -3,6 +3,27 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
+## 0.4.7
+
+**La 0.27-0.30 se comparan contra sus jars.** La pasada corrige el menú, las
+opciones, el HUD y la pantalla de selección de bloque:
+
+- **Menú**: Escape abre el Game menu también en 0.27-0.30; Options, Generate,
+  Save, Load y Back responden, y Load deja de estar apagado. Save/Load usan
+  `level.dat` directamente (no las pantallas del jar).
+- **Options**: los ocho ajustes del jar en dos columnas, con Music, Sound,
+  Invert mouse, Show FPS, Render distance FAR/NORMAL/SHORT/TINY, View bobbing,
+  3d anaglyph y Limit framerate, más Controls... y Done. Controls enseña los
+  diez binds, pero es una lista fija: el puerto no reasigna teclas.
+- **HUD**: los tres jars de 0.30 imprimen `0.30` (antes `0.30-c`/`0.30-s`);
+  0.27 y 0.30-s recuperan Score y Arrows. En menús se ocultan HUD, barra rápida,
+  corazones y cruz; el cubo de la esquina ya no sale en creativo.
+- **Select block**: panel 240x150 desde y=30, título, rejilla de 24 px y cubos
+  isométricos; el clic elige el bloque y lo copia a la casilla activa.
+- **Spawner y oveja**: el spawner de 0.27 (5 tipos, 16 % por tick) y el de
+  0.30-s (6 tipos, oveja incluida) se revisaron contra el jar; la oveja conserva
+  modelo, lana, esquilado, pastoreo y drops.
+
 ## 0.4.6
 
 **La 0.25 se acerca al jar y las Late Classic entran en el instalador.** Cuatro

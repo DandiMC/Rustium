@@ -10,7 +10,7 @@ y, si no hay ninguna, dibuja las suyas.
 
 *[Read in English](README.md)*
 
-> **Aviso: port experimental y beta.** Las seis preclásicas (rd-131655 a rd-161348) son el bloque 1:1 ya careado contra el original, y el launcher no las marca como beta. Classic, la 0.25 y las Late Classic 0.28-0.30 están en beta: las marcadas **REC** se reconstruyeron desde la wiki y todas usan el motor del port, así que hay geometría, física, IA, sonido e interfaz inventados o simplificados. La 0.24 no está en beta; **la 0.25 vuelve a beta**: sus modelos, IA, HUD, minado, cielo y peleas entre mobs se auditaron contra el jar de 0.25, pero sus pasos, la puntería de los mobs, el guardado de nivel y los toggles del menú siguen siendo reconstrucciones, y su spawner de mobs ya es el del jar (4 tipos; 5 en 0.27 con la araña). **La 0.27 ya no está en beta**: sus losas, su TNT, su araña, la lluvia, las partículas nuevas y el parpadeo de la TNT salen del jar; solo la paleta con B es una ayuda de pruebas. Las texturas de bloque no están redibujadas: se leen del `terrain.png` del jar de cada versión, así que una build sin su jar instalado cae en un atlas prestado o de reemplazo. Usa las builds beta para probar y comparar, no como referencia del original. La auditoría honesta, build por build, está en **[docs/COMPARACION.md](docs/COMPARACION.md)**.
+> **Aviso: port experimental y beta.** Las seis preclásicas (rd-131655 a rd-161348) son el bloque 1:1 ya careado contra el original, y el launcher no las marca como beta. Classic, la 0.25 y las Late Classic 0.28-0.30 están en beta: las marcadas **REC** se reconstruyeron desde la wiki y todas usan el motor del port, así que hay geometría, física, IA, sonido e interfaz inventados o simplificados. La 0.24 no está en beta; **la 0.25 vuelve a beta**: sus modelos, IA, HUD, minado, cielo y peleas entre mobs se auditaron contra el jar de 0.25, pero sus pasos, la puntería de los mobs, el guardado de nivel y los toggles del menú siguen siendo reconstrucciones, y su spawner de mobs ya es el del jar (4 tipos; 5 en 0.27 con la araña). **La 0.27 ya no está en beta**: sus losas, su TNT, su araña, la lluvia, las partículas nuevas y el parpadeo de la TNT salen del jar. Las texturas de bloque no están redibujadas: se leen del `terrain.png` del jar de cada versión, así que una build sin su jar instalado cae en un atlas prestado o de reemplazo. Usa las builds beta para probar y comparar, no como referencia del original. La auditoría honesta, build por build, está en **[docs/COMPARACION.md](docs/COMPARACION.md)**.
 
 ## Cómo es
 
@@ -26,7 +26,7 @@ y, si no hay ninguna, dibuja las suyas.
 
 ## Para jugar
 
-Solo hace falta **el instalador**: `Rustium-0.4.6-setup.exe`.
+Solo hace falta **el instalador**: `Rustium-0.4.7-setup.exe`.
 
 - Nada más. No hay que instalar Rust, ni Java, ni el launcher oficial, ni una cuenta.
 - Se instala por usuario en `%LOCALAPPDATA%\Rustium`, sin permisos de administrador.
@@ -184,7 +184,7 @@ instalado:
 powershell -ExecutionPolicy Bypass -File installer/build.ps1
 ```
 
-El perfil `pequeno` quita símbolos y optimiza por tamaño para que el instalador no pase del límite de 64 MB de los launchers antiguos. Escribe `dist/Rustium-0.4.6-setup.exe`, que es el archivo que se adjunta a un release.
+El perfil `pequeno` quita símbolos y optimiza por tamaño para que el instalador no pase del límite de 64 MB de los launchers antiguos. Escribe `dist/Rustium-0.4.7-setup.exe`, que es el archivo que se adjunta a un release.
 El launcher busca ahí el asset `.exe` con su `size` y su `digest: sha256:…`, así que un
 release sin SHA-256 publicado no se descarga ni se ejecuta.
 

@@ -1,6 +1,6 @@
 # 0.28–0.30 (Late Classic): lo que se portó y de dónde sale
 
-**Fecha:** 03-12-2026. **Referencia:** los jars instalados en
+**Fecha:** 04-12-2026. **Referencia:** los jars instalados en
 `%APPDATA%\.minecraft\versions` (`c0.28_01`, `c0.29`, `c0.29_01`, `c0.29_02`,
 `c0.30-c-1900`, `c0.30-s-1858` y `c0.30_01c`), descompilados con CFR en
 `tmp/c0_28_01/`, `tmp/c0_29/`, `tmp/c0_29_01/`, `tmp/c0_29_02/`,
@@ -91,27 +91,45 @@ controles son los de 0.29.
   0.28/0.29/0.30-c/0.30_01c, Survival en 0.30-s). La barra empieza
   con piedra, césped, tierra, adoquín, tablones, arbusto, bedrock, agua y lava
   (ids 1–9), como `d/a.a(Player)`.
-- **Pantalla de selección:** se reutiliza la rejilla del port (9 columnas × 5
-  filas, 45 casillas para 44 bloques). El jar dibuja cubos isométricos en su
-  propia pantalla; la rejilla no es píxel a píxel, y por eso las builds llevan
-  BETA.
+- **Pantalla de selección:** panel de 240×150 desde y=30, título centrado en
+  y=40, rejilla de 9×5 con paso 24 y cubos isométricos, como `e/d.java`. El
+  clic izquierdo elige el cubo y lo copia a la casilla activa; las flechas y
+  Enter siguen funcionando. Los cubos no son una copia píxel a píxel de la
+  proyección/UV del jar, pero la geometría y el orden de los 44 bloques sí.
 - **Sin ovejas en creativo:** 0.28/0.29 y 0.30-c no las generan, como el jar;
   solo aparecen en 0.30-s, que es donde el spawner del jar las incluye.
-- **Sin guardado propio:** 0.28/0.29/0.30 creativo no escriben `level.dat` en
-  el port; el jar tampoco guarda el nivel en creativo de un jugador.
+- **Guardado y carga:** el menú de 0.27-0.30 activa Save level.. y Load
+  level..; escriben y leen `level.dat` directamente. El jar abre pantallas de
+  guardado/carga (`e/k.java`, `e/p.java`) que el port no replica; 0.24/0.25
+  conservan Load apagado.
 
-## 7. Verificación
+## 7. Correcciones de la 0.4.7
 
-- `cargo test --bin classic025`, `--bin classic027` y `--bin classic028`: 106
-  pruebas en verde en cada uno, incluidas `la_familia_tardia_es_028_a_030_creativo`,
-  `la_030_s_arranca_con_tnt_y_spawner`, `la_oveja_tiene_lana_y_el_modelo_del_jar`,
-  `esquilar_una_oveja_suelta_lana_y_no_hace_dano` y `las_hojas_dibujan_las_caras_entre_ellas`.
-  El spawner de 0.25/0.27 ya no es una corona de seis mobs: usa el `maybeSpawnMobs`
-  del jar limpio, incluido el 16 % periódico y los `nextInt(1)`.
-- `cargo check --bins` (target `x86_64-pc-windows-gnu`, el linker del repo) y
-  `cargo check --bin rustium`, sin errores.
-- **Captura oculta del arnés** (`RD_SMOKE_OVEJA=2`, sin ventana visible): se ven
-  la oveja con lana y la esquilada delante de la cámara, con el HUD y la TNT ×10
-  de 0.30-s. Otra captura sin escena forzada confirma que el spawner inicial
-  coloca mobs (un esqueleto en la primera prueba). No se ha jugado a mano ni se
-  han probado interacciones con teclado/ratón en esta pasada.
+- **Menú:** `accion_pausa` ya no manda 0.27-0.30 al menú de texto de 0.0.23a;
+  Escape abre el Game menu y Options/Generate/Save/Load/Back usan los índices
+  del jar. Load dejó de estar gris y carga `level.dat`.
+- **Options:** ocho ajustes en dos columnas, Controls... y Done, con la
+  geometría de `e/f.java`/`c/e.java`; las flechas izquierda/derecha cambian de
+  columna. Controls lista los diez binds, sin reasignación.
+- **HUD:** títulos `0.28_01`, `0.29*` y `0.30` para los tres jars de 0.30;
+  Score/Arrows en 0.27 y 0.30-s; se ocultan HUD, barra, corazones y cruz en
+  menús; el cubo de la esquina se retira en creativo.
+- **Select block:** panel, título, paso 24 y clic; la navegación vertical ya
+  usa las cinco filas (antes saltaba con módulo 4).
+- **Spawner/oveja:** sin cambios de comportamiento; se volvieron a comparar
+  `level/b.a` de 0.30-s y los tipos de 0.27 con el port.
+
+## 8. Verificación
+
+- `cargo test --bin classic027 --bin classic028 --bin classic030s`: 110 pruebas
+  en verde en cada uno, incluidas `los_titulos_del_hud_tardio_son_los_del_jar`,
+  `las_opciones_tardias_son_las_del_jar`,
+  `options_controls_y_done_recorren_las_paginas_del_jar`,
+  `el_menu_tardio_activa_load_level`, `la_familia_tardia_es_028_a_030_creativo`,
+  `la_030_s_arranca_con_tnt_y_spawner`, `la_oveja_tiene_lana_y_el_modelo_del_jar`
+  y `esquilar_una_oveja_suelta_lana_y_no_hace_dano`.
+- **Capturas ocultas con el arnés:** Options y Controls de 0.28 con sus botones
+  y sin barra/HUD detrás; Select block con el panel y los cubos; HUD de 0.30-s
+  con Score, Arrows, corazones y TNT ×10; Game menu de 0.28 con Save y Load
+  activos. No se ha jugado a mano ni se han probado todas las interacciones de
+  ratón/teclado en esta pasada.

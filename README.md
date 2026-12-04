@@ -10,7 +10,7 @@ and, if there is none, draws its own.
 
 *[Leer en español](README.es.md)*
 
-> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic, 0.25 and the Late Classic 0.28-0.30 builds are beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. 0.24 is not in beta; **0.25 is beta again**: its models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, but its footsteps, mob aim, level saving and menu toggles are still reconstructions, and its mob spawner now matches the jar (4 types; 5 in 0.27 with the spider). **0.27 is no longer beta**: its slabs, primed TNT, spider, rain, particles and TNT blink are ported from the jar; only the B palette is a testing aid. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
+> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic, 0.25 and the Late Classic 0.28-0.30 builds are beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. 0.24 is not in beta; **0.25 is beta again**: its models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, but its footsteps, mob aim, level saving and menu toggles are still reconstructions, and its mob spawner now matches the jar (4 types; 5 in 0.27 with the spider). **0.27 is no longer beta**: its slabs, primed TNT, spider, rain, particles and TNT blink are ported from the jar. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
 
 ## How it looks
 
@@ -26,7 +26,7 @@ and, if there is none, draws its own.
 
 ## To play
 
-You only need **the installer**: `Rustium-0.4.6-setup.exe`.
+You only need **the installer**: `Rustium-0.4.7-setup.exe`.
 
 - Nothing else. No Rust, no Java, no official launcher, no account.
 - It installs per user into `%LOCALAPPDATA%\Rustium`, with no administrator prompt.
@@ -182,7 +182,7 @@ installed:
 powershell -ExecutionPolicy Bypass -File installer/build.ps1
 ```
 
-The `pequeno` profile strips symbols and optimises for size so the installer stays under the 64 MB update limit of older launchers. It writes `dist/Rustium-0.4.6-setup.exe`, the file to attach to a release. The launcher
+The `pequeno` profile strips symbols and optimises for size so the installer stays under the 64 MB update limit of older launchers. It writes `dist/Rustium-0.4.7-setup.exe`, the file to attach to a release. The launcher
 looks there for the `.exe` asset with its `size` and its `digest: sha256:…`, so a
 release without a published SHA-256 is neither downloaded nor run.
 

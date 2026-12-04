@@ -42,8 +42,7 @@ bloques que la 0.25 ya tiene (y el port ya dibuja desde 0.0.20a). Lo nuevo de ve
 
 Estado del port: los siete ids (42–48) están en `tiles.rs`; las losas tienen caja de 0,5 en malla y
 colisión y se apilan; la TNT enciende al golpe, arde 40 ticks, explota con radio 4 y encadena; y
-`classic027` arranca con la paleta de pruebas (B) y ya trae la araña (`Spider`/`JumpAttackAI`,
-modelo `d/j` y `mob/spider.png`). Ya están las partículas nuevas, `rain.png` y el parpadeo alfa de la
+`classic027` ya trae la araña (`Spider`/`JumpAttackAI`, modelo `d/j` y `mob/spider.png`). Ya están las partículas nuevas, `rain.png` y el parpadeo alfa de la
 TNT. Detalle y líneas en `docs/ANALISIS_0.27.md`. Todo se puede leer del jar, sin inventar valores.
 
 ## 4. Orden propuesto

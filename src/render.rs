@@ -1910,16 +1910,32 @@ const INV_ANCHO: f32 = INV_COLS as f32 * INV_PASO;
 const INV_ALTO: f32 = INV_ROWS as f32 * INV_PASO;
 const INV_Y: f32 = 52.0;
 
-fn hud_inventario_vertices(ids: &[u8], width: u32, height: u32, filas: usize) -> Vec<Vertex> {
+fn hud_inventario_vertices(
+    ids: &[u8],
+    width: u32,
+    height: u32,
+    filas: usize,
+    select_block: bool,
+) -> Vec<Vertex> {
     let sh = 240.0f32;
     let sw = width as f32 * 240.0 / height.max(1) as f32;
-    let x0 = (sw - INV_ANCHO) / 2.0;
     let mut out = Vec::with_capacity(ids.len().min(INV_COLS * filas) * HUD_VERTS);
     for (i, id) in ids.iter().take(INV_COLS * filas).enumerate() {
         let col = (i % INV_COLS) as f32;
         let row = (i / INV_COLS) as f32;
-        let cx = x0 + 11.0 + col * INV_PASO;
-        let cy = INV_Y + 11.0 + row * INV_PASO;
+        // e/d.java: los cubos van a paso 24 desde (b/2-108, c/2-60); el
+        // inventario viejo conserva su rejilla de 22 desde INV_Y.
+        let (cx, cy) = if select_block {
+            (
+                sw / 2.0 - 108.0 + col * 24.0,
+                sh / 2.0 - 60.0 + row * 24.0,
+            )
+        } else {
+            (
+                (sw - INV_ANCHO) / 2.0 + 11.0 + col * INV_PASO,
+                INV_Y + 11.0 + row * INV_PASO,
+            )
+        };
         out.extend(hud_cubo_vertices_en(*id, width, height, cx - 8.0, cy - 8.0, 0.72, None));
     }
     out
@@ -2080,6 +2096,9 @@ pub struct Renderer {
     pub inventario: Vec<u8>,
     pub inventario_sel: usize,
     pub inventario_visible: bool,
+    /// 0.28-0.30: pantalla "Select block" de e/d.java, con panel 240x150 y
+    /// cubos a paso 24 en vez de la rejilla oscura de 0.0.20a.
+    pub select_block: bool,
     /// Filas de la rejilla: 4 en 0.0.20a y 5 en 0.28/0.29 (41 bloques).
     pub inventario_filas: usize,
     /// 0.0.21a pinta el inventario con fondo gris en vez del panel oscuro.
@@ -3909,6 +3928,7 @@ impl Renderer {
             inventario: Vec::new(),
             inventario_sel: 0,
             inventario_visible: false,
+            select_block: false,
             inventario_filas: INV_ROWS,
             inventario_gris: false,
             hud_uniform,
@@ -4173,6 +4193,10 @@ impl Renderer {
     /// cinco filas; el resto sigue con las cuatro de 0.0.20a.
     pub fn set_inventario_filas(&mut self, filas: usize) {
         self.inventario_filas = filas.clamp(1, 6);
+    }
+
+    pub fn set_select_block(&mut self, on: bool) {
+        self.select_block = on;
     }
 
     // Particulas: reescribe el buffer persistente. Los indices ya estan
@@ -4557,7 +4581,37 @@ impl Renderer {
         }
         // Inventario de 0.0.20a: velo oscuro y rejilla de 9x4. Los iconos son
         // cubos del pase del HUD, como los de la barra rapida.
-        if self.inventario_visible {
+        if self.inventario_visible && self.select_block {
+            // e/d.java: panel de 240x150 desde y=30 y un unico resaltado; no
+            // hay casillas ni velo negro a pantalla completa.
+            let esc = self.config.height as f32 / 240.0;
+            let sw_gui = self.config.width as f32 / esc;
+            let x0 = (sw_gui - 240.0) / 2.0;
+            ui_rect(
+                &mut ui_verts,
+                x0 * esc,
+                30.0 * esc,
+                240.0 * esc,
+                150.0 * esc,
+                [0.06, 0.05, 0.05, 0.62],
+                self.config.width,
+                self.config.height,
+            );
+            let col = (self.inventario_sel % INV_COLS) as f32;
+            let row = (self.inventario_sel / INV_COLS) as f32;
+            let cx = sw_gui / 2.0 - 108.0 + col * 24.0;
+            let cy = 60.0 + row * 24.0;
+            ui_rect(
+                &mut ui_verts,
+                (cx - 12.0) * esc,
+                (cy - 12.0) * esc,
+                24.0 * esc,
+                24.0 * esc,
+                [1.0, 1.0, 1.0, 0.32],
+                self.config.width,
+                self.config.height,
+            );
+        } else if self.inventario_visible {
             let esc = self.config.height as f32 / 240.0;
             let sw_gui = self.config.width as f32 / esc;
             let x0 = (sw_gui - INV_ANCHO) / 2.0;
@@ -4733,6 +4787,7 @@ impl Renderer {
                 self.config.width,
                 self.config.height,
                 self.inventario_filas,
+                self.select_block,
             ));
         }
         let hud_count = if !hud_verts.is_empty() && hud_verts.len() <= HUD_VERTS * 48 {
