@@ -68,6 +68,9 @@ pub const LADRILLOS: u8 = 45;
 pub const TNT: u8 = 46;
 pub const LIBROS: u8 = 47;
 pub const ADOQUIN_MUSGO: u8 = 48;
+// 0.28 anade la obsidiana (id 49, tile 37): el unico bloque nuevo de la
+// familia Late Classic. 0.27 no la tiene.
+pub const OBSIDIANA: u8 = 49;
 
 /// 0.0.14a reordeno el atlas: bedrock, agua y lava dejaron de estar en 7/8/9
 /// y pasaron a 17, 13 y 30. El resto de bloques que ya existian conservan su
@@ -135,6 +138,8 @@ pub fn dureza(id: u8) -> i32 {
         LADRILLOS | LOSA | LOSA_MITAD => 40,
         LIBROS => 30,
         ADOQUIN_MUSGO => 20,
+        // k(49,37) hereda la dureza de piedra con 10.0 s (200 ticks).
+        OBSIDIANA => 200,
         // j.class no llama a a(SoundType,...): la TNT se rompe al primer golpe
         // y ese golpe es el que enciende la mecha.
         TNT => 0,
@@ -217,6 +222,7 @@ pub fn textura_en_atlas(id: u8, cara: usize, atlas014: bool, atlas025: bool) -> 
             _ => 35,
         },
         ADOQUIN_MUSGO => 36,
+        OBSIDIANA => 37,
         _ => 0,
     }
 }
@@ -280,6 +286,7 @@ pub fn nombre(id: u8) -> &'static str {
         TNT => "TNT",
         LIBROS => "Libreria",
         ADOQUIN_MUSGO => "Adoquin musgoso",
+        OBSIDIANA => "Obsidiana",
         _ => "Bloque",
     }
 }
@@ -312,14 +319,27 @@ pub fn textura_particula(id: u8) -> u32 {
 }
 
 pub fn solido(id: u8) -> bool {
-    // Lo que decide la colision en el jar es `Tile.a(x,y,z)`, no isSolidTile:
-    // esa caja es la unidad entera para todo tile salvo aire, liquidos y
-    // plantas (clase l, que devuelve null). Las hojas (clase e, que hereda de
-    // b) y el arbusto (clase m) NO la sobrescriben, asi que se choca con ellos
-    // aunque se vean a traves. Lo que las hojas desactivan es isSolidTile
-    // (c(), solo culling del agua) y blocksLight (b()). El cristal tambien es
-    // solido. Solo flores y setas se atraviesan.
-    id != AIRE && !es_liquido(id) && !es_planta(id)
+    // Lo que decide la colision en el jar es `Tile.a(x,y,z)`: la caja entera
+    // para todo tile salvo aire, liquidos y plantas (clase l, que devuelve
+    // null). Las hojas (clase b) heredan la caja entera y por eso se chocan,
+    // aunque no tapen caras; el sapling (clase i, que hereda de l) NO la tiene
+    // y se atraviesa. El cristal tambien es solido. Solo flores, setas y
+    // saplings se atraviesan.
+    id != AIRE && !es_liquido(id) && !es_planta(id) && id != ARBUSTO
+}
+
+/// `Level.isSolidTile` del jar (`Tile.c()`): decide si un bloque tapa la cara
+/// del vecino. No es la colision: las hojas chocan pero no tapan caras, y el
+/// cristal y el sapling tampoco. El jar devuelve false en hojas (clase b),
+/// cristal (f), arbusto/plantas (l) y liquidos; el resto, true.
+pub fn solido_tile(id: u8) -> bool {
+    id != AIRE
+        && !es_liquido(id)
+        && !es_planta(id)
+        && id != HOJAS
+        && id != ARBUSTO
+        && id != CRISTAL
+        && id != LOSA_MITAD
 }
 
 /// Arena y grava caen: en 0.0.14a se asientan de golpe en el fondo de la
@@ -378,6 +398,21 @@ pub fn pintable_027(id: u8) -> bool {
         )
 }
 
+/// `Level.growTrees` del jar: en 0.28 el arbusto se seca sin apoyo o a
+/// oscuras; 0.29 lo desactiva en creativo (`d/a` pone growTrees = false) y
+/// entonces el tile sale antes de comprobar nada. Se fija al arrancar la
+/// version, como `tiles::usar_atlas_014`.
+static CRECEN_ARBOLES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub fn usar_crecimiento_arboles(activo: bool) {
+    CRECEN_ARBOLES.store(activo, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn crecen_arboles() -> bool {
+    CRECEN_ARBOLES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn bloquea_luz(id: u8) -> bool {
     // Bush y Leaves.blocksLight() devuelven false: dejan pasar la luz. En el
     // Java las hojas son `solid=false` y `blocksLight=false` (clase a.b). El
@@ -421,6 +456,9 @@ pub fn tick(nivel: &mut crate::legacy::level::Nivel, id: u8, x: i32, y: i32, z: 
             }
         }
         ARBUSTO => {
+            if !crecen_arboles() {
+                return;
+            }
             let abajo = nivel.get(x, y, z - 1);
             if !nivel.is_lit(x, y, z) || (abajo != TIERRA && abajo != CESPED) {
                 nivel.set(x, y, z, AIRE);
@@ -465,14 +503,21 @@ mod tests {
     }
 
     #[test]
-    fn las_hojas_y_el_arbusto_chocan_pero_no_tapan_la_luz() {
-        // Tile.a(x,y,z) devuelve la caja entera en las hojas (e -> b) y en el
-        // arbusto (m): se choca con los dos. blocksLight (b()) es false en las
-        // hojas, asi que la luz las atraviesa; el arbusto si la bloquea.
+    fn las_hojas_chocan_pero_no_tapan_las_caras_y_el_sapling_se_atraviesa() {
+        // Tile.a(x,y,z) devuelve la caja entera en las hojas (b): se choca con
+        // ellas, pero isSolidTile (c()) es false, asi que no tapan la cara del
+        // vecino. El sapling (i -> l) devuelve null en las dos: ni choca ni
+        // tapa. blocksLight (b()) es false en ambos.
         assert!(solido(HOJAS));
-        assert!(solido(ARBUSTO));
+        assert!(!solido_tile(HOJAS));
+        assert!(!solido(ARBUSTO));
+        assert!(!solido_tile(ARBUSTO));
         assert!(!bloquea_luz(HOJAS));
         assert!(!bloquea_luz(ARBUSTO));
+        // El cristal se choca pero tampoco tapa caras, como `f` en el jar.
+        assert!(solido(CRISTAL));
+        assert!(!solido_tile(CRISTAL));
+        assert!(solido_tile(PIEDRA));
         assert!(!solido(AIRE));
         assert!(!bloquea_luz(AIRE));
         // El agua y la lava de 0.0.12a se atraviesan y dejan pasar la luz.
@@ -639,5 +684,15 @@ mod tests {
         n.set(3, 3, 4, CHAMPINON_MARRON);
         tick(&mut n, CHAMPINON_MARRON, 3, 3, 4);
         assert_eq!(n.get(3, 3, 4), CHAMPINON_MARRON, "0.0.24 la admite en piedra");
+    }
+
+    #[test]
+    fn la_obsidiana_es_el_bloque_49() {
+        // k(49,37) de 0.28: textura 37 y la dureza de piedra con 10 s.
+        assert_eq!(OBSIDIANA, 49);
+        assert_eq!(textura(OBSIDIANA, 2), 37);
+        assert_eq!(dureza(OBSIDIANA), 200);
+        // 0.27 no la tiene: su paleta no la incluye.
+        assert!(!pintable_027(OBSIDIANA));
     }
 }

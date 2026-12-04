@@ -14,9 +14,9 @@ reconstruyeron desde la wiki porque su jar nunca se archivó.
 | Versión | Jar instalado | Estado |
 |---|---|---|
 | `0.27_SURVIVAL_TEST` | `c0.27_st` | portado (losas, TNT, araña, lluvia, partículas y alfa) |
-| `0.28` | `c0.28_01` | sin port |
-| `0.29` / `0.29_01` / `0.29_02` | `c0.29*` | sin port |
-| `0.30` (creative y survival) | `c0.30-c-1900`, `c0.30-s-1858`, `c0.30_01c` | sin port |
+| `0.28` | `c0.28_01` | portado (creativo, obsidiana y "Select block") |
+| `0.29` / `0.29_01` / `0.29_02` | `c0.29*` | portados (0.28 con `growTrees` off; los reuploads solo cambian la red) |
+| `0.30` (creative y survival) | `c0.30-c-1900`, `c0.30-s-1858`, `c0.30_01c` | portados: creativo 0.30-c/0.30_01c y Survival 0.30-s con ovejas y spawner |
 
 No hay jars instalados de `0.0.4a`–`0.0.8a` ni de `c0.0.26`: esas versiones no se pueden carear
 contra su código, así que no se tocan sin una fuente primaria.
@@ -50,6 +50,8 @@ TNT. Detalle y líneas en `docs/ANALISIS_0.27.md`. Todo se puede leer del jar, s
 
 1. **0.27_ST** primero: es la base de las demás y su delta está medido arriba. Los cubos nuevos
    ya están; siguen las losas, la TNT, la araña y las partículas.
-2. **0.28**, luego **0.29** (y sus dos builds) y por último **0.30** en sus dos modos.
+2. **0.28**, **0.29** y **0.30** ya están portados: las creativas (0.28_01, 0.29*, 0.30-c y
+   0.30_01c) y el Survival de 0.30-s con su spawner y sus ovejas. No queda ninguna build de la
+   familia Late Classic sin port.
 3. Cada paso: descompilar el jar, comparar clase a clase con la versión anterior, portar solo lo que
    cambie y añadir el bin, la entrada del launcher y la fila del README. Sin recortes ni añadidos.

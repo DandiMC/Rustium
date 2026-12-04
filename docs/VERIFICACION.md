@@ -30,11 +30,10 @@ La wiki documenta además que las flores **decayeran a oscuras**, que se llamaba
 
 6. **El movimiento de los mobs: corregido a medias.** El port aplicaba a `0.24`/`0.25` un "25 % más rápidos" multiplicando `xd` y `zd`, pero en esta entrega `zd` es la **vertical** (la `yd` del original): el ×1.25 reponía justo lo que la gravedad quitaba, así que los mobs se quedaban suspendidos y subían al saltar, y se los veía volar dando vueltas. Ahora el refuerzo solo toca `xd`/`yd` (horizontal) y solo con `e.on_ground`. Además los mobs aparecían a la altura del jugador (`z + 2.0`) y se los veía caer del cielo girando durante los primeros segundos: ahora se crean sobre la superficie de su columna (`altura_superficie`), tanto al empezar como al reaparecer. Medido con el arnés (900 fotogramas, semilla fija) antes y después: antes tres de seis mobs iban con `zd` positivo y hasta 2,7 bloques sobre el suelo; después el máximo es ~1,2 bloques, que es el vértice del salto vanilla, y ninguno gana altura.
 
-   **Lo que sigue sin ser del original:** `Fisica::ZOMBI_LEGACY` (salto 0,5 al 8 %, gravedad 0,08,
-   roce 0,7, giro con ruido 0,08) y el ×1,25 de velocidad son números del port. En el jar de 0.25 el
-   salto es `yd = 0.42` con probabilidad 0,01, el roce de suelo es 0,6, el giro es
-   `yRotA = (rand-0.5)*60` al 4 % con decaimiento 0,9 y no existe ningún refuerzo de velocidad
-   (`BasicAI.java:63-69,86-90`). El careo completo está en `docs/ANALISIS_0.25.md`, apartado 2.
+   **Estado:** ese `Fisica::ZOMBI_LEGACY` ya se sustituyó por `BasicAI`/`Mob.travel` del jar: salto
+   `yd = 0.42` al 1 %, roce de suelo 0,6, giro `yRotA = (rand-0.5)*60` al 4 % con decaimiento 0,9 y
+   sin refuerzo de velocidad (`BasicAI.java:63-69,86-90`). Solo queda en las builds preclásicas. El
+   careo completo está en `docs/ANALISIS_0.25.md`, apartado 2.
 
 ## 2. El alcance de construcción: corregido
 

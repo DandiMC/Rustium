@@ -183,7 +183,7 @@ fn construir_filtrado(
                     let nx = x as i32 + dx;
                     let ny = y as i32 + dy;
                     let nz = z as i32 + dz;
-                    if nivel.is_solid(nx, ny, nz) {
+                    if nivel.is_solid_tile(nx, ny, nz) {
                         let alto_vecino = tiles::altura(nivel.get(nx, ny, nz));
                         let oculta = match *cara {
                             // La cara de arriba solo queda tapada si esta a 1,0.
@@ -453,6 +453,21 @@ mod tests {
         assert!((verts[0].uv[1] - 0.0624375).abs() < 1e-6);
         assert!(verts.iter().any(|v| (v.uv[1] - 0.03121875).abs() < 1e-6));
         assert_eq!(indices.len() % 6, 0);
+    }
+
+    #[test]
+    fn las_hojas_dibujan_las_caras_entre_ellas() {
+        // El jar devuelve isSolidTile=false en hojas: dos hojas pegadas no se
+        // tapan. Se comprueban las 12 caras (6 por hoja), no las 10 que
+        // saldrian si el culling las tratase como piedra.
+        let mut n = Nivel::nuevo_vacio(0, 256, 256, 64);
+        n.blocks[0] = tiles::HOJAS;
+        n.blocks[1] = tiles::HOJAS; // (1, 0, 0)
+        n.light[0] = 15;
+        n.light[1] = 15;
+        let (_, i0) = construir(&n, 0, 0, 0);
+        let (_, i1) = construir(&n, 0, 0, 1);
+        assert_eq!(i0.len() + i1.len(), 12 * 6);
     }
 
     #[test]

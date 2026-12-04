@@ -109,10 +109,28 @@ impl Cube {
     // Cube.addBox del original. Coordenadas de modelo: x derecha, y arriba, z
     // hacia atras; luego se rotan y se escala todo junto.
     pub fn add_box(&mut self, x0: f32, y0: f32, z0: f32, w: i32, h: i32, d: i32, x_tex: f32, y_tex: f32) {
-        let (wf, hf, df) = (w as f32, h as f32, d as f32);
-        let x1 = x0 + wf;
-        let y1 = y0 + hf;
-        let z1 = z0 + df;
+        self.add_box_ext(x0, y0, z0, w as f32, h as f32, d as f32, 0.0, x_tex, y_tex);
+    }
+
+    /// ModelPart.addBox con `grow`: la caja crece hacia fuera sin tocar las UV,
+    /// que es lo que hace la lana de la oveja (0.6, 1.75 y 0.5).
+    pub fn add_box_inflado(
+        &mut self,
+        x0: f32, y0: f32, z0: f32,
+        w: i32, h: i32, d: i32,
+        grow: f32, x_tex: f32, y_tex: f32,
+    ) {
+        self.add_box_ext(x0, y0, z0, w as f32, h as f32, d as f32, grow, x_tex, y_tex);
+    }
+
+    fn add_box_ext(
+        &mut self,
+        x0: f32, y0: f32, z0: f32,
+        wf: f32, hf: f32, df: f32,
+        grow: f32, x_tex: f32, y_tex: f32,
+    ) {
+        let (x0, y0, z0) = (x0 - grow, y0 - grow, z0 - grow);
+        let (x1, y1, z1) = (x0 + wf + grow * 2.0, y0 + hf + grow * 2.0, z0 + df + grow * 2.0);
         let u0 = Vertex::new(x0, y0, z0, 0.0, 0.0);
         let u1 = Vertex::new(x1, y0, z0, 0.0, 8.0);
         let u2 = Vertex::new(x1, y1, z0, 8.0, 8.0);
@@ -353,6 +371,7 @@ pub enum TipoMob {
     Creeper,
     Cerdo,
     Arana,
+    Oveja,
 }
 
 pub struct Zombie {
@@ -376,6 +395,15 @@ pub struct Zombie {
     // Desplazamiento en texels de la piel de este tipo dentro de la tira de
     // pieles (0 para char.png, 64 para mob/zombie.png, etc.).
     pub piel: f32,
+    /// 0.30: la lana va en otra textura y con el modelo inflado.
+    pub piel_fur: f32,
+    pub has_fur: bool,
+    pub grazing: bool,
+    pub grazing_time: i32,
+    pub graze: f32,
+    pub graze_o: f32,
+    /// Cajas de la lana: cabeza, cuerpo y las cuatro patas, en ese orden.
+    pub fur: Vec<Cube>,
     // Giro fijo del cuerpo (el del cerdo va tumbado en el original).
     pub cuerpo_xr: f32,
     // --- Mob.tick del jar (0.24/0.25) ---
@@ -480,6 +508,13 @@ impl Zombie {
             speed: 1.0,
             rot_a: (randf() + 1.0) * 0.01,
             piel: 0.0,
+            piel_fur: 0.0,
+            has_fur: true,
+            grazing: false,
+            grazing_time: 0,
+            graze: 0.0,
+            graze_o: 0.0,
+            fur: Vec::new(),
             cuerpo_xr: 0.0,
             anim_step: 0.0,
             anim_step_o: 0.0,
@@ -542,6 +577,13 @@ impl Zombie {
                 z.damage = 6;
                 z.default_look_angle = 0.0;
             }
+            TipoMob::Oveja => {
+                // Sheep: QuadrupedMob, setSize(1.4, 1.72), heightOffset 1.72 y
+                // BasicAI con el runSpeed por defecto (0.7). Es pasiva.
+                z.run_speed = 0.7;
+                z.damage = 0;
+                z.default_look_angle = 0.0;
+            }
         }
         // Orden de la tira que empaqueta legacy/juego.rs: char.png, mob/zombie.png,
         // mob/skeleton.png, mob/creeper.png y mob/pig.png.
@@ -551,7 +593,9 @@ impl Zombie {
             TipoMob::Creeper => 192.0,
             TipoMob::Cerdo => 256.0,
             TipoMob::Arana => 320.0,
+            TipoMob::Oveja => 384.0,
         };
+        z.piel_fur = if tipo == TipoMob::Oveja { 448.0 } else { 0.0 };
         z.extra.clear();
         match tipo {
             TipoMob::Zombi => {}
@@ -636,6 +680,41 @@ impl Zombie {
                 // Spider(): heightOffset 0.72 y setSize(1.4, 0.9).
                 z.e.set_size(1.4, 0.9);
                 z.e.height_offset = 0.72;
+            }
+            TipoMob::Oveja => {
+                // a/a del jar: cabeza 6x6x8 en (0,6,-8), cuerpo 8x16x6 en
+                // (0,5,2) girado 90 grados y patas 4x12x4 en (12,7/-5).
+                z.head = caja(-3.0, -4.0, -6.0, 6, 6, 8, 0.0, 0.0);
+                z.head.set_pos(0.0, 6.0, -8.0);
+                z.body = caja(-4.0, -10.0, -7.0, 8, 16, 6, 28.0, 8.0);
+                z.body.set_pos(0.0, 5.0, 2.0);
+                z.cuerpo_xr = 90.0;
+                z.arm0.visible = false;
+                z.arm1.visible = false;
+                z.leg0.visible = false;
+                z.leg1.visible = false;
+                for (x, zz) in [(-3.0, 7.0), (3.0, 7.0), (-3.0, -5.0), (3.0, -5.0)] {
+                    let mut pata = caja(-2.0, 0.0, -2.0, 4, 12, 4, 0.0, 16.0);
+                    pata.set_pos(x, 12.0, zz);
+                    z.extra.push(pata);
+                }
+                // d del jar: la lana repite las piezas con grow 0.6, 1.75 y 0.5.
+                let mut fur_cabeza = Cube::new(0.0, 0.0);
+                fur_cabeza.add_box_inflado(-3.0, -4.0, -4.0, 6, 6, 6, 0.6, 0.0, 0.0);
+                fur_cabeza.set_pos(0.0, 6.0, -8.0);
+                z.fur.push(fur_cabeza);
+                let mut fur_cuerpo = Cube::new(28.0, 8.0);
+                fur_cuerpo.add_box_inflado(-4.0, -10.0, -7.0, 8, 16, 6, 1.75, 28.0, 8.0);
+                fur_cuerpo.set_pos(0.0, 5.0, 2.0);
+                z.fur.push(fur_cuerpo);
+                for (x, zz) in [(-3.0, 7.0), (3.0, 7.0), (-3.0, -5.0), (3.0, -5.0)] {
+                    let mut pata = Cube::new(0.0, 16.0);
+                    pata.add_box_inflado(-2.0, 0.0, -2.0, 4, 6, 4, 0.5, 0.0, 16.0);
+                    pata.set_pos(x, 12.0, zz);
+                    z.fur.push(pata);
+                }
+                z.e.set_size(1.4, 1.72);
+                z.e.height_offset = 1.72;
             }
         }
         z
@@ -726,6 +805,7 @@ impl Zombie {
         match self.tipo {
             TipoMob::Cerdo => 1.72,
             TipoMob::Arana => 0.72,
+            TipoMob::Oveja => 1.72,
             _ => 1.62,
         }
     }
@@ -879,6 +959,19 @@ impl Zombie {
             paso = -paso;
         }
         self.anim_step += paso;
+
+        // Sheep.aiStep: la cabeza baja 0.2 por tick mientras pasta y vuelve a
+        // subir al terminar. El modelo la desplaza 8 texels y 1 hacia delante.
+        if self.tipo == TipoMob::Oveja {
+            self.graze_o = self.graze;
+            self.graze = (self.graze + if self.grazing { 0.2 } else { -0.2 }).clamp(0.0, 1.0);
+            self.head.y = 6.0 + self.graze * 8.0;
+            self.head.z = -8.0 - self.graze;
+            if let Some(h) = self.fur.first_mut() {
+                h.y = 6.0 + self.graze * 8.0;
+                h.z = -8.0 - self.graze;
+            }
+        }
     }
 
     /// Entity.isFree: la caja movida no toca ningun bloque solido ni liquido.
@@ -989,13 +1082,32 @@ impl Zombie {
                     v.push((pata, (0.0, base_y[i] + dy[i], base_z[i] + dz[i])));
                 }
             }
+            TipoMob::Oveja => {
+                // a/a: cuadrupedo con la cabeza 6x6x8, el cuerpo girado 90
+                // grados y las cuatro patas de 12. La lana (d) repite las
+                // piezas infladas y se dibuja con su propia textura.
+                v.push((&self.head, cabeza));
+                v.push((&self.body, (self.cuerpo_xr, 0.0, 0.0)));
+                for (i, pata) in self.extra.iter().enumerate() {
+                    let fase = if i == 0 || i == 3 { 0.0 } else { pi };
+                    v.push((pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0)));
+                }
+                if self.has_fur && self.fur.len() >= 6 {
+                    v.push((&self.fur[0], cabeza));
+                    v.push((&self.fur[1], (self.cuerpo_xr, 0.0, 0.0)));
+                    for (i, pata) in self.fur[2..].iter().enumerate() {
+                        let fase = if i == 0 || i == 3 { 0.0 } else { pi };
+                        v.push((pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0)));
+                    }
+                }
+            }
         }
         v
     }
 
     /// Mob.render del jar: escala 0.0625, bob de -|cos(anim*0.6662)|*5*run-23,
     /// giro 180-yBodyRot y cabeza con yRot-yBodyRot.
-    pub fn vertices_survival(&self, a: f32, out: &mut Vec<[f32; 5]>) {
+    pub fn vertices_survival(&self, a: f32, brillo: f32, out: &mut Vec<[f32; 6]>) {
         let size = 0.0625f32;
         let ancho_piel = ANCHO_PIEL.load(Ordering::Relaxed) as f32;
         let lerp = |o: f32, n: f32| o + (n - o) * a;
@@ -1045,6 +1157,11 @@ impl Zombie {
             if !cube.visible {
                 continue;
             }
+            let piel = if self.fur.iter().any(|f| std::ptr::eq(f, *cube)) {
+                self.piel_fur
+            } else {
+                self.piel
+            };
             for poly in cube.polygons.iter() {
                 for idx in [0usize, 1, 2, 0, 2, 3] {
                     let v = poly.vertices[idx];
@@ -1070,8 +1187,9 @@ impl Zombie {
                         px + rx,
                         pz + su,
                         py + rd,
-                        (v.u + self.piel) / ancho_piel,
+                        (v.u + piel) / ancho_piel,
                         v.v / 32.0,
+                        brillo,
                     ]);
                 }
             }
@@ -1080,14 +1198,14 @@ impl Zombie {
 
     // Vertices (pos + uv) del modelo en coordenadas de mundo, con la animacion
     // del original y la interpolacion `a` entre el tick anterior y el actual.
-    pub fn vertices(&self, a: f32, out: &mut Vec<[f32; 5]>) {
+    pub fn vertices(&self, a: f32, out: &mut Vec<[f32; 6]>) {
         let time = (now_nanos() as f64 / 1.0e9) * 10.0 * self.speed as f64 + self.time_offs as f64;
         self.vertices_at(time, a, out);
     }
 
     /// Igual que `vertices`, pero con el tiempo de animacion fijado. Se usa en
     /// el arnes de careo para comparar la misma pose contra el original.
-    pub fn vertices_at(&self, time: f64, a: f32, out: &mut Vec<[f32; 5]>) {
+    pub fn vertices_at(&self, time: f64, a: f32, out: &mut Vec<[f32; 6]>) {
         // rd-132328 escala el modelo por 0.058333334; Mob.render del 0.25 usa
         // 0.0625 fijo para todos los tipos (Mob.java:221).
         let size = 0.058333334f32;
@@ -1151,7 +1269,7 @@ impl Zombie {
                     let su = -(my + yy) * size;
                     let rx = sx * cr + sd * sr;
                     let rd = -sx * sr + sd * cr;
-                    out.push([px + rx, pz + su, py + rd, (v.u + self.piel) / ancho_piel, v.v / 32.0]);
+                    out.push([px + rx, pz + su, py + rd, (v.u + self.piel) / ancho_piel, v.v / 32.0, 1.0]);
                 }
             }
         }
@@ -1194,6 +1312,16 @@ fn now_nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
 }
 
+/// Creeper.getBrightness del jar de 0.25: el brillo pulsa con la salud
+/// perdida (`Creeper.java:25-29`). A plena salud queda en 0.25; al morir
+/// oscila entre 0.5 y 1.0 con el tick. El jar lo multiplica ademas por la luz
+/// del bloque, que el port no aplica a ningun mob.
+pub fn brillo_creeper(salud: i32, tick: f32) -> f32 {
+    let perdida = ((20 - salud) as f32 / 20.0).clamp(0.0, 1.0);
+    let pulso = (tick.sin() * 0.5 + 0.5) * perdida * 0.5 + 0.25 + perdida * 0.25;
+    pulso.clamp(0.0, 1.0)
+}
+
 // Math.random() del original: basta con algo uniforme en [0,1).
 pub fn randf() -> f32 {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -1204,4 +1332,26 @@ pub fn randf() -> f32 {
     s ^= s << 5;
     SEED.store(s, Ordering::Relaxed);
     (s as f32) / (u32::MAX as f32)
+}
+
+#[cfg(test)]
+mod tests_brillo_creeper {
+    use super::brillo_creeper;
+
+    #[test]
+    fn el_brillo_del_creeper_sigue_al_jar() {
+        // A plena salud el jar deja el creeper a 0.25, sin pulso.
+        assert!((brillo_creeper(20, 0.0) - 0.25).abs() < 1e-6);
+        assert!((brillo_creeper(20, 2.4) - 0.25).abs() < 1e-6);
+        // Herido, el pulso sube y oscila con el tick.
+        let a = brillo_creeper(10, 0.0);
+        let b = brillo_creeper(10, 1.6);
+        assert!((0.25..=1.0).contains(&a));
+        assert!((0.25..=1.0).contains(&b));
+        assert!((a - b).abs() > 1e-3);
+        // A cero (o menos) de salud, el suelo del pulso es 0.5.
+        assert!(brillo_creeper(0, 0.0) >= 0.5);
+        assert!(brillo_creeper(-5, 0.0) >= 0.5);
+        assert!(brillo_creeper(-5, 0.0) <= 1.0);
+    }
 }

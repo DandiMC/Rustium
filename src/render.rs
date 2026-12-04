@@ -292,17 +292,24 @@ struct MU {
 @group(0) @binding(0) var<uniform> u: MU;
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
-struct VIn { @location(0) p: vec3<f32>, @location(1) uv: vec2<f32> };
+struct VIn {
+    @location(0) p: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    // Creeper.getBrightness del jar: glColor3f con su pulso por salud.
+    @location(2) shade: f32,
+};
 struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) fogz: f32,
+    @location(2) shade: f32,
 };
 @vertex fn vs(v: VIn) -> VOut {
     var o: VOut;
     o.clip = u.view_proj * vec4<f32>(v.p, 1.0);
     o.uv = v.uv;
     o.fogz = o.clip.w;
+    o.shade = v.shade;
     return o;
 }
 @fragment fn fs(v: VOut) -> @location(0) vec4<f32> {
@@ -314,11 +321,16 @@ struct VOut {
 // escribir profundidad. El alfa 0.75 va en el color del fragmento y el
 // factor SrcAlpha lo usa para atenuar el blanco que se suma.
 @fragment fn fs_brillo(v: VOut) -> @location(0) vec4<f32> {
-    let c = sample_fog(v);
+    // Mob.render fija glColor4f(1,1,1,0.75) para el destello: el pulso del
+    // creeper no tiñe este segundo pase.
+    let c = sample_fog_tint(v, 1.0);
     return vec4<f32>(c, 0.75);
 }
 fn sample_fog(v: VOut) -> vec3<f32> {
-    let c = sample_textura(v);
+    return sample_fog_tint(v, v.shade);
+}
+fn sample_fog_tint(v: VOut, tint: f32) -> vec3<f32> {
+    let c = sample_textura(v) * tint;
     let dist = max(v.fogz, 0.0);
     var fog = 1.0 - exp(-dist * dist * u.fog_density * u.fog_density);
     if (u.fog_exp > 0.5) {
@@ -1898,12 +1910,12 @@ const INV_ANCHO: f32 = INV_COLS as f32 * INV_PASO;
 const INV_ALTO: f32 = INV_ROWS as f32 * INV_PASO;
 const INV_Y: f32 = 52.0;
 
-fn hud_inventario_vertices(ids: &[u8], width: u32, height: u32) -> Vec<Vertex> {
+fn hud_inventario_vertices(ids: &[u8], width: u32, height: u32, filas: usize) -> Vec<Vertex> {
     let sh = 240.0f32;
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     let x0 = (sw - INV_ANCHO) / 2.0;
-    let mut out = Vec::with_capacity(ids.len().min(INV_COLS * INV_ROWS) * HUD_VERTS);
-    for (i, id) in ids.iter().take(INV_COLS * INV_ROWS).enumerate() {
+    let mut out = Vec::with_capacity(ids.len().min(INV_COLS * filas) * HUD_VERTS);
+    for (i, id) in ids.iter().take(INV_COLS * filas).enumerate() {
         let col = (i % INV_COLS) as f32;
         let row = (i / INV_COLS) as f32;
         let cx = x0 + 11.0 + col * INV_PASO;
@@ -2068,6 +2080,8 @@ pub struct Renderer {
     pub inventario: Vec<u8>,
     pub inventario_sel: usize,
     pub inventario_visible: bool,
+    /// Filas de la rejilla: 4 en 0.0.20a y 5 en 0.28/0.29 (41 bloques).
+    pub inventario_filas: usize,
     /// 0.0.21a pinta el inventario con fondo gris en vez del panel oscuro.
     pub inventario_gris: bool,
     pub hud_uniform: wgpu::Buffer,
@@ -3244,7 +3258,7 @@ impl Renderer {
             layout: &model_bgl,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: fog_uniform.as_entire_binding() }],
         });
-        // 100 zombis x 6 cajas x 6 caras x 6 verticess = 21600 vertices de 5 floats
+        // 100 zombis x 6 cajas x 6 caras x 6 verticess = 21600 vertices de 6 floats
         let model_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("model vbuf"),
             size: 4 * 1024 * 1024,
@@ -3263,11 +3277,12 @@ impl Renderer {
                 entry_point: Some("vs"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 20,
+                    array_stride: 24,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &[
                         wgpu::VertexAttribute { offset: 0, shader_location: 0, format: wgpu::VertexFormat::Float32x3 },
                         wgpu::VertexAttribute { offset: 12, shader_location: 1, format: wgpu::VertexFormat::Float32x2 },
+                        wgpu::VertexAttribute { offset: 20, shader_location: 2, format: wgpu::VertexFormat::Float32 },
                     ],
                 }],
             },
@@ -3313,11 +3328,12 @@ impl Renderer {
                 entry_point: Some("vs"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 20,
+                    array_stride: 24,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &[
                         wgpu::VertexAttribute { offset: 0, shader_location: 0, format: wgpu::VertexFormat::Float32x3 },
                         wgpu::VertexAttribute { offset: 12, shader_location: 1, format: wgpu::VertexFormat::Float32x2 },
+                        wgpu::VertexAttribute { offset: 20, shader_location: 2, format: wgpu::VertexFormat::Float32 },
                     ],
                 }],
             },
@@ -3893,6 +3909,7 @@ impl Renderer {
             inventario: Vec::new(),
             inventario_sel: 0,
             inventario_visible: false,
+            inventario_filas: INV_ROWS,
             inventario_gris: false,
             hud_uniform,
             hud_bg,
@@ -4145,10 +4162,17 @@ impl Renderer {
     /// 0.0.20a: inventario de bloques. La rejilla es de 9x4 y se navega con
     /// las flechas y Enter; B lo abre y lo cierra.
     pub fn set_inventario(&mut self, ids: &[u8], sel: usize, visible: bool) {
+        let tope = INV_COLS * self.inventario_filas;
         self.inventario.clear();
-        self.inventario.extend_from_slice(&ids[..ids.len().min(36)]);
-        self.inventario_sel = sel.min(35);
+        self.inventario.extend_from_slice(&ids[..ids.len().min(tope)]);
+        self.inventario_sel = sel.min(tope - 1);
         self.inventario_visible = visible;
+    }
+
+    /// Filas de la rejilla del inventario. 0.28/0.29 tienen 41 bloques y usan
+    /// cinco filas; el resto sigue con las cuatro de 0.0.20a.
+    pub fn set_inventario_filas(&mut self, filas: usize) {
+        self.inventario_filas = filas.clamp(1, 6);
     }
 
     // Particulas: reescribe el buffer persistente. Los indices ya estan
@@ -4201,7 +4225,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn render(&mut self, eye: [f32; 3], yaw: f32, pitch: f32, roll: f32, hit: Option<((i32, i32, i32), (i32, i32, i32))>, fps: Option<u32>, modelos: &[[f32; 5]], modelos_fondo: &[[f32; 5]], modelos_brillo: &[[f32; 5]], modelos_brillo_fondo: &[[f32; 5]]) {
+    pub fn render(&mut self, eye: [f32; 3], yaw: f32, pitch: f32, roll: f32, hit: Option<((i32, i32, i32), (i32, i32, i32))>, fps: Option<u32>, modelos: &[[f32; 6]], modelos_fondo: &[[f32; 6]], modelos_brillo: &[[f32; 6]], modelos_brillo_fondo: &[[f32; 6]]) {
         // El original hace glTranslatef(0,0,-0.3) antes de rotar. Eso NO adelanta
         // la camara: la deja 0.3 bloques DETRAS del ojo (con yaw 0, en +z). Se
         // comprobo moviendo la camara del Java 0.6 y viendo que el zombi coincide
@@ -4548,8 +4572,9 @@ impl Renderer {
                 [0.16, 0.16, 0.18, 0.90]
             };
             ui_rect(&mut ui_verts, 0.0, 0.0, self.config.width as f32, self.config.height as f32, [0.0, 0.0, 0.0, 0.55], self.config.width, self.config.height);
-            ui_rect(&mut ui_verts, (x0 - 4.0) * esc, (INV_Y - 4.0) * esc, (INV_ANCHO + 8.0) * esc, (INV_ALTO + 8.0) * esc, panel, self.config.width, self.config.height);
-            for i in 0..INV_COLS * INV_ROWS {
+            let alto = self.inventario_filas as f32 * INV_PASO;
+            ui_rect(&mut ui_verts, (x0 - 4.0) * esc, (INV_Y - 4.0) * esc, (INV_ANCHO + 8.0) * esc, (alto + 8.0) * esc, panel, self.config.width, self.config.height);
+            for i in 0..INV_COLS * self.inventario_filas {
                 let col = (i % INV_COLS) as f32;
                 let row = (i / INV_COLS) as f32;
                 let sx = x0 + col * INV_PASO;
@@ -4703,7 +4728,12 @@ impl Renderer {
             ));
         }
         if self.inventario_visible && !self.inventario.is_empty() {
-            hud_verts.extend(hud_inventario_vertices(&self.inventario, self.config.width, self.config.height));
+            hud_verts.extend(hud_inventario_vertices(
+                &self.inventario,
+                self.config.width,
+                self.config.height,
+                self.inventario_filas,
+            ));
         }
         let hud_count = if !hud_verts.is_empty() && hud_verts.len() <= HUD_VERTS * 48 {
             self.queue.write_buffer(&self.hud_vbuf, 0, unsafe {
@@ -4719,7 +4749,7 @@ impl Renderer {
         // Modelos: los claros van antes de la capa 1 y los oscuros dentro de
         // ella, como el bucle de zombis del original. Los dos comparten buffer
         // de vertices; el uniform de los oscuros es el mismo de la niebla.
-        let max_verts = 4 * 1024 * 1024 / 20;
+        let max_verts = 4 * 1024 * 1024 / 24;
         let lit_n = modelos.len().min(max_verts);
         let fondo_n = modelos_fondo.len().min(max_verts - lit_n);
         // Destellos de dano: los claros se dibujan tras la lista clara y los
@@ -4728,28 +4758,28 @@ impl Renderer {
         let brillo_fondo_n = modelos_brillo_fondo
             .len()
             .min(max_verts - lit_n - fondo_n - brillo_n);
-        let off_fondo = lit_n * 20;
-        let off_brillo = (lit_n + fondo_n) * 20;
-        let off_brillo_fondo = (lit_n + fondo_n + brillo_n) * 20;
+        let off_fondo = lit_n * 24;
+        let off_brillo = (lit_n + fondo_n) * 24;
+        let off_brillo_fondo = (lit_n + fondo_n + brillo_n) * 24;
         if self.model_bg.is_some() && lit_n + fondo_n + brillo_n + brillo_fondo_n > 0 {
             if lit_n > 0 {
                 self.queue.write_buffer(&self.model_vbuf, 0, unsafe {
-                    std::slice::from_raw_parts(modelos.as_ptr() as *const u8, lit_n * 5 * 4)
+                    std::slice::from_raw_parts(modelos.as_ptr() as *const u8, lit_n * 6 * 4)
                 });
             }
             if fondo_n > 0 {
                 self.queue.write_buffer(&self.model_vbuf, off_fondo as u64, unsafe {
-                    std::slice::from_raw_parts(modelos_fondo.as_ptr() as *const u8, fondo_n * 5 * 4)
+                    std::slice::from_raw_parts(modelos_fondo.as_ptr() as *const u8, fondo_n * 6 * 4)
                 });
             }
             if brillo_n > 0 {
                 self.queue.write_buffer(&self.model_vbuf, off_brillo as u64, unsafe {
-                    std::slice::from_raw_parts(modelos_brillo.as_ptr() as *const u8, brillo_n * 5 * 4)
+                    std::slice::from_raw_parts(modelos_brillo.as_ptr() as *const u8, brillo_n * 6 * 4)
                 });
             }
             if brillo_fondo_n > 0 {
                 self.queue.write_buffer(&self.model_vbuf, off_brillo_fondo as u64, unsafe {
-                    std::slice::from_raw_parts(modelos_brillo_fondo.as_ptr() as *const u8, brillo_fondo_n * 5 * 4)
+                    std::slice::from_raw_parts(modelos_brillo_fondo.as_ptr() as *const u8, brillo_fondo_n * 6 * 4)
                 });
             }
             let mu = Uniforms {
@@ -5736,6 +5766,14 @@ fn id_de_jar(version: &str) -> &str {
         "0.24_SURVIVAL_TEST" => "c0.24_st_03",
         "0.25_SURVIVAL_TEST" => "c0.25_05_st",
         "0.27_SURVIVAL_TEST" => "c0.27_st",
+        // Late Classic: el launcher de Mojang guarda la carpeta con la c.
+        "0.28_01" => "c0.28_01",
+        "0.29" => "c0.29",
+        "0.29_01" => "c0.29_01",
+        "0.29_02" => "c0.29_02",
+        "0.30-c" => "c0.30-c-1900",
+        "0.30-s" => "c0.30-s-1858",
+        "0.30_01c" => "c0.30_01c",
         "c0.0.15a" | "c0.0.15a_01" | "c0.0.15a_02" => "c0.0.15a-05311904",
         "c0.0.16a" | "c0.0.16a_02" => "c0.0.16a_02-081047",
         "c0.0.17a" => "c0.0.17a-2014",

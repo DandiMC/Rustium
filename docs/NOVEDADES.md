@@ -3,6 +3,27 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
+## 0.4.6
+
+**La 0.25 se acerca al jar y las Late Classic entran en el instalador.** Cuatro
+arreglos sobre la 0.25 y el cierre de 0.28-0.30, con 47 binarios en total:
+
+- **Hojas y sapling**: el sapling ya no es solido (se puede atravesar y no tapa
+  el mundo como un bloque), y las hojas, aunque chocan, ya no se recortan entre
+  si: se ven todas sus caras, sin agujeros ni XRAY en el dosel.
+- **Spawner**: la 0.25/0.27 ya no usa la corona de seis mobs del port. Usa el
+  `maybeSpawnMobs` del jar limpio: 4 tipos (5 en 0.27, con la arana), `vol/800`
+  intentos al generar el mundo, 16 % por tick con tope de 320, descarte de
+  solidos/liquidos/luz y la misma secuencia del `Random`, incluidos los
+  `nextInt(1)`. Al cargar un mundo guardado no se vuelve a sembrar.
+- **F3**: la linea `N fps, N chunk updates` va donde el jar (debajo del titulo)
+  y F3 la enciende y apaga entera; el titulo de version sigue visible. Se quito
+  el overlay `FPS N` duplicado.
+- **0.28-0.30**: la 0.28_01, la 0.29/0.29_01/0.29_02, la 0.30-c, la 0.30-s y
+  la 0.30_01c entran en el instalador; la 0.30-s conserva el spawner de seis
+  tipos y la oveja. La pantalla Select block de 0.28-0.30 sigue siendo la rejilla
+  9x5 del port, no la pantalla 3D exacta.
+
 ## 0.4.5
 
 **La pagina de Play se rediseña.** Deja de repetir datos y pasa a un hero grande
@@ -49,9 +70,9 @@ guardado en vez de regenerar el terreno:
   regeneraba el terreno y el mundo cargado salia a oscuras.
 - **Borde**: una pared invisible en los cuatro lados, fuera del mundo, para que
   no se pueda cruzar la bedrock decorativa del borde y caer al vacio.
-- **Mobs**: aparecen solos cada pocos segundos sobre cesped o tierra, a cierta
-  distancia del jugador y con un tope de 12 (16 en la 0.27). El jar de 0.24/0.25
-  deja `maybeSpawnMobs` vacio, asi que esto es un anadido del port.
+- **Mobs**: el spawner es el `maybeSpawnMobs` del jar limpio: 4 tipos (5 en la
+  0.27), `vol/800` intentos al generar y 16 % por tick con tope de 320. Ya no
+  hay corona de seis mobs ni siembra al cargar un mundo.
 - **Dano**: el mob herido se redibuja en un segundo pase aditivo durante los 10
   primeros ticks de invulnerabilidad, como `invulnerableTime` en el jar.
 - **Balanceo**: el paso guarda su foto por tick, asi que el mob deja de temblar

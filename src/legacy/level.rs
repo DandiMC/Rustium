@@ -1055,6 +1055,12 @@ impl Nivel {
         tiles::solido(self.get(x, y, z))
     }
 
+    /// Level.isSolidTile: culling de caras, no colision. Las hojas, el cristal
+    /// y el sapling devuelven false aunque el jugador choque con las hojas.
+    pub fn is_solid_tile(&self, x: i32, y: i32, z: i32) -> bool {
+        tiles::solido_tile(self.get(x, y, z))
+    }
+
     /// Level.containsLiquid del jar aplicado a una caja: recorre las celdas
     /// que toca y dice si hay agua y/o lava. Lo usan isInWater/isInLava (la
     /// caja encogida 0.4 por arriba y abajo) y la salida del agua.
@@ -1429,7 +1435,9 @@ impl Nivel {
             self.fondo = fondo;
             self.blocks = blocks;
             // La luz no se guarda en level.dat: se recalcula como al generar, o
-            // el mundo cargado saldria a oscuras.
+            // el mundo cargado saldria a oscuras. El mapa se redimensiona antes
+            // porque el Nivel que carga pudo crearse con otro tamano.
+            self.light = vec![0; ancho * alto];
             self.calc_light(0, 0, ancho, alto);
             self.nombre = nombre;
             self.creador = creador;

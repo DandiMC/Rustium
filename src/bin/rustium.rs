@@ -134,10 +134,17 @@ enum GameVersion {
     C0024,
     C0025,
     C0027,
+    C0028,
+    C0029,
+    C0029_01,
+    C0029_02,
+    C0030C,
+    C0030S,
+    C0030_01C,
 }
 
 impl GameVersion {
-    const ALL: [GameVersion; 40] = [
+    const ALL: [GameVersion; 47] = [
         GameVersion::Rd131655,
         GameVersion::Rd132211,
         GameVersion::Rd132328,
@@ -178,6 +185,13 @@ impl GameVersion {
         GameVersion::C0024,
         GameVersion::C0025,
         GameVersion::C0027,
+        GameVersion::C0028,
+        GameVersion::C0029,
+        GameVersion::C0029_01,
+        GameVersion::C0029_02,
+        GameVersion::C0030C,
+        GameVersion::C0030S,
+        GameVersion::C0030_01C,
     ];
 
     /// The build name, as the original version is called everywhere else.
@@ -223,6 +237,13 @@ impl GameVersion {
             GameVersion::C0024 => "0.24_SURVIVAL_TEST",
             GameVersion::C0025 => "0.25_SURVIVAL_TEST",
             GameVersion::C0027 => "0.27_SURVIVAL_TEST",
+            GameVersion::C0028 => "0.28_01",
+            GameVersion::C0029 => "0.29",
+            GameVersion::C0029_01 => "0.29_01",
+            GameVersion::C0029_02 => "0.29_02",
+            GameVersion::C0030C => "0.30-c",
+            GameVersion::C0030S => "0.30-s",
+            GameVersion::C0030_01C => "0.30_01c",
         }
     }
 
@@ -415,6 +436,27 @@ impl GameVersion {
             GameVersion::C0027 => {
                 if win { "classic027.exe" } else { "classic027" }
             }
+            GameVersion::C0028 => {
+                if win { "classic028.exe" } else { "classic028" }
+            }
+            GameVersion::C0029 => {
+                if win { "classic029.exe" } else { "classic029" }
+            }
+            GameVersion::C0029_01 => {
+                if win { "classic02901.exe" } else { "classic02901" }
+            }
+            GameVersion::C0029_02 => {
+                if win { "classic02902.exe" } else { "classic02902" }
+            }
+            GameVersion::C0030C => {
+                if win { "classic030c.exe" } else { "classic030c" }
+            }
+            GameVersion::C0030S => {
+                if win { "classic030s.exe" } else { "classic030s" }
+            }
+            GameVersion::C0030_01C => {
+                if win { "classic03001c.exe" } else { "classic03001c" }
+            }
         }
     }
 
@@ -440,11 +482,11 @@ fn version_display(v: GameVersion) -> String {
 /// Survival son las familias reconstruidas y aproximadas.
 fn beta_note(l: Lang) -> &'static str {
     match l {
-        Lang::En => "Classic and 0.25 are BETA: reconstructions with textures, physics, AI, sound and UI that can differ from 2009. The six pre-classic builds, 0.24 and 0.27 are not in beta: the pre-classics are the 1:1 block already compared, 0.24 keeps its older status, and 0.27's slabs, TNT, spider, rain, particles and blink are ported from its jar. 0.25 is beta again: its steps, mob aim, saving and menu toggles are still reconstructed.",
-        Lang::Es => "Classic y la 0.25 están en BETA: reconstrucciones con texturas, físicas, IA, sonido e interfaz que pueden diferir de 2009. Las seis preclásicas, la 0.24 y la 0.27 no están en beta: las primeras son el bloque 1:1 ya careado, la 0.24 conserva su estado anterior y la 0.27 tiene portadas del jar sus losas, TNT, araña, lluvia, partículas y parpadeo. La 0.25 vuelve a beta: sus pasos, puntería de mobs, guardado y toggles del menú siguen siendo reconstruidos.",
-        Lang::Pt => "Classic e a 0.25 estão em BETA: reconstruções com texturas, física, IA, som e interface que podem diferir de 2009. As seis pré-clássicas, a 0.24 e a 0.27 não estão em beta: as primeiras são o bloco 1:1 já comparado, a 0.24 mantém o estado anterior e a 0.27 tem portadas do jar as suas lajes, TNT, aranha, chuva, partículas e piscar. A 0.25 volta a beta: os seus passos, pontaria dos mobs, gravação e toggles do menu continuam reconstruídos.",
-        Lang::Fr => "Classic et la 0.25 sont en BÊTA : des reconstructions avec des textures, une physique, une IA, un son et une interface qui peuvent différer de 2009. Les six pré-classiques, la 0.24 et la 0.27 ne sont pas en bêta : les premières sont le bloc 1:1 déjà comparé, la 0.24 garde son ancien statut, et la 0.27 a ses dalles, TNT, araignée, pluie, particules et clignotement portés depuis son jar. La 0.25 repasse en bêta : ses pas, la visée des mobs, la sauvegarde et les toggles du menu restent reconstruits.",
-        Lang::De => "Classic und 0.25 sind BETA: Rekonstruktionen mit Texturen, Physik, KI, Sound und UI, die von 2009 abweichen können. Die sechs Pre-Classic-Builds, 0.24 und 0.27 sind nicht in Beta: Erstere sind der bereits geprüfte 1:1-Block, 0.24 behält seinen älteren Status, und 0.27 hat Platten, TNT, Spinne, Regen, Partikel und Blinken aus seinem Jar portiert. 0.25 ist wieder Beta: Schritte, Mob-Zielen, Speichern und Menü-Toggles bleiben rekonstruiert.",
+        Lang::En => "Classic and 0.25 are BETA: reconstructions with textures, physics, AI, sound and UI that can differ from 2009. The six pre-classic builds, 0.24 and 0.27 are not in beta: the pre-classics are the 1:1 block already compared, 0.24 keeps its older status, and 0.27's slabs, TNT, spider, rain, particles and blink are ported from its jar. 0.25 is beta again: its steps, mob aim, saving and menu toggles are still reconstructed. The 0.28-0.30 builds are beta too: their creative mode is ported from the jar, 0.30-s adds the jar's sheep and spawner, and the block grid is the port's UI.",
+        Lang::Es => "Classic y la 0.25 están en BETA: reconstrucciones con texturas, físicas, IA, sonido e interfaz que pueden diferir de 2009. Las seis preclásicas, la 0.24 y la 0.27 no están en beta: las primeras son el bloque 1:1 ya careado, la 0.24 conserva su estado anterior y la 0.27 tiene portadas del jar sus losas, TNT, araña, lluvia, partículas y parpadeo. La 0.25 vuelve a beta: sus pasos, puntería de mobs, guardado y toggles del menú siguen siendo reconstruidos. Las builds 0.28-0.30 también están en beta: su modo creativo está portado del jar, la 0.30-s añade la oveja y el spawner del jar, y la rejilla de bloques es la interfaz del port.",
+        Lang::Pt => "Classic e a 0.25 estão em BETA: reconstruções com texturas, física, IA, som e interface que podem diferir de 2009. As seis pré-clássicas, a 0.24 e a 0.27 não estão em beta: as primeiras são o bloco 1:1 já comparado, a 0.24 mantém o estado anterior e a 0.27 tem portadas do jar as suas lajes, TNT, aranha, chuva, partículas e piscar. A 0.25 volta a beta: os seus passos, pontaria dos mobs, gravação e toggles do menu continuam reconstruídos. As builds 0.28-0.30 também estão em beta: o seu modo criativo está portado, a 0.30-s acrescenta a ovelha e o spawner do jar, e a grelha de blocos é a interface do port.",
+        Lang::Fr => "Classic et la 0.25 sont en BÊTA : des reconstructions avec des textures, une physique, une IA, un son et une interface qui peuvent différer de 2009. Les six pré-classiques, la 0.24 et la 0.27 ne sont pas en bêta : les premières sont le bloc 1:1 déjà comparé, la 0.24 garde son ancien statut, et la 0.27 a ses dalles, TNT, araignée, pluie, particules et clignotement portés depuis son jar. La 0.25 repasse en bêta : ses pas, la visée des mobs, la sauvegarde et les toggles du menu restent reconstruits. Les versions 0.28-0.30 sont aussi en bêta : leur mode créatif est porté, la 0.30-s ajoute le mouton et le spawner du jar, et la grille de blocs est l'interface du port.",
+        Lang::De => "Classic und 0.25 sind BETA: Rekonstruktionen mit Texturen, Physik, KI, Sound und UI, die von 2009 abweichen können. Die sechs Pre-Classic-Builds, 0.24 und 0.27 sind nicht in Beta: Erstere sind der bereits geprüfte 1:1-Block, 0.24 behält seinen älteren Status, und 0.27 hat Platten, TNT, Spinne, Regen, Partikel und Blinken aus seinem Jar portiert. 0.25 ist wieder Beta: Schritte, Mob-Zielen, Speichern und Menü-Toggles bleiben rekonstruiert. Die Builds 0.28-0.30 sind ebenfalls Beta: ihr Kreativmodus ist portiert, 0.30-s ergänzt das Schaf und den Spawner aus dem Jar, und das Blockraster ist die UI des Ports.",
     }
 }
 
@@ -3780,6 +3822,14 @@ fn version_file_ids(game: GameVersion) -> Vec<&'static str> {
         GameVersion::C0025 => ids.push("c0.25_05_st"),
         // 0.27 SURVIVAL TEST se publico como c0.27_st.
         GameVersion::C0027 => ids.push("c0.27_st"),
+        // Late Classic: la carpeta del launcher de Mojang lleva la c delante.
+        GameVersion::C0028 => ids.push("c0.28_01"),
+        GameVersion::C0029 => ids.push("c0.29"),
+        GameVersion::C0029_01 => ids.push("c0.29_01"),
+        GameVersion::C0029_02 => ids.push("c0.29_02"),
+        GameVersion::C0030C => ids.push("c0.30-c-1900"),
+        GameVersion::C0030S => ids.push("c0.30-s-1858"),
+        GameVersion::C0030_01C => ids.push("c0.30_01c"),
         // Reuploads instalados por el launcher de Mojang. El juego ya usaba
         // estos jars, pero el punto de "textura original" solo miraba el id
         // canonico y decia "reemplazo" aunque el PNG fuese el de 2009.

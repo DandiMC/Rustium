@@ -10,7 +10,7 @@ y, si no hay ninguna, dibuja las suyas.
 
 *[Read in English](README.md)*
 
-> **Aviso: port experimental y beta.** Las seis preclásicas (rd-131655 a rd-161348) son el bloque 1:1 ya careado contra el original, y el launcher no las marca como beta. Classic está en beta: las marcadas **REC** se reconstruyeron desde la wiki y todas usan el motor del port, así que hay geometría, física, IA, sonido e interfaz inventados o simplificados. La 0.24 no está en beta; **la 0.25 vuelve a beta**: sus modelos, IA, HUD, minado, cielo y peleas entre mobs se auditaron contra el jar de 0.25, pero sus pasos, la puntería de los mobs, el guardado de nivel y los toggles del menú siguen siendo reconstrucciones, y el port añade además el spawn de seis mobs. **La 0.27 ya no está en beta**: sus losas, su TNT, su araña, la lluvia, las partículas nuevas y el parpadeo de la TNT salen del jar; solo la paleta con B es una ayuda de pruebas. Las texturas de bloque no están redibujadas: se leen del `terrain.png` del jar de cada versión, así que una build sin su jar instalado cae en un atlas prestado o de reemplazo. Usa las builds beta para probar y comparar, no como referencia del original. La auditoría honesta, build por build, está en **[docs/COMPARACION.md](docs/COMPARACION.md)**.
+> **Aviso: port experimental y beta.** Las seis preclásicas (rd-131655 a rd-161348) son el bloque 1:1 ya careado contra el original, y el launcher no las marca como beta. Classic, la 0.25 y las Late Classic 0.28-0.30 están en beta: las marcadas **REC** se reconstruyeron desde la wiki y todas usan el motor del port, así que hay geometría, física, IA, sonido e interfaz inventados o simplificados. La 0.24 no está en beta; **la 0.25 vuelve a beta**: sus modelos, IA, HUD, minado, cielo y peleas entre mobs se auditaron contra el jar de 0.25, pero sus pasos, la puntería de los mobs, el guardado de nivel y los toggles del menú siguen siendo reconstrucciones, y su spawner de mobs ya es el del jar (4 tipos; 5 en 0.27 con la araña). **La 0.27 ya no está en beta**: sus losas, su TNT, su araña, la lluvia, las partículas nuevas y el parpadeo de la TNT salen del jar; solo la paleta con B es una ayuda de pruebas. Las texturas de bloque no están redibujadas: se leen del `terrain.png` del jar de cada versión, así que una build sin su jar instalado cae en un atlas prestado o de reemplazo. Usa las builds beta para probar y comparar, no como referencia del original. La auditoría honesta, build por build, está en **[docs/COMPARACION.md](docs/COMPARACION.md)**.
 
 ## Cómo es
 
@@ -26,7 +26,7 @@ y, si no hay ninguna, dibuja las suyas.
 
 ## Para jugar
 
-Solo hace falta **el instalador**: `Rustium-0.4.5-setup.exe`.
+Solo hace falta **el instalador**: `Rustium-0.4.6-setup.exe`.
 
 - Nada más. No hay que instalar Rust, ni Java, ni el launcher oficial, ni una cuenta.
 - Se instala por usuario en `%LOCALAPPDATA%\Rustium`, sin permisos de administrador.
@@ -37,8 +37,8 @@ Solo hace falta **el instalador**: `Rustium-0.4.5-setup.exe`.
 
 ## Las versiones
 
-El selector encima de «Jugar» arranca cualquiera de las cuarenta versiones (las seis
-pre-clásicas, las cuatro alpha privadas y las veinte primeras Classic). **Las seis preclásicas son el bloque 1:1 y no llevan BETA ni REC**; la 0.24 y la 0.27 tampoco. Classic y la 0.25 están en beta, y entre esas las que no conservan su jar original llevan además **REC**:
+El selector encima de «Jugar» arranca cualquiera de las cuarenta y siete versiones (las seis
+pre-clásicas, las cuatro alpha privadas y las veinte primeras Classic). **Las seis preclásicas son el bloque 1:1 y no llevan BETA ni REC**; la 0.24 y la 0.27 tampoco. Classic, la 0.25 y las Late Classic 0.28-0.30 están en beta, y entre esas las que no conservan su jar original llevan además **REC**:
 
 | versión | qué trae |
 |---|---|
@@ -82,6 +82,13 @@ pre-clásicas, las cuatro alpha privadas y las veinte primeras Classic). **Las s
 | 0.24_SURVIVAL_TEST | modo supervivencia: 20 de salud, 20 flechas con Tab, creepers, cerdos, esqueletos y zombis, drops de bloques y mobs, puntuación y muerte sin reaparición |
 | 0.25_SURVIVAL_TEST | mundos guardados, mobs más rápidos y con más alcance, reaparición de mobs, monstruos que se pelean, flechas moradas de esqueleto, cerdos que sueltan setas y puntuación siempre en pantalla |
 | 0.27_SURVIVAL_TEST | losas de media altura que se apilan en dobles, TNT con mecha de 40 ticks y parpadeo, explosión en cadena, lluvia, partículas nuevas, araña con su modelo de ocho patas y JumpAttackAI, y los bloques 42/45/47/48 |
+| 0.28_01 | el modo creativo del jar: obsidiana (id 49), pantalla Select block con los 44 bloques, clic izquierdo quita y derecho pone, alcance 5, sin corazones ni puntuación, y la barra arranca con los nueve primeros bloques del registro |
+| 0.29 | 0.28_01 con `growTrees` desactivado: el arbusto ya no se seca; más los arreglos de ángulo del multijugador |
+| 0.29_01 | reupload de 0.29: nombres de jugadores, construir a través de jugadores y lluvia conmutable en creativo |
+| 0.29_02 | reupload de 0.29: arregla la desconexión del servidor; en solitario es idéntico a 0.29_01 |
+| 0.30-c | creativo de 0.30: los mismos 44 bloques que 0.28/0.29, con el terreno y el atlas de 0.30 |
+| 0.30-s | supervivencia de 0.30: el spawner de seis tipos del jar (zombi, esqueleto, cerdo, creeper, araña y oveja), ovejas con su lana, su IA de pastoreo, esquila y drops, y TNT ×10 en la última casilla |
+| 0.30_01c | reupload creativo de 0.30: el mismo juego en solitario que 0.30-c |
 
 Las cuatro mc-, c0.0.3a, c0.0.9a, c0.0.10a, c0.0.12a, c0.0.12a_01, c0.0.12a_02,
 c0.0.13a, c0.0.14a, c0.0.15a, c0.0.15a_01, c0.0.15a_02, c0.0.16a, c0.0.16a_02,
@@ -177,7 +184,7 @@ instalado:
 powershell -ExecutionPolicy Bypass -File installer/build.ps1
 ```
 
-El perfil `pequeno` quita símbolos y optimiza por tamaño para que el instalador no pase del límite de 64 MB de los launchers antiguos. Escribe `dist/Rustium-0.4.5-setup.exe`, que es el archivo que se adjunta a un release.
+El perfil `pequeno` quita símbolos y optimiza por tamaño para que el instalador no pase del límite de 64 MB de los launchers antiguos. Escribe `dist/Rustium-0.4.6-setup.exe`, que es el archivo que se adjunta a un release.
 El launcher busca ahí el asset `.exe` con su `size` y su `digest: sha256:…`, así que un
 release sin SHA-256 publicado no se descarga ni se ejecuta.
 

@@ -558,7 +558,7 @@ impl ApplicationHandler for App {
         // que sobra, como el partialTicks del original: sin ella la posicion salta
         // a 60 Hz aunque se dibuje a 150 y el caminar se ve a tirones.
         let a = (self.tick_acc * 60.0).clamp(0.0, 1.0);
-        let mut verts: Vec<[f32; 5]> = Vec::with_capacity(self.zombis.len() * 216);
+        let mut verts: Vec<[f32; 6]> = Vec::with_capacity(self.zombis.len() * 216);
         for z in &self.zombis {
             if let Some(t) = self.fixed_time {
                 z.vertices_at(t, a, &mut verts);

@@ -10,7 +10,7 @@ and, if there is none, draws its own.
 
 *[Leer en español](README.es.md)*
 
-> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic is beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. 0.24 is not in beta; **0.25 is beta again**: its models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, but its footsteps, mob aim, level saving and menu toggles are still reconstructions, and the port also adds a six-mob spawn. **0.27 is no longer beta**: its slabs, primed TNT, spider, rain, particles and TNT blink are ported from the jar; only the B palette is a testing aid. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
+> **Warning: experimental port, beta quality.** The six pre-classic builds (rd-131655 to rd-161348) are the 1:1 block already compared against the original, and the launcher does not mark them as beta. Classic, 0.25 and the Late Classic 0.28-0.30 builds are beta: the **REC** builds were reconstructed from the wiki, and all of them run on the port's engine, so geometry, physics, AI, sound and UI include invented or simplified behaviour. 0.24 is not in beta; **0.25 is beta again**: its models, AI, HUD, mining, sky and mob fight were audited against the 0.25 jar, but its footsteps, mob aim, level saving and menu toggles are still reconstructions, and its mob spawner now matches the jar (4 types; 5 in 0.27 with the spider). **0.27 is no longer beta**: its slabs, primed TNT, spider, rain, particles and TNT blink are ported from the jar; only the B palette is a testing aid. Block textures are not redrawn: they are read from the `terrain.png` of each version's jar, so a build without its jar installed falls back to a borrowed or replacement atlas. Use the beta builds to test and compare, not as a reference for the original. The honest, build-by-build audit is in **[docs/COMPARACION.md](docs/COMPARACION.md)**.
 
 ## How it looks
 
@@ -26,7 +26,7 @@ and, if there is none, draws its own.
 
 ## To play
 
-You only need **the installer**: `Rustium-0.4.5-setup.exe`.
+You only need **the installer**: `Rustium-0.4.6-setup.exe`.
 
 - Nothing else. No Rust, no Java, no official launcher, no account.
 - It installs per user into `%LOCALAPPDATA%\Rustium`, with no administrator prompt.
@@ -37,8 +37,8 @@ You only need **the installer**: `Rustium-0.4.5-setup.exe`.
 
 ## The versions
 
-The picker above the Play button starts any of the forty builds (the six
-pre-classics, the four private alphas and the first twenty Classics). **The six pre-classics are the 1:1 block and do not carry BETA or REC**; 0.24 and 0.27 do not carry it either. Classic and 0.25 are beta, and among those the builds without their original jar also carry **REC**:
+The picker above the Play button starts any of the forty-seven builds (the six
+pre-classics, the four private alphas and the first twenty Classics). **The six pre-classics are the 1:1 block and do not carry BETA or REC**; 0.24 and 0.27 do not carry it either. Classic, 0.25 and the Late Classic 0.28-0.30 builds are beta, and among those the builds without their original jar also carry **REC**:
 
 | build | what it brings |
 |---|---|
@@ -82,6 +82,13 @@ pre-classics, the four private alphas and the first twenty Classics). **The six 
 | 0.24_SURVIVAL_TEST | survival mode: 20 health, 20 arrows fired with Tab, creepers, pigs, skeletons and zombies, block and mob drops, a score, and death without respawn |
 | 0.25_SURVIVAL_TEST | saved worlds, faster mobs with longer sight, mob respawning, monsters fighting each other, purple skeleton arrows, pigs dropping mushrooms and the score always on screen |
 | 0.27_SURVIVAL_TEST | half-height slabs that stack into double slabs, primed TNT with its 40-tick fuse and blink, chain explosions, rain, the new particles, the spider with its eight-legged model and JumpAttackAI, and the four new building blocks (iron, bricks, bookshelf, mossy cobblestone) |
+| 0.28_01 | the jar's creative mode: obsidian (id 49), the Select block screen with all 44 blocks, left click removes and right click places, reach 5, no hearts or score, and the hotbar starting with the nine first blocks of the registry |
+| 0.29 | 0.28_01 with `growTrees` off, so saplings no longer wither, plus the multiplayer angle fixes |
+| 0.29_01 | 0.29 reupload: multiplayer names, building through players and the creative rain toggle |
+| 0.29_02 | 0.29 reupload: fixes the server disconnect; single-player is identical to 0.29_01 |
+| 0.30-c | 0.30 creative: the same 44-block set as 0.28/0.29, with the terrain and atlas of 0.30 |
+| 0.30-s | 0.30 survival: the jar's six-mob spawner (zombie, skeleton, pig, creeper, spider and sheep), sheep with their wool and graze AI, shearing and drops, and TNT x10 in the last slot |
+| 0.30_01c | 0.30 creative reupload: same single-player build as 0.30-c |
 
 
 The four mc- builds, c0.0.3a, c0.0.9a, c0.0.10a, c0.0.12a, c0.0.12a_01, c0.0.12a_02,
@@ -175,7 +182,7 @@ installed:
 powershell -ExecutionPolicy Bypass -File installer/build.ps1
 ```
 
-The `pequeno` profile strips symbols and optimises for size so the installer stays under the 64 MB update limit of older launchers. It writes `dist/Rustium-0.4.5-setup.exe`, the file to attach to a release. The launcher
+The `pequeno` profile strips symbols and optimises for size so the installer stays under the 64 MB update limit of older launchers. It writes `dist/Rustium-0.4.6-setup.exe`, the file to attach to a release. The launcher
 looks there for the `.exe` asset with its `size` and its `digest: sha256:…`, so a
 release without a published SHA-256 is neither downloaded nor run.
 

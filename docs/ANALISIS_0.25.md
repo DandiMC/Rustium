@@ -1,16 +1,20 @@
 # Rustium 0.25 frente al jar real: análisis profundo
 
 **Fecha:** 29-11-2026. **Referencia:** `c0.25_05_st.jar` real (el que tiene instalado el usuario en
-`%APPDATA%\.minecraft\versions\c0.25_05_st`), descompilado con CFR en `tmp/src025/` (159 `.java`).
+`%APPDATA%\.minecraft\versions\c0.25_05_st`), descompilado con CFR en `tmp/jar025_src/` (el limpio; `tmp/src025/` está parcheado con `SpawnFix`).
 **Port:** `master` @ `059276f`, `src/entity.rs` y `src/legacy/juego.rs`.
 
 Este documento responde a una pregunta concreta: *¿el port de 0.25 se parece al original o es una
 reinterpretación?* La respuesta corta es que el **mundo, los bloques, las pieles y el HUD de texto sí
 salen del jar**, pero **la IA, la física de los mobs, el modelo/anclaje de creeper y cerdo, la
-animación, el spawn, los sonidos, los corazones/barra/cruz y el bloque en la mano son del port**, y
-varios de ellos no se parecen al original. De ahí la sensación de "Minecraft chino".
+animación, los sonidos, los corazones/barra/cruz y el bloque en la mano son del port**, y
+varios de ellos no se parecían al original. De ahí la sensación de "Minecraft chino".
 
-Cada afirmación lleva `archivo:línea` del lado del jar (`tmp/src025/com/mojang/minecraft/...`) y del
+> **Nota:** esta introducción y la tabla conservan la foto de la primera auditoría. Las secciones
+> 10–12 registran los arreglos posteriores (IA, HUD, modelos, spawner, cielo, daño); donde la tabla
+> dice "Falta" o "Inventado", vale la sección final.
+
+Cada afirmación lleva `archivo:línea` del lado del jar (`tmp/jar025_src/com/mojang/minecraft/...`) y del
 port. Las líneas del jar descompilado son las de CFR, que a veces inventa variables sin inicializar
 (`if (f2 < 1024.0f)` donde el original compara distancias al cuadrado); se cita el efecto, no la
 variable.
@@ -32,7 +36,7 @@ variable.
 | Persecución y ataque | **Igual** desde el paso 6: objetivo a 16, golpe a 2,0 con `Level.clip`, `attackDelay = rand(20)+10`, daño `(r+r)/2·damage+1`, despawn 600/`nextInt(800)` a >32 | `BasicAttackAI.java:27-90` ↔ `juego.rs:2555-2650`, `juego.rs:1435` |
 | Esqueletos | **Igual** desde el paso 7: 1 flecha de cada 30 ticks con ±22,5° y +10..−35°, velocidad 1,0, daño 3; al morir sueltan 4-9 flechas a 0,4 | `Skeleton.java:29-31`, `Skeleton$1.java:19-34` ↔ `juego.rs:1749`, `disparar_mob` |
 | Creeper | **Igual** desde el paso 7: se autodaña 6 al atacar y explota al retirarse con radio 4, drops 0,3, daño `(1−d/4)·15+1` y 500 partículas gaussianas | `Level.java:860-892`, `Creeper$1.java:28-41` ↔ `juego.rs:1782` |
-| Spawn de mobs | **Inventado**: el original de este jar no genera ni un mob (`maybeSpawnMobs` devuelve 0); el port siembra 6 en corona a 9 bloques | `Level.java:789-791`, `level/a/a.java:213-218` ↔ `juego.rs:944-984,1495-1517` |
+| Spawn de mobs | **Igual** desde el 04-12-2026: `maybeSpawnMobs` del jar limpio elige 4 tipos (5 en 0.27), descarta sólidos/líquidos/luz y prueba 3×3 pasos; el port conserva el orden del `Random`, incluidos los `nextInt(1)`, y el 16 % periódico | `Level.java:793-846`, `Level.java:333-348` ↔ `juego.rs::spawn_survival` |
 | Modelo humanoide (zombi) | **Igual** en geometría; **mal** en escala y animación | `d/h.java:23-43` ↔ `entity.rs:428-450` |
 | Modelo de esqueleto | **Igual** en geometría (2×12×2 en `(40,16)`/`(0,16)`) | `d/f.java:11-26` ↔ `entity.rs:442-456` |
 | Modelo de creeper | **Igual** desde el paso 4: cabeza `(-4,-8,-4)`, cuerpo 0..12 en (16,16) y cuatro patas 4×6×4 en `(∓2,12,±4)` | `d/c.java:19-36` ↔ `entity.rs:474-487` |
@@ -41,7 +45,7 @@ variable.
 | Animación (balanceo, cabeza, ataque, daño, muerte) | **Igual**: `animStep` por distancia, `run`, `xRot`, pose de ataque `d/d`, inclinación por daño y caída de 20 ticks | `d/h.java:55-68`, `d/d.java:10-26`, `Mob.java:184-280` ↔ `entity.rs:546-620, 900-975` |
 | Pieles de mobs | **Igual** (tira de 5 pieles del jar) | `juego.rs:1844-1885` |
 | Armadura/casco aleatorio del zombi | **Falta** | `HumanoidMob.java:18-19,33-70` |
-| Pulso de brillo del creeper | **Falta** | `Creeper.java:25-29` |
+| Pulso de brillo del creeper | **Igual** desde el 03-12-2026: `brillo_creeper` reproduce la fórmula y el pulso va por vértice (6.º float) hasta el shader, sin teñir el destello de daño | `Creeper.java:25-29` ↔ `entity.rs::brillo_creeper`, `render.rs` |
 | Nubes | **Aproximado, casi igual**: mismo plano a `depth+2`, misma textura y mismo desplazamiento; el port las dibuja como un solo quad | `a/g.java:198-231` ↔ `render.rs:2854-2872` |
 | Cielo | **Mal por un canal**: `#7FCCFF` vs `#99CCFF` | `Level.java:72-79` ↔ `render.rs:3112,3154` |
 | Sonidos | **Inventado**: tonos sintéticos al poner/romper/golpear/disparar; **faltan los pasos**, que son los únicos sonidos de juego de 0.25 | `Tile$SoundType.java`, `Entity.java:203-212` ↔ `juego.rs:368-434` |
@@ -113,27 +117,33 @@ fallaba la mayoría de los tiros. Es una de las cosas que más "no se sienten Mi
 drop 0,3 (`Level.java:877-879`), daña a todo lo que esté dentro con `(1 - d/4)*15 + 1` (883-891) y
 emite **500** partículas. Además `Creeper.java:25-29` hace que su brillo pulse con la salud perdida.
 
-El port (`juego.rs:1638-1672`): radio 3, sin drops, daño `ceil(13*(1-d/4))`, 40 partículas y sin
-pulso de brillo. Explota solo cuando lo matan, no al desaparecer.
+El port (`juego.rs:1638-1672`): radio 4, drops 0,3, daño `(1-d/4)*15+1`, 500 partículas y, desde
+el 03-12-2026, el pulso de brillo (`entity.rs::brillo_creeper`). Explota solo cuando lo matan, no al
+desaparecer.
 
 ---
 
-## 3. Spawn: el original de este jar no genera mobs
+## 3. Spawn: el jar sí genera mobs (la copia `tmp/src025` estaba parcheada)
 
-Esto es importante y contradice la idea de "0.25 tiene mobs sueltos". En el jar de referencia:
+La versión anterior de este documento decía que `maybeSpawnMobs` era un stub y que el jar no
+generaba ningún mob. Eso venía de `tmp/src025/`, una descompilación **parcheada** con `SpawnFix` y
+un `maybeSpawnMobs` vacío. El jar limpio está en `tmp/jar025_src/`: el método es
+`Level.maybeSpawnMobs$583659a3` (`Level.java:793-846`) y **sí crea mobs**.
 
-- El bucle de `Level.java:333-345` llama a `maybeSpawnMobs` cada cierto tiempo.
-- `Level.java:789-791`: `maybeSpawnMobs` **devuelve 0**, es un stub.
-- `level/a/a.java:213-218` imprime "Spawning.." y el resultado: **"0 mobs"**.
-- No hay ninguna llamada a `new Zombie(...)`, `new Skeleton(...)`, `new Creeper(...)` ni
-  `new Pig(...)` en todo el jar, y el paquete `net/` solo tiene `NetworkPlayer` (ningún paquete de
-  spawn de mobs): en este cliente los cuatro tipos existen pero **no aparecen nunca**.
-
-El port, en cambio, crea **seis mobs fijos** en una corona de 9 bloques alrededor del jugador al
-empezar (`juego.rs:964-984`) y los vuelve a sembrar al reaparecer (`sembrar_mobs`,
-`juego.rs:1495-1517`). Eso es una decisión de diseño del port, no fidelidad. Si el objetivo es que
-0.25 "se sienta" como el original jugable, hay que decidir explícitamente: o se deja sin mobs (fiel a
-este jar), o se implementa el spawner de la versión de servidor. Hoy es un añadido silencioso.
+- `level/a/a.java:213-218` imprime `"Spawning.."` y llama con `width*height*depth/800` intentos
+  (5242 en 256×256×64) usando el punto de aparición como referencia.
+- `Level.tick` (`Level.java:333-348`) tira `nextInt(100) < width*height*depth/64³` (16 % en ese
+  mundo); si sale, cuenta los `Mob` y, con menos de `n*20` (320), llama al spawner con `n` intentos.
+- Cada intento elige **4 tipos** (`nextInt(4)`: zombi, esqueleto, cerdo, creeper; 0.27 añade la
+  araña y usa `nextInt(5)`), una columna `nextInt(width)`, una altura
+  `(int)(min(nextFloat, nextFloat) * depth)` y `nextInt(height)`. Descarta el punto si es sólido,
+  líquido o si hay luz y `nextInt(5) != 0`.
+- Desde ahí prueba 3 pasos aleatorios de 3 intentos cada uno: `nextInt(6)-nextInt(6)` en las dos
+  horizontales y **dos `nextInt(1)`** en la vertical (consumen Random aunque siempre den 0). Exige
+  suelo sólido, pies y cabeza libres, y 16 bloques de distancia al jugador (o al spawn).
+- El port reproduce ese orden en `spawn_survival` y añade el spawner inicial en
+  `sembrar_inicial_survival` y el periódico en `intentar_spawn_survival`. Ya no hay corona de seis
+  mobs ni siembra al cargar un `level.dat`: solo se siembra al generar el mundo, como `Level.a`.
 
 ---
 
@@ -330,13 +340,13 @@ ruta de 0.24/0.25: las preclásicas (`rd-132328` y anteriores) siguen usando `ti
 | 8. Cielo y daño | `Level.skyColor` (`0x99CCFF` = 0,6/0,8/1,0) solo en 0.24/0.25; `Mob.hurt` en el jugador: 30 ticks de invulnerabilidad, `lastHealth`, empuje de 0,4 con el salto limitado a 0,4, y pantalla "Game over!" + `Score:` sobre el velo oscuro. |
 
 Verificación: `cargo build --release --bin classic025 --bin classic024` en verde, `cargo test --bin
-classic025` con 50 pruebas en verde, y arranque smoke de ambos binarios (`SMOKE OK lit=… fog=5`) sin
-pánicos. No se revisó el resultado a ojo en pantalla ni se comparó píxel a píxel contra el jar en este
+classic025` con 106 pruebas en verde (04-12-2026), y arranque smoke de ambos binarios (`SMOKE OK
+lit=… fog=256`) sin pánicos. No se revisó el resultado a ojo en pantalla ni se comparó píxel a píxel contra el jar en este
 paso.
 
-Pendiente y consciente: el spawn de 6 mobs sigue siendo un añadido del port (el jar no genera mobs
-solo), la cabeza/cuerpo del humanoide no lleva la capa de pelo/sombrero inflada al 0,5 de `d/h`, y el
-jugador no tiene la animación de caída de 20 ticks al morir.
+Pendiente y consciente: la cabeza/cuerpo del humanoide no lleva la capa de pelo/sombrero inflada al
+0,5 de `d/h`, y el jugador no tiene la animación de caída de 20 ticks al morir. El spawner ya es el
+del jar (4 tipos y el 16 % periódico); la corona de seis mobs ya no existe.
 
 ---
 
@@ -353,9 +363,9 @@ Pasada de verificación sobre el código ya cerrado, con el jar `c0.25_05_st` de
 | Alcance y ataque | `BasicAttackAI`: objetivo a 16, suelta a más de 32 con 1 %, golpe a menos de 2,0 con `level.clip`, recarga `rand(20)+10`, daño `(r+r)/2·damage+1`. | Igual desde el paso 6. |
 | Sonidos | El jar no trae `.ogg`; el único sonido de juego son los pasos (`"step." + SoundType`), muestreados de `minecraft.net/resources`. Sin esos samples el original calla. | 0.24/0.25 quedan en silencio, que es lo fiel a un jar solo. |
 
-Pendiente consciente, sin tocar en esta pasada: el spawn de seis mobs sigue siendo un añadido del
-port (el jar no genera ninguno), faltan el pulso de brillo del creeper (`Creeper.getBrightness`) y el
-casco/armadura aleatorios del humanoide con `/armor/plate.png`.
+Pendiente consciente, sin tocar en esta pasada: faltan el casco/armadura aleatorios del humanoide
+con `/armor/plate.png`. El pulso de brillo del creeper ya está y el spawner ya no es un añadido:
+es el `maybeSpawnMobs` del jar limpio.
 
 ## 12. Inclinación y caída: comprobación en pantalla (01-12-2026)
 
