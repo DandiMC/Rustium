@@ -1,4 +1,8 @@
 /target
+# Salida del port a Android (se genera con el NDK; ver mobile/README.md)
+/mobile/target/
+# Firma local del APK: no se publica
+/mobile/*.keystore
 level.dat
 *.log
 *.raw

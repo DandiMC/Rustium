@@ -161,3 +161,145 @@ Código corregido:
 - `src/legacy/juego.rs`: `titulo_hud` quita el prefijo `c` de todas las Classic y resuelve los sufijos de los reuploads (`0.0.19a_04`, `0.0.20a_01`, `0.0.20a_02`, `0.0.21a_01`, `0.0.22a_05`, `0.0.23a_01`).
 - Comprobado en captura: 0.0.17a muestra `0.0.17a`, no `c0.0.17a`; 0.0.19a muestra `0.0.19a_04`, no `c0.0.19a`.
 - `assets/news_042.rgb`: captura de la tarjeta 0.3.13.
+
+## 9. Careo con la wiki, build por build (9-12-2026)
+
+Esta pasada recorre las **48 builds del port** una por una contra su ficha de la Minecraft Wiki: texto
+de *Additions / Changes / Removals / Fixes* y la imagen de la ficha. No hay captura fotograma a
+fotograma: se compara lo que la wiki **documenta** con lo que el codigo **hace**.
+
+**Como se hizo.** Las 48 fichas se descargaron por la API de minecraft.wiki a `tmp/wiki/<build>.wiki`
+(`tmp/` esta en `.gitignore`); el resumen por build lo escribe `tmp/wiki/extract.py` en
+`tmp/wiki/resumen.txt`. Las 31 builds con imagen de ficha se bajaron a `tmp/wiki/img/` y se miraron en
+un contact sheet (`tmp/wiki/contact.png`). El contraste de comportamiento se hizo en
+`src/legacy/juego.rs`, `src/legacy/tiles.rs`, `src/legacy/level.rs`, `src/render.rs` y `src/bin/*.rs`.
+Ninguna build se ejecuto en esta pasada.
+
+### 9.1 Lo que la wiki confirma
+
+| Familia | Lo que dice la wiki | Estado en el port |
+|---|---|---|
+| `rd-131655` (Cave game tech test) | 256x64x256, hierba y roca, cuevas, no se rompe ni se coloca, R reaparece en Y=74 | Reconstruido; el codigo de `src/bin/rd131655.rs` hace exactamente eso |
+| `rd-132211` | Mundo plano Y=0..43, limite de altura 64, izquierdo coloca, derecho rompe, velo en la cara apuntada, guarda con Enter | Portado; es lo que hace `src/main.rs` |
+| `rd-132328` | Solo añade el mob humano | Portado; el zombi de cubos es lo unico reconstruido (ya documentado) |
+| `rd-20090515` | Adoquin, tierra, tablones, teclas 1-4, preview arriba a la derecha, 10 mobs, G suelta mobs, colinas | Portado; pantalla completa y sapling corregidos (9.5) |
+| `rd-160052` | Va **despues** de `rd-20090515`; anade 64 particulas al romper | Portado (64 particulas, `particula.rs`) |
+| `rd-161348` | Sapling con la tecla 6, ventana otra vez, particulas de cara al jugador, cruz mas gruesa, preview girado | Portado; cruz y preview corregidos (9.5, aproximados) |
+| `c0.0.3a` | Solo cuevas bajo tierra | Portado |
+| `c0.0.9a` | El derecho alterna poner/romper, velo blanco en las seis caras, 640x480 | Portado |
+| `c0.0.12a` | Oceano sin borde, islas, lagos de lava, bedrock, nadar, niebla naranja bajo la lava | Portado; F recorta la distancia de dibujado y N genera un nivel (9.5) |
+| `c0.0.13a` | 854x480, Escape abre pausa, mantener R ya no cicla | Portado; contorno negro anadido (9.5) |
+| `c0.0.14a` | Arboles, nubes, niebla lineal, tecla central copia el bloque, repetir cada 0,25 s, nueve bloques | Portado; R reaparece en el spawn fijo (9.5) |
+| `c0.0.14a_08` | Copa en cruz, niebla blanca, sombras en agua y lava | Portado |
+| `c0.0.15a` (MP1) | Grava solo bajo el agua, lava mas brillante y lenta, texturas y arbol nuevos | Portado |
+| `c0.0.18a_02` | Acepta `\`, `\|`, `@` y `$`, y la `I` ya no parece una `l` | El juego acepta los cuatro (la `I` no se ha comprobado) |
+| `c0.0.19a` | Cristal, esponja, oro, barra rapida, liquido animado, tope de 100 fps | Portado |
+| `c0.0.21a` | Inventario gris, andar con el abierto, alcance 5 | Portado |
+| `0.24_SURVIVAL_TEST` | 20 de vida, flechas, ahogo con burbujas, puntuacion al morir 100/100/250/10, sin caja blanca, cielo #99CCFF | Portado; daño por caida del jugador anadido (9.5) |
+| `0.25_SURVIVAL TEST` | Guardado, puntuacion arriba a la derecha, flechas que dañan tras 1 s, no golpear a traves de paredes | Portado |
+| `0.27_SURVIVAL TEST` | Brazo a un golpe por segundo, 80/120/200/105, arreglo de la araña con lluvia | Portado |
+| `0.28`-`0.30` | Creativo otra vez, alcance 5, copiar bloque, guardado local, ovejas | Portado; spawner de ovejas anadido (9.5) |
+
+### 9.2 Diferencias encontradas
+
+**Estado (9-12-2026):** los puntos 1 a 11 ya estan corregidos en el codigo; el detalle de cada
+arreglo esta en el apartado 9.5. Los puntos 12 y 13 siguen abiertos porque piden multijugador o
+builds que no existen, no un cambio de codigo.
+
+1. **`rd-20090515` sin pantalla completa.** La wiki le da "Fullscreen mode" y a `rd-161348` "windowed mode
+   again". El port solo pone pantalla completa a `rd-160052` (`src/legacy/juego.rs:4076`), asi que
+   `rd-20090515` abre en ventana. **Y sobra el sapling:** la wiki lo data en `rd-161348`, pero el port
+   deja plantar el arbusto con la tecla 6 tambien en `rd-20090515` (`juego.rs:158`).
+2. **`rd-160052` sin la tecla G.** El codigo trata `rd-160052` como el build *anterior* a
+   `rd-20090515` (`juego.rs:4460`: "rd-160052, el build anterior, no la tiene") y le quita la G. La wiki
+   ordena al reves: `rd-20090515` (15 may, 22:25) → `rd-160052` (15 may, 22:42) → `rd-161348`. La G
+   nace en `rd-20090515` y sigue en `rd-160052`.
+3. **`rd-161348` con la cruz y el preview de `rd-20090515`.** La wiki da a `rd-161348` una cruz mas
+   gruesa y el preview de la esquina girado; el port reparte la cruz de 17 px a `rd-160052` y deja a
+   `rd-161348` igual que `rd-20090515` (`juego.rs:4152`, `render.rs:1368`). No se ha careado pixel a
+   pixel con un jar: el port dice que `rd-161348` es el mismo jar que `rd-20090515` y la wiki explica
+   por que (en el launcher, pedir `rd-20090515` descarga `rd-161348`). Queda como diferencia **abierta**.
+4. **`c0.0.11a`.** La wiki avisa de que el `c0.0.11a` del launcher es en realidad una build de
+   desarrollo de `0.0.12a`, y de que el cliente original no se conserva
+   (https://minecraft.wiki/w/Java_Edition_Classic_0.0.11a). Todo lo que se caree contra ese jar es
+   `0.0.12a`, no `0.0.11a`. `docs/COMPARACION.md` no lo dice.
+5. **`c0.0.12a` sin F ni N.** La wiki le da dos teclas: F cicla cuatro distancias de dibujado y N genera
+   un nivel nuevo. En el port la distancia solo se toca en el menu de opciones de `0.27`-`0.30`
+   (`juego.rs:3880`) y para generar un nivel hace falta el menu de pausa; en `0.0.12a` no hay ninguna
+   de las dos. Corregido: ver 9.5.
+6. **`c0.0.13a` sin el contorno negro.** La wiki anade "a thin black block selection outline" y el
+   fallo que trae (el velo blanco desaparece al pegarse al bloque). No hay contorno en `src/render.rs`:
+   solo se dibuja el velo blanco.
+7. **`c0.0.14a` sin la R.** La wiki: "el jugador reaparece siempre en el mismo sitio al pulsar R". El
+   codigo solo atiende la R en `0.0.13a` (`juego.rs:4415`, `es_13a`), donde la R ya solo hace de
+   pulsacion suelta.
+8. **`0.24` sin daño por caida.** La wiki lo documenta para jugadores y mobs: mas de 3 bloques y 1 de
+   daño por bloque extra. Busqueda de `dano_por_caida` / `fallDistance` en `src/`: cero resultados. Las
+   unicas fuentes de daño del jugador son mobs, flechas, TNT y ahogo (`juego.rs:2440`).
+9. **`0.26` sin lluvia.** La wiki la estrena en `0.26` ("Added splash, rain and smoke. Created by
+   pressing F5"). En el port la lluvia esta atada a `es_027_o_030_s` (`juego.rs:458`), que deja fuera
+   `0.26`: el dibujo (`juego.rs:3084`) y las gotas (`juego.rs:3139`) no se ejecutan. `docs/COMPARACION.md`
+   ya la anunciaba en la fila de `0.26`.
+10. **`0.26` y el gradiente.** La wiki quita el tinte de los menus y de la pantalla de muerte en `0.26`.
+    El port dibuja el mismo velo de muerte en `0.24`-`0.30` (`juego.rs:1911`), sin excepcion para `0.26`.
+11. **Creativo `0.28`-`0.30` sin mobs.** La wiki: en creativo "solo aparecen ovejas". El port no tiene
+    spawner para la rama creativa: la oveja solo existe en `0.30-s`.
+12. **Comandos y multijugador.** Ya estaba escrito y la wiki lo confirma: `0.0.16a` estrena `/op`,
+    `/deop`, `/ban`, `/unban`, `/banip`, `/kick` y `/broadcast`; el port solo tiene dos, adaptados a un
+    jugador. `0.0.18a` estrena `/teleport <nombre>` y las pieles de pago; el port inventa
+    `/teleport <x> <y> <z>` y no tiene pieles. `0.0.22a` estrena cuatro temas de C418 y el tope de 200
+    fps: el port sintetiza los efectos y no tiene musica (ya documentado en `COMPARACION.md`).
+13. **`0.0.15a` son ocho tests.** La wiki lista `0.0.15a` (Multiplayer Test 1) hasta el 8, y aparte
+    `0.0.15a_01` y `_02`. El port publica tres builds de esa familia; los tests 3 a 8 no existen como
+    build propia (el arreglo de animaciones del test 3 si esta en `_02`).
+
+### 9.3 Lo que no se puede comprobar
+
+- **Las 31 imagenes de ficha** se miraron como referencia visual, no como prueba pixel a pixel: casi
+  todas son capturas de jugadores, no del juego recien abierto.
+- **Las builds `REC`** siguen sin jar: la wiki dice que implementan lo documentado, no que coincidan.
+- **El orden `rd-160052`/`rd-20090515`** sale de la fecha de la wiki; el port afirma lo contrario por el
+  sha1 de los jars del launcher. No se ha abierto ningun jar en esta pasada.
+- **Nada se ha ejecutado en pantalla**: los puntos 1 a 11 eran lectura de codigo contra la ficha de
+  la wiki. Tras corregirlos, `cargo check` y los 15 tests de la libreria pasan, pero no se ha abierto
+  ninguna build ni se ha mirado el resultado.
+
+### 9.4 Como reproducir
+
+```bash
+python tmp/wiki/fetch_versions.py   # 48 fichas -> tmp/wiki/<build>.wiki
+python tmp/wiki/extract.py          # resumen por build -> tmp/wiki/resumen.txt
+python tmp/wiki/imgs.py             # 31 imagenes de ficha -> tmp/wiki/img/
+python tmp/wiki/sheet.py            # contact sheet -> tmp/wiki/contact.png
+```
+
+### 9.5 Correcciones aplicadas (9-12-2026)
+
+| # | Arreglo | Donde |
+|---|---|---|
+| 1 | `rd-20090515` abre a pantalla completa; el sapling queda solo en `rd-161348` | `juego.rs` (`matches!(version, "rd-20090515" \| "rd-160052")`, `bloque_para_tecla`) |
+| 2 | La G funciona en `rd-160052` | `juego.rs`, rama de la tecla G |
+| 3 | `rd-161348`: cruz de 2 px y preview espejado | `render.rs` (`cruz_quads_gruesa`, `voltear_hud_x`, `hud_rd161348`) |
+| 4 | Aviso de que el `c0.0.11a` del launcher es `0.0.12a` | `COMPARACION.md` |
+| 5 | `c0.0.12a`: F cicla cuatro distancias y N genera un nivel | `juego.rs` (`distancia_dibujo_012a`, `nombre_distancia_012a`, rama de teclas de caracter) y `render.rs` (plano lejano `far`) |
+| 6 | `c0.0.13a`: contorno negro del bloque apuntado | `render.rs` (`outline_vertices`, `contorno_seleccion`) |
+| 7 | `c0.0.14a`: R reaparece en el spawn fijo | `juego.rs` (`reinicio_presionado`, `nacer_en`) |
+| 8 | `0.24`: daño por caida del jugador (1 por bloque pasado de 3) | `juego.rs` (`actualizar_caida`) |
+| 9 | `0.26` con lluvia (F5, quads y gotas) | `juego.rs` (`hay_lluvia`) |
+| 10 | `0.26` con el velo de muerte sin gradiente | `render.rs` (`hud_velo_plano`) |
+| 11 | Creativo `0.28`-`0.30`: solo ovejas | `juego.rs` (`spawn_ovejas`, `intentar_spawn_ovejas`) |
+
+Limites de estas correcciones, que el port no resuelve:
+
+- La cruz y el preview de `rd-161348` son una aproximacion: no hay jar original con el que carear.
+- El contorno de `0.0.13a` usa aristas de 2 cm dibujadas con quads; no es `GL_LINES`.
+- El daño por caida no se aplica a los mobs, solo al jugador.
+- La F de `0.0.12a` ya se ve: el plano lejano de la camara pasa de 512 a 160/96/48 bloques y la
+  niebla lineal del pase iluminado termina en ese mismo borde, asi que el terreno se difumina y
+  desaparece en vez de cortarse a lo bruto. Se probo antes a descartar chunks enteros y se quito:
+  los bordes de chunk no tienen caras y quedaban agujeros y manchas oscuras. Los numeros de los
+  tres cortes son valores del port; del jar solo consta que hay cuatro pasos FAR, NORMAL, SHORT y
+  TINY. La malla no se toca: el terreno lejano se sigue dibujando, pero queda fuera del plano
+  lejano. Bajo agua o lava manda la niebla del liquido.
+- Las ovejas del creativo usan la colocacion del spawner de 0.30; no se ha comprobado contra el jar
+  de 0.28/0.29.

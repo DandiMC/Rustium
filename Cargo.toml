@@ -1,8 +1,21 @@
+[workspace]
+# El port a Android es un crate aparte: un cdylib con `android_main` que usa
+# este paquete como biblioteca. Comparten target/ y Cargo.lock.
+members = ["mobile"]
+resolver = "2"
+
 [package]
 name = "rubydung-rs"
-version = "0.4.8"
+version = "0.4.9"
 edition = "2021"
 license = "Apache-2.0"
+
+[features]
+# El launcher (eframe, rfd, ureq) solo existe en escritorio. Android compila
+# este paquete como biblioteca con default-features = false: ni egui ni
+# dialogos nativos ni cliente HTTP entran en el APK.
+default = ["launcher"]
+launcher = ["dep:eframe", "dep:rfd", "dep:ureq"]
 
 [[bin]]
 name = "rubydung-rs"
@@ -12,6 +25,7 @@ path = "src/main.rs"
 [[bin]]
 name = "rustium"
 path = "src/bin/rustium.rs"
+required-features = ["launcher"]
 
 # Versiones pre-clasicas portadas, una por build original
 [[bin]]
@@ -192,11 +206,16 @@ png = "0.17"
 zip = "2"
 flate2 = "1"
 # Solo para preguntar si hay una version nueva del launcher (una lectura)
-ureq = "2.10"
+ureq = { version = "2.10", optional = true }
 # Interfaz del launcher (misma familia wgpu 25 / winit 0.30 que el juego)
-eframe = "0.32"
-# Selector nativo de carpetas para el directorio del juego de cada instancia
-rfd = { version = "0.18", default-features = false }
+eframe = { version = "0.32", optional = true }
+# Selector nativo de carpetas para el directorio del juego de cada instancia.
+# Sin backend no hay dialogo, asi que el de Linux se pide aparte abajo (portal de
+# XDG: lo trae Ubuntu/GNOME y no pide gtk de desarrollo).
+rfd = { version = "0.18", default-features = false, optional = true }
+# Decodificador Ogg, en Rust puro. Lo usa el sonido de la familia legacy en
+# cualquier plataforma; solo la salida a la tarjeta (waveOut) es de Windows.
+lewton = "0.10"
 
 [profile.release]
 opt-level = 3
@@ -211,5 +230,7 @@ codegen-units = 1
 strip = "symbols"
 panic = "abort"
 
-[target.x86_64-pc-windows-gnu.dependencies]
-lewton = "0.10"
+[target.'cfg(target_os = "linux")'.dependencies]
+# xdg-portal y no gtk3: el dialogo nativo funciona en cualquier escritorio con
+# xdg-desktop-portal (Ubuntu lo instala por defecto) y no exige libgtk-3-dev.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }

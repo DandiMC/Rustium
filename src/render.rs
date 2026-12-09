@@ -364,6 +364,39 @@ const HIT_CARA_UV: [[[f32; 2]; 4]; 6] = [
     [[1.0, 1.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]],
 ];
 
+// 0.0.13a: caja negra de aristas finas alrededor del bloque apuntado. Cada
+// arista son dos quads perpendiculares (asi se ve desde cualquier angulo) y se
+// emiten en los dos sentidos porque el pipeline descarta caras traseras.
+fn outline_vertices((bx, by, bz): (i32, i32, i32)) -> Vec<Vertex> {
+    let t = 0.02f32;
+    let e = 0.002f32;
+    let (x0, y0, z0) = (bx as f32 - e, by as f32 - e, bz as f32 - e);
+    let (x1, y1, z1) = (bx as f32 + 1.0 + e, by as f32 + 1.0 + e, bz as f32 + 1.0 + e);
+    let mut out: Vec<Vertex> = Vec::new();
+    let mut quad = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| {
+        let p = [a, b, c, d];
+        for i in [0usize, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2] {
+            out.push(Vertex { pos: p[i], uv: [0.0, 0.0], shade: 1.0 });
+        }
+    };
+    // Aristas en X.
+    for (y, z) in [(y0, z0), (y0, z1), (y1, z0), (y1, z1)] {
+        quad([x0, y, z], [x1, y, z], [x1, y + t, z], [x0, y + t, z]);
+        quad([x0, y, z], [x1, y, z], [x1, y, z + t], [x0, y, z + t]);
+    }
+    // Aristas en Y.
+    for (x, z) in [(x0, z0), (x0, z1), (x1, z0), (x1, z1)] {
+        quad([x, y0, z], [x, y1, z], [x + t, y1, z], [x + t, y0, z]);
+        quad([x, y0, z], [x, y1, z], [x, y1, z + t], [x, y0, z + t]);
+    }
+    // Aristas en Z.
+    for (x, y) in [(x0, y0), (x0, y1), (x1, y0), (x1, y1)] {
+        quad([x, y, z0], [x, y, z1], [x + t, y, z1], [x + t, y, z0]);
+        quad([x, y, z0], [x, y, z1], [x, y + t, z1], [x, y + t, z0]);
+    }
+    out
+}
+
 // renderHit con mode 1 dibuja `Tile.tiles[tileType].render` en la casilla
 // contigua: el bloque elegido con su textura, sus brillos por cara y blending
 // normal. `bloque` elige el preview; para la seleccion de una sola cara esta
@@ -920,6 +953,149 @@ fn ui_texto_color(out: &mut Vec<f32>, text: &str, width: u32, height: u32, x: f3
     }
 }
 
+// Controles en pantalla para el port de Android: los mismos botones que Pocket
+// Edition (stick a la izquierda, salto y acciones a la derecha) en vez de mitades
+// invisibles de pantalla. La geometria la comparte `app.rs` para saber que dedo
+// pulsa cada control, asi que dibujo y toque nunca se desalinean.
+#[derive(Clone, Copy)]
+pub struct TactilGeom {
+    /// Centro y radio del stick de movimiento (abajo a la izquierda).
+    pub stick: (f32, f32),
+    pub stick_r: f32,
+    /// Salto abajo a la derecha; romper a su izquierda y colocar en diagonal.
+    pub salto: (f32, f32),
+    pub romper: (f32, f32),
+    pub colocar: (f32, f32),
+    pub boton_r: f32,
+}
+
+pub struct Tactil {
+    pub geom: TactilGeom,
+    /// Posicion del dedo que lleva el stick; el pomo se dibuja ahi.
+    pub knob: (f32, f32),
+    pub stick_activo: bool,
+    pub salto: bool,
+    pub romper: bool,
+    pub colocar: bool,
+}
+
+pub fn tactil_geometria(width: f32, height: f32) -> TactilGeom {
+    let lado = width.min(height);
+    // En un telefono el lado corto pasa de 1000 px y el stick queda en ~160 px
+    // de radio, comodo para el pulgar; en una ventana pequena no baja de 56.
+    let stick_r = (lado * 0.15).clamp(56.0, 190.0);
+    let boton_r = (lado * 0.082).clamp(34.0, 100.0);
+    let m = lado * 0.03 + 10.0;
+    let salto = (width - m - boton_r, height - m - boton_r);
+    TactilGeom {
+        stick: (m + stick_r, height - m - stick_r),
+        stick_r,
+        salto,
+        romper: (salto.0 - boton_r * 2.3, salto.1),
+        colocar: (salto.0 - boton_r * 1.15, salto.1 - boton_r * 1.9),
+        boton_r,
+    }
+}
+
+// Las coordenadas de estos tres helpers son pixeles de pantalla, como `ui_rect`.
+const LADOS_CIRCULO: usize = 32;
+
+fn ui_disco(out: &mut Vec<f32>, cx: f32, cy: f32, r: f32, color: [f32; 4], width: u32, height: u32) {
+    let dx = 2.0 / width.max(1) as f32;
+    let dy = 2.0 / height.max(1) as f32;
+    let v = |x: f32, y: f32| [x, y, 0.0, color[0], color[1], color[2], color[3]];
+    let centro = v(-1.0 + cx * dx, 1.0 - cy * dy);
+    for i in 0..LADOS_CIRCULO {
+        let a0 = i as f32 / LADOS_CIRCULO as f32 * std::f32::consts::TAU;
+        let a1 = (i + 1) as f32 / LADOS_CIRCULO as f32 * std::f32::consts::TAU;
+        out.extend_from_slice(&centro);
+        out.extend_from_slice(&v(-1.0 + (cx + a0.cos() * r) * dx, 1.0 - (cy + a0.sin() * r) * dy));
+        out.extend_from_slice(&v(-1.0 + (cx + a1.cos() * r) * dx, 1.0 - (cy + a1.sin() * r) * dy));
+    }
+}
+
+fn ui_anillo(out: &mut Vec<f32>, cx: f32, cy: f32, r: f32, grosor: f32, color: [f32; 4], width: u32, height: u32) {
+    let dx = 2.0 / width.max(1) as f32;
+    let dy = 2.0 / height.max(1) as f32;
+    let v = |x: f32, y: f32| [x, y, 0.0, color[0], color[1], color[2], color[3]];
+    let (rin, rout) = (r - grosor * 0.5, r + grosor * 0.5);
+    for i in 0..LADOS_CIRCULO {
+        let a0 = i as f32 / LADOS_CIRCULO as f32 * std::f32::consts::TAU;
+        let a1 = (i + 1) as f32 / LADOS_CIRCULO as f32 * std::f32::consts::TAU;
+        let p = |a: f32, rr: f32| v(-1.0 + (cx + a.cos() * rr) * dx, 1.0 - (cy + a.sin() * rr) * dy);
+        let (a, b, d, e) = (p(a0, rin), p(a1, rin), p(a1, rout), p(a0, rout));
+        out.extend_from_slice(&a);
+        out.extend_from_slice(&b);
+        out.extend_from_slice(&d);
+        out.extend_from_slice(&a);
+        out.extend_from_slice(&d);
+        out.extend_from_slice(&e);
+    }
+}
+
+fn tactil_quads(out: &mut Vec<f32>, t: &Tactil, width: u32, height: u32) {
+    let g = t.geom;
+    // Stick: base oscura, aro claro y pomo que sigue al dedo (como mucho un 65%
+    // del radio, para que no se salga del aro).
+    ui_disco(out, g.stick.0, g.stick.1, g.stick_r, [0.04, 0.05, 0.07, 0.32], width, height);
+    ui_anillo(out, g.stick.0, g.stick.1, g.stick_r, (g.stick_r * 0.07).max(2.0), [1.0, 1.0, 1.0, 0.32], width, height);
+    // Sin dedo el pomo se queda en el centro; con dedo, se separa como mucho un
+    // 65% del radio para que no se salga del aro.
+    let (mut kx, mut ky) = if t.stick_activo {
+        (t.knob.0 - g.stick.0, t.knob.1 - g.stick.1)
+    } else {
+        (0.0, 0.0)
+    };
+    let d = (kx * kx + ky * ky).sqrt();
+    let tope = g.stick_r * 0.65;
+    if d > tope {
+        kx *= tope / d;
+        ky *= tope / d;
+    }
+    let pomo = if t.stick_activo {
+        [0.96, 0.96, 0.98, 0.70]
+    } else {
+        [0.86, 0.86, 0.90, 0.45]
+    };
+    ui_disco(out, g.stick.0 + kx, g.stick.1 + ky, g.stick_r * 0.36, pomo, width, height);
+    ui_anillo(
+        out,
+        g.stick.0 + kx,
+        g.stick.1 + ky,
+        g.stick_r * 0.36,
+        (g.stick_r * 0.06).max(1.5),
+        [0.1, 0.1, 0.12, 0.55],
+        width,
+        height,
+    );
+    // Botones de accion, con el nombre encima porque no hay iconos del jar que
+    // signifiquen picar o poner.
+    let mut boton = |c: (f32, f32), pulsado: bool, texto: &str| {
+        let fondo = if pulsado {
+            [0.36, 0.56, 1.0, 0.70]
+        } else {
+            [0.05, 0.06, 0.09, 0.42]
+        };
+        ui_disco(out, c.0, c.1, g.boton_r, fondo, width, height);
+        ui_anillo(out, c.0, c.1, g.boton_r, (g.boton_r * 0.08).max(2.0), [1.0, 1.0, 1.0, 0.40], width, height);
+        let esc = (g.boton_r / 20.0).max(1.0);
+        let ancho = (texto.chars().count() as f32 * 6.0 - 1.0) * esc;
+        ui_texto_color(
+            out,
+            texto,
+            width,
+            height,
+            c.0 - ancho * 0.5,
+            c.1 - 3.5 * esc,
+            esc,
+            [1.0, 1.0, 1.0, 0.92],
+        );
+    };
+    boton(g.salto, t.salto, "JUMP");
+    boton(g.romper, t.romper, "MINE");
+    boton(g.colocar, t.colocar, "PLACE");
+}
+
 // Tarjeta de captura: entra deslizandose desde la derecha, la insignia late,
 // la barra se llena y se va sola. Se dibuja en el renderer compartido, asi que
 // sale en las 15 versiones.
@@ -1250,6 +1426,43 @@ fn cruz_quads(width: u32, height: u32) -> Vec<f32> {
 // rd-160052 no normaliza la GUI a 240 de alto: su drawGui hace
 // glOrtho(0, width, height, 0), asi que las unidades son pixeles y la cruz
 // mide 17 (dos barras de 1 px de hc-8 a hc+9 y de wc-8 a wc+9).
+// rd-161348 engrosa la cruz: las dos barras pasan de 1 a 2 px, centradas.
+fn cruz_quads_gruesa(width: u32, height: u32) -> Vec<f32> {
+    let sh = 240.0f32;
+    let sw = width as f32 * 240.0 / height.max(1) as f32;
+    let cx = (sw / 2.0).round();
+    let cy = sh / 2.0;
+    let mut out: Vec<f32> = Vec::new();
+    let mut quad = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let c = |px: f32, py: f32| [2.0 * px / sw - 1.0, 1.0 - 2.0 * py / sh, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let (a, b, d, e) = (c(x0, y0), c(x1, y0), c(x1, y1), c(x0, y1));
+        out.extend_from_slice(&a);
+        out.extend_from_slice(&b);
+        out.extend_from_slice(&d);
+        out.extend_from_slice(&a);
+        out.extend_from_slice(&d);
+        out.extend_from_slice(&e);
+    };
+    // 2 px de ancho, con medio pixel a cada lado del centro.
+    quad(cx - 0.5, cy - 4.0, cx + 1.5, cy + 5.0);
+    quad(cx - 4.0, cy - 0.5, cx + 5.0, cy + 1.5);
+    out
+}
+
+// rd-161348 tiene el preview de la esquina dado la vuelta: se espeja el cubo
+// entero sobre su centro en horizontal.
+fn voltear_hud_x(vs: &mut [Vertex]) {
+    let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+    for v in vs.iter() {
+        x0 = x0.min(v.pos[0]);
+        x1 = x1.max(v.pos[0]);
+    }
+    let suma = x0 + x1;
+    for v in vs.iter_mut() {
+        v.pos[0] = suma - v.pos[0];
+    }
+}
+
 fn cruz_quads_px(width: u32, height: u32, largo: f32) -> Vec<f32> {
     let (sw, sh) = (width as f32, height as f32);
     // El jar calcula wc/hc con division entera de la pantalla.
@@ -1551,6 +1764,31 @@ mod hud_rd_tests {
         let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
         assert!(cx > 200.0 && cx < 320.0, "centro x {cx}");
         assert!(cy < 60.0, "centro y {cy}");
+    }
+
+    // 0.0.13a: la caja negra cubre las 12 aristas del bloque, un poco por
+    // fuera, y se emite en los dos sentidos (12 aristas x 2 quads x 12
+    // vertices).
+    #[test]
+    fn el_contorno_de_0013a_rodea_el_bloque() {
+        let v = outline_vertices((2, 3, 4));
+        assert_eq!(v.len(), 288);
+        let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+        let (mut y0, mut y1) = (f32::MAX, f32::MIN);
+        let (mut z0, mut z1) = (f32::MAX, f32::MIN);
+        for v in &v {
+            x0 = x0.min(v.pos[0]);
+            x1 = x1.max(v.pos[0]);
+            y0 = y0.min(v.pos[1]);
+            y1 = y1.max(v.pos[1]);
+            z0 = z0.min(v.pos[2]);
+            z1 = z1.max(v.pos[2]);
+        }
+        // Las aristas de los otros ejes se engordan hacia dentro, asi que el
+        // maximo crece 2 cm en cada eje.
+        assert!((x0 - 1.998).abs() < 0.001 && (x1 - 3.022).abs() < 0.001);
+        assert!((y0 - 2.998).abs() < 0.001 && (y1 - 4.022).abs() < 0.001);
+        assert!((z0 - 3.998).abs() < 0.001 && (z1 - 5.022).abs() < 0.001);
     }
 }
 
@@ -1990,6 +2228,8 @@ pub struct Renderer {
     pub crack_vbuf: wgpu::Buffer,
     pub destroy: Option<((i32, i32, i32), u32)>,
     pub ui_pipeline: wgpu::RenderPipeline,
+    /// Botones tactiles del port de Android; `None` en escritorio con raton.
+    pub tactil: Option<Tactil>,
     // HUD de Classic con la fuente default.gif del jar.
     pub hud_fuente: Option<([u8; 128], f32, f32)>,
     pub text_pipeline: wgpu::RenderPipeline,
@@ -2104,6 +2344,10 @@ pub struct Renderer {
     /// px. rd-20090515 y rd-161348 usan el espacio de 240 de alto, con el cubo
     /// de 16 y la cruz de 9.
     pub hud_rd160052: bool,
+    /// rd-161348: cruz de 2 px y preview de la esquina espejado.
+    pub hud_rd161348: bool,
+    /// 0.0.13a: contorno negro fino alrededor del bloque apuntado.
+    pub contorno_seleccion: bool,
     // 0.0.19a: barra rapida de nueve bloques. Vacia en las versiones anteriores.
     pub hotbar: Vec<u8>,
     pub hotbar_sel: usize,
@@ -2130,6 +2374,11 @@ pub struct Renderer {
     pub hud_grande: Vec<(String, f32, f32)>,
     /// Pantalla de muerte: velo en gradiente 0x60500000 -> 0xA0803030.
     pub hud_velo_muerte: bool,
+    /// 0.26 quito el gradiente: el velo de muerte va de un solo color.
+    pub hud_velo_plano: bool,
+    pub outline_uniform: wgpu::Buffer,
+    pub outline_bg: wgpu::BindGroup,
+    pub outline_vbuf: wgpu::Buffer,
     /// Velo del menu: rango de ui_vbuf que se dibuja DESPUES del HUD (el jar
     /// pinta la pantalla encima de corazones y barra).
     pub ui_velo_ini: u32,
@@ -2165,6 +2414,11 @@ pub struct Renderer {
     pub cloud_vbuf: wgpu::Buffer,
     pub cloud_ibuf: wgpu::Buffer,
     pub nubes: bool,
+    /// Plano lejano de la camara en bloques. 512 por defecto; la F de
+    /// c0.0.12a lo acerca a la distancia elegida, y asi el terreno de mas alla
+    /// queda recortado sin tocar las mallas (los bordes de chunk no tienen
+    /// caras y descartar chunks enteros abria agujeros).
+    pub far: f32,
     pub nubes_dim: [f32; 3],
     pub nubes_inicio: std::time::Instant,
     // Plano de cielo de `a/g.java`: quad a Level.depth+10 con el color de la
@@ -2211,11 +2465,21 @@ impl Renderer {
             })
             .await
             .unwrap();
+        // Android con GLES solo permite 16 KB de uniform buffer por binding, y
+        // el limite por defecto de wgpu pide 64 KB: request_device fallaba con
+        // LimitsExceeded y el juego moria al arrancar en el telefono. Los
+        // uniformes del juego miden 256 bytes, asi que se pide lo que permita el
+        // adaptador; en Vulkan y en escritorio ese limite ya es 64 KB o mas y
+        // esto no cambia nada.
+        let mut limits = wgpu::Limits::default();
+        limits.max_uniform_buffer_binding_size = limits
+            .max_uniform_buffer_binding_size
+            .min(adapter.limits().max_uniform_buffer_binding_size);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: None,
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
+                required_limits: limits,
                 memory_hints: wgpu::MemoryHints::default(),
                 trace: wgpu::Trace::Off,
             })
@@ -3105,6 +3369,25 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Contorno negro de 0.0.13a: uniform, bind group y malla propios para
+        // no pisar el color del resaltado ni el de la grieta.
+        let outline_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("outline uniform"),
+            size: 144,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let outline_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("outline bg"),
+            layout: &hit_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: outline_uniform.as_entire_binding() }],
+        });
+        let outline_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("outline vbuf"),
+            size: (320 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let hit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hit pipeline"),
             layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -3907,6 +4190,7 @@ impl Renderer {
             crack_vbuf,
             destroy: None,
             ui_pipeline,
+            tactil: None,
             hud_fuente,
             text_pipeline,
             text_uniform,
@@ -3974,6 +4258,8 @@ impl Renderer {
             toast_pipeline,
             hud_bloque: None,
             hud_rd160052: false,
+            hud_rd161348: false,
+            contorno_seleccion: false,
             hotbar: Vec::new(),
             hotbar_sel: 0,
             inventario: Vec::new(),
@@ -3989,6 +4275,7 @@ impl Renderer {
             hud_botones: Vec::new(),
             hud_grande: Vec::new(),
             hud_velo_muerte: false,
+            hud_velo_plano: false,
             ui_velo_ini: 0,
             ui_velo_n: 0,
             hud_menu_n: 0,
@@ -4011,6 +4298,9 @@ impl Renderer {
             hit_tex_bg,
             hit_flat_bg,
             hit_face_vbuf,
+            outline_uniform,
+            outline_bg,
+            outline_vbuf,
             model_pipeline,
             model_brillo_pipeline,
             model_uniform,
@@ -4024,6 +4314,7 @@ impl Renderer {
             cloud_vbuf,
             cloud_ibuf,
             nubes: false,
+            far: 512.0,
             nubes_dim: [0.0; 3],
             nubes_inicio: std::time::Instant::now(),
             cielo_plano: false,
@@ -4321,7 +4612,7 @@ impl Renderer {
         // El mundo mide 256x256x64: la diagonal maxima ronda 370 bloques. Un
         // far de 512 deja margen y gasta mucha mas precision de profundidad que
         // 1000, que es lo que hacia parpadear caras casi coplanares al moverse.
-        let view_proj = mat_mul(&perspective(70.0f32.to_radians(), self.config.width as f32 / self.config.height as f32, 0.05, 512.0), &look_at(eye, yaw, pitch, roll));
+        let view_proj = mat_mul(&perspective(70.0f32.to_radians(), self.config.width as f32 / self.config.height as f32, 0.05, self.far), &look_at(eye, yaw, pitch, roll));
         // Pasada de niebla de rd-132211: GL_EXP, densidad 0.2, color (14,11,10).
         let fu = Uniforms {
             view_proj,
@@ -4464,6 +4755,9 @@ impl Renderer {
             } else if self.hud_rd160052 {
                 // rd-160052: la GUI va en pixeles y su cruz mide 17 px.
                 ui_verts.extend(cruz_quads_px(self.config.width, self.config.height, 17.0));
+            } else if self.hud_rd161348 {
+                // rd-161348 engrosa la cruz a 2 px.
+                ui_verts.extend(cruz_quads_gruesa(self.config.width, self.config.height));
             } else {
                 ui_verts.extend(cruz_quads(self.config.width, self.config.height));
             }
@@ -4476,7 +4770,19 @@ impl Renderer {
         if !self.hud_botones.is_empty() || self.hud_velo_muerte {
             self.ui_velo_ini = (ui_verts.len() / 7) as u32;
             let (tw, th) = (self.hud_gui_tam[0], self.hud_gui_tam[1]);
-            if self.hud_velo_muerte {
+            if self.hud_velo_muerte && self.hud_velo_plano {
+                // 0.26 quito el gradiente; queda un velo de un solo color.
+                ui_rect(
+                    &mut ui_verts,
+                    0.0,
+                    0.0,
+                    self.config.width as f32,
+                    self.config.height as f32,
+                    [0x50 as f32 / 255.0, 0x20 as f32 / 255.0, 0x20 as f32 / 255.0, 0x80 as f32 / 255.0],
+                    self.config.width,
+                    self.config.height,
+                );
+            } else if self.hud_velo_muerte {
                 // c/p.java: a(0, 0, w, h, 0x60500000, 0xA0803030), un solo quad
                 // con el color interpolado de arriba abajo (ARGB).
                 ui_rect_grad(
@@ -4801,6 +5107,13 @@ impl Renderer {
                 self.hud_menu_n = 0;
             }
         }
+        // Los botones tactiles van al final del overlay: encima del HUD y debajo
+        // de nada mas (el velo de pausa solo existe en las versiones del jar).
+        // Se anaden ANTES del `if` porque en Android puede no haber cruz ni HUD:
+        // con la lista vacia el bloque entero se saltaba y no se dibujaba nada.
+        if let Some(t) = &self.tactil {
+            tactil_quads(&mut ui_verts, t, self.config.width, self.config.height);
+        }
         if !ui_verts.is_empty() {
             let n = (ui_verts.len() / 7) as u32;
             if (n as usize) <= UI_MAX_VERTS {
@@ -4868,7 +5181,11 @@ impl Renderer {
             hud_verts.extend(if self.hud_rd160052 {
                 hud_cubo_160052(id, w, h)
             } else {
-                hud_cubo_vertices(id, w, h)
+                let mut v = hud_cubo_vertices(id, w, h);
+                if self.hud_rd161348 {
+                    voltear_hud_x(&mut v);
+                }
+                v
             });
         }
         if !self.hotbar.is_empty() {
@@ -5244,6 +5561,26 @@ impl Renderer {
                 pass.set_bind_group(0, &self.hit_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.hit_face_vbuf.slice(..));
                 pass.draw(0..verts.len() as u32, 0..1);
+                // 0.0.13a: contorno negro fino del bloque apuntado.
+                if self.contorno_seleccion {
+                    let cont = outline_vertices((hx, hy, hz));
+                    let ou = HitU { view_proj, model: ident, color: [0.0, 0.0, 0.0, 1.0] };
+                    self.queue.write_buffer(&self.outline_uniform, 0, unsafe {
+                        std::slice::from_raw_parts(&ou as *const HitU as *const u8, std::mem::size_of::<HitU>())
+                    });
+                    self.queue.write_buffer(&self.outline_vbuf, 0, unsafe {
+                        std::slice::from_raw_parts(
+                            cont.as_ptr() as *const u8,
+                            std::mem::size_of_val(&cont[..]),
+                        )
+                    });
+                    pass.set_pipeline(&self.hit_pipeline);
+                    pass.set_bind_group(1, &self.hit_flat_bg, &[]);
+                    pass.set_bind_group(0, &self.outline_bg, &[]);
+                    pass.set_vertex_buffer(0, self.outline_vbuf.slice(..));
+                    pass.draw(0..cont.len() as u32, 0..1);
+                    pass.set_bind_group(0, &self.hit_bind_group, &[]);
+                }
             }
             // Overlay de rotura del jar: cubo entero con la textura de grieta
             // mientras se pica (h = (f + parcial - 1) / dureza).

@@ -189,6 +189,31 @@ The `pequeno` profile strips symbols and optimises for size so the installer sta
 looks there for the `.exe` asset with its `size` and its `digest: sha256:…`, so a
 release without a published SHA-256 is neither downloaded nor run.
 
+### Linux (Ubuntu and derivatives)
+
+The launcher and every game executable build for Linux with no engine changes:
+
+```bash
+cargo build --profile pequeno --bins
+```
+
+No `--target`: on Linux it builds natively and everything lands in `target/pequeno/`,
+in the same folder, because the launcher looks for the executable of the selected
+build next to itself.
+
+- Data lives in `~/.local/share/Rustium` (or `$XDG_DATA_HOME/Rustium` when set):
+  `worlds/`, `instances.txt`, `config.txt` and `news.txt`. On Windows it is still
+  `%APPDATA%\Rustium`. `RUSTIUM_DATA` moves that folder on any system. The
+  `.minecraft` copy is looked up in `~/.minecraft` (or wherever `RUSTIUM_MC` says).
+- The instance folder picker uses the XDG portal (`xdg-desktop-portal`, which Ubuntu
+  ships); without a portal that button opens no dialog, but the rest of the launcher
+  works the same.
+- The legacy sound is Windows-only (waveOut); on Linux the game plays silently.
+- Automatic updates are not offered outside Windows: the releases only carry the
+  Inno Setup installer.
+- It needs a Vulkan or OpenGL card and the desktop's X11/Wayland libraries, which a
+  normal desktop Ubuntu has.
+
 ## License
 
 Rustium is released under the [Apache License 2.0](LICENSE), with the attribution

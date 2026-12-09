@@ -131,7 +131,8 @@ fn chunks_tocados(
 // Teclas de seleccion de bloque de RubyDung: 1=piedra, 2=tierra, 3=ladrillo,
 // 4=madera y 6=arbusto. El Java compara Keyboard.getEventKey() con 2,3,4,5,7,
 // pero esos son los keycodes de LWJGL de las teclas fisicas 1,2,3,4,6
-// (Keyboard.KEY_1=2 ... KEY_4=5, KEY_6=7). rd-160052 no tiene el tile Bush.
+// (Keyboard.KEY_1=2 ... KEY_4=5, KEY_6=7). El tile Bush solo existe en
+// rd-161348: la wiki lo data en esa build, no en rd-20090515.
 fn bloque_para_tecla(version: &str, tecla: &str) -> Option<u8> {
     // 0.0.14a es la primera con las nueve teclas y con menas, arena, grava y
     // madera. La wiki no detalla el orden de la paleta; se sigue el de los ids
@@ -155,7 +156,7 @@ fn bloque_para_tecla(version: &str, tecla: &str) -> Option<u8> {
         "2" => Some(tiles::TIERRA),
         "3" => Some(tiles::LADRILLO),
         "4" => Some(tiles::MADERA),
-        "6" if version != "rd-160052" => Some(tiles::ARBUSTO),
+        "6" if version == "rd-161348" => Some(tiles::ARBUSTO),
         _ => None,
     }
 }
@@ -317,6 +318,30 @@ fn fog_lava(version: &str) -> (f32, [f32; 4]) {
     }
 }
 
+/// Distancia de dibujado que aplica la F de c0.0.12a, en bloques y medida en
+/// el plano x/y. El jar cicla cuatro pasos (FAR, NORMAL, SHORT, TINY) y el
+/// port los recorta con `Renderer::distancia_dibujo`; 0 deja todo el mundo,
+/// porque mide 256x256 y la diagonal no llega a 512. Los tres cortes son
+/// valores del port: del jar solo consta que hay cuatro pasos.
+fn distancia_dibujo_012a(vista: u8) -> f32 {
+    match vista & 3 {
+        0 => 0.0,
+        1 => 160.0,
+        2 => 96.0,
+        _ => 48.0,
+    }
+}
+
+/// Nombre del paso, para el aviso del chat (RenderDistance del jar).
+fn nombre_distancia_012a(vista: u8) -> &'static str {
+    match vista & 3 {
+        0 => "FAR",
+        1 => "NORMAL",
+        2 => "SHORT",
+        _ => "TINY",
+    }
+}
+
 /// 0.0.13a volvio al salto de 0.0.11a y cambio la fisica de agua/lava y los
 /// controles de R y salto. Se mantiene separado del resto de Classic para no
 /// alterar las variantes de 0.0.12a.
@@ -457,6 +482,13 @@ fn es_opciones_largas(version: &str) -> bool {
 /// hereda la paleta de pruebas (B), que es un anadido del port para 0.27.
 fn es_027_o_030_s(version: &str) -> bool {
     es_027(version) || es_030_s(version)
+}
+
+/// La lluvia nace en 0.26 (la wiki: "Added splash, rain and smoke. Created by
+/// pressing F5") y sigue en 0.27 y en 0.30-s. Antes estaba atada a 0.27/0.30-s
+/// y dejaba fuera a 0.26, la build que la estreno.
+fn hay_lluvia(version: &str) -> bool {
+    es_027_familia(version) || es_030_s(version)
 }
 
 /// 0.0.21a sube el alcance de construccion a 5 bloques; 0.24 lo baja a 4.
@@ -1112,8 +1144,10 @@ struct App {
     particulas: Vec<Particula>,
     items: Vec<Item>,
     tnts: Vec<Tnt>,
-    /// 0.27: F5 alterna la lluvia (LevelRenderer.H del jar).
+    /// 0.26/0.27: F5 alterna la lluvia (LevelRenderer.H del jar).
     lluvia: bool,
+    /// 0.24: distancia caida desde el ultimo apoyo, para el dano al aterrizar.
+    caida: f32,
     keys: HashSet<String>,
     grabbed: bool,
     last: Instant,
@@ -1499,8 +1533,8 @@ impl App {
             tnts: Vec::new(),
             // `l.H` del jar nace en false: solo F5 (tecla 63) la enciende. El
             // arnes puede arrancar mojado con RD_SMOKE_LLUVIA.
-            lluvia: std::env::var_os("RD_SMOKE_LLUVIA").is_some()
-                && (es_027_familia(version) || es_030_s(version)),
+            lluvia: std::env::var_os("RD_SMOKE_LLUVIA").is_some() && hay_lluvia(version),
+            caida: 0.0,
             keys: HashSet::new(),
             grabbed: false,
             last: Instant::now(),
@@ -1603,6 +1637,14 @@ impl App {
         {
             app.sembrar_inicial_survival();
         }
+        // 0.28-0.30 creativo: la wiki dice que solo aparecen ovejas.
+        if es_tardia(version)
+            && !sin_zombis
+            && !cargado
+            && std::env::var_os("RD_SMOKE_FOTO").is_none()
+        {
+            app.sembrar_inicial_ovejas();
+        }
         // Escena de captura de la oveja: RD_SMOKE_OVEJA=1 deja dos ovejas
         // delante de la camara (la segunda esquilada con =2). No toca el
         // juego normal.
@@ -1690,6 +1732,12 @@ impl App {
             }
             // RD_SMOKE_POS="x,y,z" y RD_SMOKE_YAW para las capturas del borde
             // sin teletransporte (0.25 no tiene /tp).
+            // RD_SMOKE_VISTA=0..3 fija la distancia de dibujado de c0.0.12a
+            // para carear las capturas de la F (FAR, NORMAL, SHORT, TINY).
+            if let Ok(v) = std::env::var("RD_SMOKE_VISTA") {
+                app.vista = v.parse::<u8>().unwrap_or(0) & 3;
+                app.distancia_corta = app.vista >= 2;
+            }
             if let Ok(p) = std::env::var("RD_SMOKE_POS") {
                 let n: Vec<f32> = p.split(',').filter_map(|v| v.trim().parse().ok()).collect();
                 if n.len() >= 3 {
@@ -2079,6 +2127,8 @@ impl App {
             r.hud_botones = botones_hud;
             r.hud_grande = grande;
             r.hud_velo_muerte = self.muerto && es_supervivencia(self.version);
+            // 0.26 quito el gradiente de las pantallas: su velo va de un color.
+            r.hud_velo_plano = es_026(self.version);
             // 0.27-0.30 tambien usan gui.png para los botones y la barra
             // rapida del jar (0.28 ya no tiene el HUD de texto de 0.0.23a).
             r.hud_jar = es_supervivencia(self.version) || es_opciones_largas(self.version);
@@ -2420,6 +2470,26 @@ impl App {
                 println!("PASO tipo={tipo} bloque={}", self.nivel.get(x, y, z));
             }
             self.audio.tocar(&format!("step.{tipo}"));
+        }
+    }
+
+    /// 0.24: Mob.fallDistance acumula la velocidad de bajada en el aire y al
+    /// tocar el suelo quita 1 de vida por bloque pasado de los 3 seguros.
+    fn actualizar_caida(&mut self) {
+        if !es_supervivencia(self.version) || self.muerto {
+            self.caida = 0.0;
+            return;
+        }
+        if self.jugador.on_ground {
+            if self.caida > 3.0 {
+                let n = self.caida.floor() as i32 - 3;
+                if n > 0 {
+                    self.dano_jugador_desde(n, None);
+                }
+            }
+            self.caida = 0.0;
+        } else if self.jugador.zd < 0.0 {
+            self.caida += -self.jugador.zd;
         }
     }
 
@@ -2822,6 +2892,85 @@ impl App {
         }
     }
 
+    /// 0.28-0.30 creativo: el spawner del jar solo deja ovejas, con la misma
+    /// colocacion que el de 0.30 (suelo solido, hueco y 16 bloques de distancia).
+    fn spawn_ovejas(&mut self, intentos: i32, usar_jugador: bool) {
+        let (ancho, alto, fondo) = (
+            self.nivel.ancho as i32,
+            self.nivel.alto as i32,
+            self.nivel.fondo as i32,
+        );
+        let (ox, oy, oz) = if usar_jugador {
+            (self.jugador.x, self.jugador.y, self.jugador.z)
+        } else {
+            self.spawn
+        };
+        for _ in 0..intentos {
+            let x = self.nivel.random.next_int(ancho);
+            let y = (self.nivel.random.next_float().min(self.nivel.random.next_float())
+                * fondo as f32) as i32;
+            let z = self.nivel.random.next_int(alto);
+            let id = self.nivel.get(x, z, y);
+            if self.nivel.is_solid_tile(x, z, y)
+                || tiles::es_liquido(id)
+                || (self.nivel.is_lit(x, z, y) && self.nivel.random.next_int(5) != 0)
+            {
+                continue;
+            }
+            for _ in 0..3 {
+                let (mut sx, mut sy, mut sz) = (x, y, z);
+                for _ in 0..3 {
+                    sx += self.nivel.random.next_int(6) - self.nivel.random.next_int(6);
+                    sz += self.nivel.random.next_int(6) - self.nivel.random.next_int(6);
+                    sy += self.nivel.random.next_int(1) - self.nivel.random.next_int(1);
+                    if sx < 0
+                        || sz < 1
+                        || sy < 0
+                        || sy >= fondo - 2
+                        || sx >= ancho
+                        || sz >= alto
+                    {
+                        continue;
+                    }
+                    if !self.nivel.is_solid_tile(sx, sz, sy - 1)
+                        || self.nivel.is_solid_tile(sx, sz, sy)
+                        || self.nivel.is_solid_tile(sx, sz, sy + 1)
+                    {
+                        continue;
+                    }
+                    let (fx, fy, fz) = (sx as f32 + 0.5, sz as f32 + 0.5, sy as f32 + 1.0);
+                    let (dx, dy, dz) = (fx - ox, fz - oz, fy - oy);
+                    if dx * dx + dy * dy + dz * dz < 256.0 {
+                        continue;
+                    }
+                    let mut mob = Zombie::new_tipo(&self.nivel, fx, fy, fz, TipoMob::Oveja);
+                    mob.e.set_pos(fx, fy, fz);
+                    if self.nivel.cajas(&mob.e.bb).is_empty() && !self.nivel.liquido(&mob.e.bb) {
+                        self.zombis.push(mob);
+                    }
+                }
+            }
+        }
+    }
+
+    fn sembrar_inicial_ovejas(&mut self) {
+        let n = (self.nivel.ancho * self.nivel.alto * self.nivel.fondo / 800) as i32;
+        self.spawn_ovejas(n, false);
+    }
+
+    fn intentar_spawn_ovejas(&mut self) {
+        if std::env::var_os("RD_SMOKE_SIN_ZOMBIS").is_some() {
+            return;
+        }
+        let n = (self.nivel.ancho * self.nivel.alto * self.nivel.fondo / 64 / 64 / 64) as i32;
+        if n > 0
+            && self.zombis.len() < (n * 20) as usize
+            && self.nivel.random.next_int(100) < n
+        {
+            self.spawn_ovejas(n, true);
+        }
+    }
+
     /// d/c.b(Level): width*height*depth/800 intentos al crear el nivel.
     fn sembrar_inicial_030(&mut self) {
         let n = (self.nivel.ancho * self.nivel.alto * self.nivel.fondo / 800) as i32;
@@ -3081,7 +3230,7 @@ impl App {
     /// columna del anillo 11x11. La UV vertical avanza con la altura y con el
     /// contador de ticks; el alfa cae con la distancia al jugador.
     fn vertices_lluvia(&self, a: f32, out: &mut Vec<Vertex>) {
-        if !es_027_o_030_s(self.version) || !self.lluvia {
+        if !hay_lluvia(self.version) || !self.lluvia {
             return;
         }
         let px = self.jugador.x.floor() as i32;
@@ -3136,7 +3285,7 @@ impl App {
     /// en x/z +-4 y solo si la superficie de esa columna esta a +-4 de la
     /// altura del jugador.
     fn tick_lluvia(&mut self) {
-        if !es_027_o_030_s(self.version) || !self.lluvia {
+        if !hay_lluvia(self.version) || !self.lluvia {
             return;
         }
         let px = self.jugador.x as i32;
@@ -4069,11 +4218,12 @@ impl ApplicationHandler for App {
                 )
                 .unwrap(),
         );
-        // rd-160052 arranca a pantalla completa: su RubyDung.java tiene
-        // FULLSCREEN_MODE = true y llama a Display.setFullscreen(true), y de
-        // ahi saca el tamano de la GUI. El arnes y una instancia con tamano
-        // propio (RD_WIDTH/RD_HEIGHT) se quedan en ventana.
-        if self.version == "rd-160052"
+        // rd-20090515 y rd-160052 arrancan a pantalla completa: sus
+        // RubyDung.java tienen FULLSCREEN_MODE = true y llaman a
+        // Display.setFullscreen(true). rd-161348 vuelve a ventana. El arnes y
+        // una instancia con tamano propio (RD_WIDTH/RD_HEIGHT) se quedan en
+        // ventana.
+        if matches!(self.version, "rd-20090515" | "rd-160052")
             && !smoke
             && std::env::var_os("RD_WIDTH").is_none()
             && std::env::var_os("RD_HEIGHT").is_none()
@@ -4151,6 +4301,10 @@ impl ApplicationHandler for App {
         // cubo va en (width-48, 48) a escala 48 y la cruz mide 17 px, no los 9
         // del espacio de 240 de alto de rd-20090515/rd-161348.
         renderer.hud_rd160052 = self.version == "rd-160052";
+        // rd-161348: cruz mas gruesa y preview de la esquina espejado.
+        renderer.hud_rd161348 = self.version == "rd-161348";
+        // 0.0.13a: contorno negro fino del bloque apuntado.
+        renderer.contorno_seleccion = es_13a(self.version);
         // setupFog(1) de esta familia: GL_EXP densidad 0.06 con el color casi
         // negro para las caras a oscuras; su renderHit usa medio alfa.
         renderer.fog_densidad = 0.06;
@@ -4348,7 +4502,7 @@ impl ApplicationHandler for App {
                 // (LevelRenderer.H). Solo con el juego activo, no en menus.
                 if state == ElementState::Pressed
                     && !repeat
-                    && es_027_o_030_s(self.version)
+                    && hay_lluvia(self.version)
                     && matches!(&logical_key, Key::Named(NamedKey::F5))
                 {
                     self.lluvia = !self.lluvia;
@@ -4412,8 +4566,28 @@ impl ApplicationHandler for App {
                             let _ = self.nivel.save();
                         }
                         Key::Character(c) => {
-                            if c.eq_ignore_ascii_case("r") && es_13a(self.version) {
+                            // 0.0.13a y 0.0.14a: R reaparece. En 0.0.13a el
+                            // punto es al azar; desde 0.0.14a es el fijo del
+                            // mundo (ver el tick).
+                            if c.eq_ignore_ascii_case("r")
+                                && (es_13a(self.version) || es_familia_014(self.version))
+                            {
                                 self.reinicio_presionado = true;
+                            }
+                            // 0.0.12a: F cicla las cuatro distancias de dibujado
+                            // y N genera un nivel nuevo.
+                            if es_012a(self.version) && c.eq_ignore_ascii_case("f") {
+                                self.vista = (self.vista + 1) & 3;
+                                self.distancia_corta = self.vista >= 2;
+                                self.chat(format!(
+                                    "Distancia: {}",
+                                    nombre_distancia_012a(self.vista)
+                                ));
+                                return;
+                            }
+                            if es_012a(self.version) && c.eq_ignore_ascii_case("n") {
+                                self.generar_nivel_nuevo(1);
+                                return;
                             }
                             // Survival Test: H come una seta marron y cura 3.
                             if c.eq_ignore_ascii_case("h") && es_supervivencia(self.version) {
@@ -4452,13 +4626,12 @@ impl ApplicationHandler for App {
                                 // mc-161616: Y invierte el eje del raton.
                                 self.invertir_y = !self.invertir_y;
                             } else if c.eq_ignore_ascii_case("g")
-                                && self.version != "rd-160052"
                                 && !es_supervivencia(self.version)
                             {
                                 // RubyDung: G suelta un zombi en la posicion del jugador
                                 // (sin resetPos, a diferencia de los 10 iniciales).
-                                // La wiki data la tecla en rd-20090515, asi que
-                                // rd-160052, el build anterior, no la tiene.
+                                // La wiki data la tecla en rd-20090515 y sigue en
+                                // rd-160052, que va despues segun la fecha.
                                 let mut z = Zombie::new(&self.nivel, self.jugador.x, self.jugador.y, self.jugador.z);
                                 // El constructor del Java legacy llama a setPos, que
                                 // recoloca tambien la caja (bb). El constructor
@@ -5199,6 +5372,9 @@ impl ApplicationHandler for App {
             // `intentar_spawn_mobs`. La foto y el arnes de captura no la usan.
             if es_030_s(self.version) && std::env::var_os("RD_SMOKE_FOTO").is_none() {
                 self.intentar_spawn_030();
+            } else if es_tardia(self.version) && std::env::var_os("RD_SMOKE_FOTO").is_none() {
+                // 0.28-0.30 creativo: solo ovejas.
+                self.intentar_spawn_ovejas();
             } else if es_supervivencia(self.version)
                 && std::env::var_os("RD_SMOKE_FOTO").is_none()
             {
@@ -5313,6 +5489,7 @@ impl ApplicationHandler for App {
                     self.reiniciar_supervivencia();
                 }
             } else if version_13a {
+                let reinicio = self.reinicio_presionado;
                 self.jugador.tick_con(
                     &self.nivel,
                     f,
@@ -5321,9 +5498,17 @@ impl ApplicationHandler for App {
                     // con la tecla apretada vuelve a saltar.
                     jump,
                     jump,
-                    self.reinicio_presionado,
+                    // 0.0.13a reinicia en un punto al azar; desde 0.0.14a el
+                    // punto es siempre el spawn del mundo, asi que alli no se
+                    // pasa por resetPos.
+                    reinicio && es_13a(self.version),
                     true,
                 );
+                if reinicio && es_familia_014(self.version) {
+                    let (sx, sy, sz) = self.spawn;
+                    self.jugador
+                        .nacer_en(&self.nivel, sx as i32, sy as i32, sz as i32);
+                }
                 self.salto_presionado = false;
                 self.reinicio_presionado = false;
             } else {
@@ -5337,6 +5522,8 @@ impl ApplicationHandler for App {
             }
             // Mob.tick: aire bajo el agua y dano al agotarse.
             self.actualizar_aire();
+            // 0.24: dano por caida al aterrizar.
+            self.actualizar_caida();
             // Entity.move: pasos sobre el bloque que hay bajo los pies.
             self.actualizar_pasos();
         }
@@ -5705,6 +5892,26 @@ impl ApplicationHandler for App {
                 r.fog_exp_principal = 1.0;
                 r.fog_linear_principal = 0.0;
             }
+            // c0.0.12a: la F del jar recorta el mundo a la distancia elegida.
+            // El port acerca el plano lejano de la camara a esa distancia en
+            // vez de descartar chunks enteros: los bordes de chunk no tienen
+            // caras y saltarlos abria agujeros. La niebla lineal del pase
+            // iluminado termina en el mismo borde para que el corte no se vea;
+            // FAR deja el plano en 512 y la niebla de siempre. Bajo agua o
+            // lava manda la niebla del liquido.
+            if es_012a(self.version) {
+                let dist = distancia_dibujo_012a(self.vista);
+                r.far = if dist > 0.0 { dist } else { 512.0 };
+                if dist > 0.0 && self.jugador.liquido(&self.nivel).is_none() {
+                    r.fog_color_principal = [r.cielo[0], r.cielo[1], r.cielo[2], 1.0];
+                    r.fog_exp_principal = 0.0;
+                    r.fog_linear_principal = 1.0;
+                    r.fog_start_principal = dist * 0.55;
+                    r.fog_end_principal = dist;
+                }
+            } else {
+                r.far = 512.0;
+            }
             r.hit_preview = preview;
             // Overlay de rotura: la grieta es (f + parcial - 1) / dureza y el
             // jar dibuja la textura 240 + (int)(h * 10) mientras se pica.
@@ -6058,6 +6265,19 @@ fn mano_brazo(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_f_de_0012a_recorta_la_distancia_de_dibujado() {
+        // FAR no recorta; NORMAL, SHORT y TINY bajan el corte paso a paso, y el
+        // aviso dice el nombre del RenderDistance del jar.
+        assert_eq!(distancia_dibujo_012a(0), 0.0);
+        let pasos: Vec<f32> = (1..4).map(distancia_dibujo_012a).collect();
+        assert!(pasos.windows(2).all(|p| p[0] > p[1]), "{pasos:?}");
+        assert_eq!(nombre_distancia_012a(0), "FAR");
+        assert_eq!(nombre_distancia_012a(1), "NORMAL");
+        assert_eq!(nombre_distancia_012a(2), "SHORT");
+        assert_eq!(nombre_distancia_012a(3), "TINY");
+    }
 
     #[test]
     fn un_bloque_en_la_costura_marca_los_chunks_vecinos() {
@@ -6958,7 +7178,8 @@ mod tests {
         assert_eq!(bloque_para_tecla("rd-20090515", "2"), Some(tiles::TIERRA));
         assert_eq!(bloque_para_tecla("rd-20090515", "3"), Some(tiles::LADRILLO));
         assert_eq!(bloque_para_tecla("rd-20090515", "4"), Some(tiles::MADERA));
-        assert_eq!(bloque_para_tecla("rd-20090515", "6"), Some(tiles::ARBUSTO));
+        // El sapling llega en rd-161348: en rd-20090515 la 6 no hace nada.
+        assert_eq!(bloque_para_tecla("rd-20090515", "6"), None);
         assert_eq!(bloque_para_tecla("rd-161348", "6"), Some(tiles::ARBUSTO));
         // La 5 y la 7 no seleccionan bloque en RubyDung.
         assert_eq!(bloque_para_tecla("rd-20090515", "5"), None);
