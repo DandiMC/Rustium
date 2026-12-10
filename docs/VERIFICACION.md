@@ -341,3 +341,102 @@ Antes de 0.14a, `Enter` guarda el nivel (`0.13a_03` llama a `d()`, que escribe `
 - Humo de `classic013a` y `classic018a`: `SMOKE OK`.
 - No se ejecutaron los jars originales: se leyo su bytecode. Las teclas no se probaron a mano en
   pantalla.
+
+## Regresiones de 0.4.10 (diciembre 2026)
+
+### R en 0.24 Survival Test
+
+`teclas_tactiles()` (la fila de botones de arriba, nueva en 0.4.10) daba R cuando
+`es_familia_014(version)`, y esa funcion incluye `0.24_SURVIVAL_TEST` y `0.25_SURVIVAL_TEST`.
+El teclado tenia el mismo fallo: R ponia `reinicio_presionado` (reaparecer).
+
+Jar `c0.24_st_03`, `com/mojang/minecraft/j.java`: los binds son Forward W, Left A, Back S,
+Right D, Jump SPACE, Build B, Chat T, Toggle fog F, Save location ENTER y Load location R.
+R existe, pero es "Load location", no reaparecer, y el puerto no la usa. 0.24 tampoco tiene
+M (su Options solo cambia el sonido) ni Y.
+
+Arreglo: `tiene_r_reinicio()` (0.13a y 0.14a-0.23a, nunca Survival) y `tiene_mute_m()`
+(0.0.22a y 0.0.23a). `tiene_eje_y()` ya no incluye Survival: la Y se queda donde la tiene el
+jar (mc-161616 y c0.0.x hasta 0.23a).
+
+### Eje vertical
+
+`mirar_raton()` queda como funcion aparte y con test: raton abajo mira abajo
+(`fwd.y = sin(x_rot)`), igual que `Entity.turn` del jar (`xRot -= dy`). El toque nuevo de
+0.4.10 usa la misma resta. Lo unico que 0.4.10 metio en 0.24 era la Y, que cambiaba el eje
+sin avisar; ya no esta.
+
+Comprobado: `cargo test --bin classic024` (120 pasan) y captura del arnes con RD_TACTIL, en la
+que 0.24 muestra TAB, F3 e II (antes R, M, TAB, F3 e II).
+
+## Movil (diciembre 2026)
+
+Probado con `adb` en un OnePlus CPH2637 (2400x1080 en horizontal).
+
+### UI cortada
+
+La ventana de Android dice 1080x2400 (vertical) aunque el lienzo es 2400x1080: el sistema gira
+el buffer. La GUI se calculaba con `inner_size()`, asi que la barra rapida y el marcador salian
+cortados por arriba y por abajo, y los botones tactiles no estaban donde se dibujaban.
+Arreglo: `render()` toma el tamaño del swapchain (`frame.texture.size()`) y lo copia a
+`config`; el toque y los botones usan `config`, no `inner_size()`.
+
+### Mundo de piedra
+
+Todas las builds guardaban su `level.dat` en el mismo directorio de trabajo. Los ids de bloque
+cambian entre versiones, asi que cargar el mundo de otra build pintaba otro bloque en cada
+numero. Arreglo: `launcher::arrancar` cambia a `files/mundos/<build>` antes de arrancar el
+motor, un mundo por build.
+
+### Contador de jugadores y base de datos
+
+Ya existia: el launcher del PC usa el proyecto de Supabase del repo (`ping` y
+`players_online`). Faltaba en el movil porque `ureq` no entraba en el APK. Ahora `src/online.rs`
+hace la misma consulta, la feature `movil` incluye `ureq` y el manifiesto pide INTERNET. El menu
+ensena "N jugando ahora" bajo la version y refresca cada minuto.
+
+Comprobado en el telefono: el menu muestra "2 jugando ahora"; la 0.30-s entra con la barra
+rapida y el marcador completos, y el boton II abre el menu de pausa.
+
+### Desfase del menu de pausa
+
+Tocar "Load level..." marcaba "Save level...". Los botones del jar (pausa y muerte) se buscan
+con `raton_gui()`, que lee `self.raton`. En Android no hay raton: solo cambia con
+`CursorMoved`, que llega despues del toque. El clic sintetico del dedo se probaba entonces con
+la posicion del toque *anterior*, un boton mas arriba.
+Arreglo: `clic_en()` pone `self.raton` en el punto del dedo antes de lanzar el clic sintetico.
+Tambien `tocar_pantalla()` mide la barra y el inventario con `r.config` (el lienzo) y no con
+`inner_size()` (vertical en Android).
+
+Comprobado en horizontal: Options, Load level, Generate new level, Normal y Back to game
+responden al primer toque. En vertical los mismos botones responden igual.
+
+### Vertical: lo que hace el jar
+
+Descompilado con CFR (`analisis/herramientas/cfr.jar`) de `c0.30-s-1858.jar` y
+`c0.24_st_03.jar`.
+
+No hay clase `ScaledResolution` en ninguna de las dos builds. La escala esta a mano, dos veces
+por build:
+
+- 0.30-s, `com/mojang/minecraft/i.java:31-32` y `l.java:184-185`:
+  `n2 = this.b * 240 / this.b.c` (ancho de pantalla * 240 / alto) y
+  `n3 = this.b.c * 240 / this.b.c` (siempre 240). Luego `glOrtho(0, n2, n3, 0, 100, 300)`.
+  `l.java` pasa esos dos numeros a la GUI (`o2.a(this, n2, n3)`).
+- 0.24, `com/mojang/minecraft/h.java:30-31` y `k.java:184-185`: la misma formula, letras
+  cambiadas.
+- Botones de la pausa, 0.30-s `e/n.java:15-19`: `x = ancho/2 - 100`, `y = alto/4 + n`, y el
+  tamano por defecto de `e/e.java:12-13`: 200x20.
+
+Asi que la GUI es **siempre 240 unidades de alto** y `ancho*240/alto` de ancho. En un lienzo
+vertical de 1080x2400 eso da 108x240: un boton de 200 no cabe y la barra rapida (182 unidades
+centrada en 54) tambien se sale. El original no tenia ventana vertical: no se podia jugar asi.
+El port ya usaba esa misma formula, asi que la GUI no se toca.
+
+Arreglo: el juego se queda en horizontal
+(`mobile/Cargo.toml`, `activity.orientation = "sensorLandscape"`). Asi el lienzo nunca es mas
+alto que ancho y la regla del jar da un resultado jugable.
+
+Comprobado con el telefono forzado en vertical (`user_rotation 0`, sensores apagados): la app
+sigue en 2400x1080, el menu y la pausa salen enteros, Load level y Back to game responden al
+primer toque, y la barra rapida, los corazones y el marcador quedan dentro de la pantalla.

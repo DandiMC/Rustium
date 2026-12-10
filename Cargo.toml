@@ -1,6 +1,6 @@
 [package]
 name = "rubydung-rs"
-version = "0.4.10"
+version = "0.4.11"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -12,7 +12,7 @@ default = ["launcher"]
 launcher = ["dep:eframe", "dep:rfd", "dep:ureq"]
 # Menu de arranque del telefono. Solo lo enciende el crate `mobile`; el
 # escritorio no paga los megas de egui.
-movil = ["dep:egui", "dep:egui-winit", "dep:egui-wgpu"]
+movil = ["dep:egui", "dep:egui-winit", "dep:egui-wgpu", "dep:ureq"]
 
 [[bin]]
 name = "rubydung-rs"

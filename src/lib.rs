@@ -17,6 +17,9 @@ pub mod legacy;
 pub mod portadas;
 #[cfg(feature = "movil")]
 pub mod launcher;
+// Contador de jugadores: el mismo Supabase que el launcher del PC.
+#[cfg(any(feature = "launcher", feature = "movil"))]
+pub mod online;
 pub mod versiones;
 // Estas tres las usan tambien los 39 ejecutables de cada version con `#[path]`,
 // asi que desde la biblioteca sobran funciones que si se usan alli.

@@ -99,6 +99,10 @@ pub struct Launcher {
     /// RD_ABRIR=<id>: arranca esa build sola. Es el arnes que comprueba el
     /// cambio de ventana sin hacer clic (no puede haber clics en una captura).
     auto: Option<&'static Build>,
+    /// Cuanta gente esta jugando ahora, segun el contador del proyecto.
+    online: Option<u64>,
+    online_rx: Option<std::sync::mpsc::Receiver<Option<u64>>>,
+    online_t: std::time::Instant,
 }
 
 impl Launcher {
@@ -127,9 +131,38 @@ impl Launcher {
             auto: std::env::var("RD_ABRIR")
                 .ok()
                 .and_then(|id| versiones::BUILDS.iter().find(|b| b.id == id.trim())),
+            online: None,
+            online_rx: None,
+            online_t: std::time::Instant::now() - std::time::Duration::from_secs(60),
         };
         l.escanear();
+        l.contar_jugadores();
         l
+    }
+
+    /// Pregunta cuanta gente hay conectada, sin bloquear el menu: la respuesta
+    /// llega por canal y se recoge en `recoger_jugadores`.
+    fn contar_jugadores(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.online_rx = Some(rx);
+        self.online_t = std::time::Instant::now();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::online::jugadores_online());
+        });
+    }
+
+    fn recoger_jugadores(&mut self) {
+        if let Some(rx) = self.online_rx.take() {
+            match rx.try_recv() {
+                Ok(n) => self.online = n,
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.online_rx = Some(rx),
+                Err(_) => {}
+            }
+        }
+        // Un minuto entre consultas: el contador no cambia por segundos.
+        if self.online_rx.is_none() && self.online_t.elapsed().as_secs() >= 60 {
+            self.contar_jugadores();
+        }
     }
 
     fn escanear(&mut self) {
@@ -269,6 +302,16 @@ impl Launcher {
     fn arrancar(&mut self, event_loop: &ActiveEventLoop, build: &'static Build) {
         self.gpu = None;
         std::env::set_var("RD_MC", &self.raiz_jars);
+        // Cada build guarda su level.dat en su propia carpeta. Los ids de bloque
+        // cambian entre versiones: cargar el mundo de otra dejaba el terreno
+        // lleno de piedra, porque cada numero pintaba otro bloque.
+        if let Some(dir) = std::env::var_os("RD_ANDROID_FILES").map(PathBuf::from) {
+            let mundo = dir.join("mundos").join(build.id);
+            if std::fs::create_dir_all(&mundo).is_ok() && std::env::set_current_dir(&mundo).is_ok()
+            {
+                eprintln!("mundo: {}", mundo.display());
+            }
+        }
         if !self.nombre.trim().is_empty() {
             std::env::set_var("RD_NOMBRE", self.nombre.trim());
         }
@@ -317,6 +360,7 @@ impl Launcher {
                 }
             }
         }
+        self.recoger_jugadores();
         let mut jugar: Option<&'static Build> = None;
         let mut escanear = false;
         let salida = gpu.egui.run(entrada, |ctx| {
@@ -627,6 +671,16 @@ impl Launcher {
                                 .size(9.0)
                                 .color(MUTED),
                         );
+                        if let Some(n) = self.online {
+                            ui.label(
+                                egui::RichText::new(match n {
+                                    1 => "1 jugando ahora".to_string(),
+                                    n => format!("{n} jugando ahora"),
+                                })
+                                .size(9.0)
+                                .color(GREEN),
+                            );
+                        }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Todo lo que antes iba en la cabecera (48 builds, jars)

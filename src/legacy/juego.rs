@@ -418,7 +418,21 @@ fn tiene_f_distancia(version: &str) -> bool {
 /// La Y de mc-161616 sigue en todas las Classic con jar: invierte el eje del
 /// raton. c0.0.3a y las mc- no la tienen (las mc-161616+ la llevan aparte).
 fn tiene_eje_y(version: &str) -> bool {
-    (version.starts_with("c0.0.") && version != "c0.0.3a") || es_supervivencia(version)
+    // 0.24 y 0.25 no la tienen: su jar liga W/A/S/D, salto, B, T, F, Enter y R
+    // (com/mojang/minecraft/j.java) y el eje se cambia en Options.
+    version.starts_with("c0.0.") && version != "c0.0.3a"
+}
+
+/// R reaparece solo antes de Survival Test (0.0.13a y la familia 0.14a-0.23a).
+/// En 0.24/0.25 el jar liga R a "Load location", asi que el puerto no le da
+/// ningun efecto.
+fn tiene_r_reinicio(version: &str) -> bool {
+    es_13a(version) || (es_familia_014(version) && !es_supervivencia(version))
+}
+
+/// M silencia el sonido en 0.0.22a y 0.0.23a. 0.24/0.25 no la tienen.
+fn tiene_mute_m(version: &str) -> bool {
+    matches!(version, "c0.0.22a" | "c0.0.23a")
 }
 
 /// G suelta un zombi (maximo 256) en todas las Classic con jar hasta 0.23a;
@@ -1619,7 +1633,7 @@ impl App {
         }
         let hotbar = if es_tardia(version) {
             hotbar_tardia()
-        } else if es_019a(version) {
+                } else if es_019a(version) {
             hotbar_019()
         } else {
             [0u8; 9]
@@ -4358,14 +4372,12 @@ impl App {
     /// conserva sus reglas (romper/poner, modo de 0.0.11a, supervivencia...).
     fn toque(&mut self, event_loop: &ActiveEventLoop, id: WindowId, t: winit::event::Touch) {
         let (x, y) = (t.location.x as f32, t.location.y as f32);
-        let (ancho, alto) = self
-            .window
-            .as_ref()
-            .map(|w| {
-                let s = w.inner_size();
-                (s.width as f32, s.height as f32)
-            })
-            .unwrap_or((854.0, 480.0));
+        // El dedo llega en pixeles del lienzo: la geometria se mide con el
+        // lienzo, no con `inner_size()`, que en Android no tiene en cuenta el giro.
+        let (ancho, alto) = match &self.renderer {
+            Some(r) => (r.config.width as f32, r.config.height as f32),
+            None => (854.0, 480.0),
+        };
         let g = crate::render::tactil_geometria(ancho, alto);
         let dist = |c: (f32, f32)| ((x - c.0).powi(2) + (y - c.1).powi(2)).sqrt();
         match t.phase {
@@ -4486,10 +4498,10 @@ impl App {
         if es_supervivencia(self.version) || es_lista_jugadores(self.version) {
             v.push("TAB");
         }
-        if es_022a(self.version) {
+        if tiene_mute_m(self.version) {
             v.push("M");
         }
-        if es_13a(self.version) || es_familia_014(self.version) {
+        if tiene_r_reinicio(self.version) {
             v.push("R");
         }
         if hay_lluvia(self.version) {
@@ -4558,14 +4570,12 @@ impl App {
     /// si no, manda un clic izquierdo donde esta el dedo, para que funcionen los
     /// botones del jar (Reaparecer, menu de pausa, inventario).
     fn tocar_pantalla(&mut self, event_loop: &ActiveEventLoop, id: WindowId, x: f32, y: f32) {
-        let (ancho, alto) = self
-            .window
-            .as_ref()
-            .map(|w| {
-                let s = w.inner_size();
-                (s.width.max(1), s.height.max(1))
-            })
-            .unwrap_or((854, 480));
+        // El dedo llega en pixeles del lienzo; `inner_size()` no lleva el giro en
+        // Android y dejaba la barra y el inventario fuera de su sitio.
+        let (ancho, alto) = match &self.renderer {
+            Some(r) => (r.config.width.max(1), r.config.height.max(1)),
+            None => (854, 480),
+        };
         if !self.inventario_abierto
             && !self.pausa
             && (es_019a(self.version) || es_supervivencia(self.version) || es_tardia(self.version))
@@ -4602,6 +4612,10 @@ impl App {
 
     /// Clic izquierdo sintetico en un punto de la pantalla, como el del raton.
     fn clic_en(&mut self, event_loop: &ActiveEventLoop, id: WindowId, x: f32, y: f32) {
+        // El clic sintetico de un dedo tiene que mover el cursor al dedo: los
+        // botones del jar (pausa, muerte) se buscan con `raton_gui()`, y si el
+        // cursor se queda donde estaba, el toque marca otro boton.
+        self.raton = (x, y);
         self.window_event(
             event_loop,
             id,
@@ -5064,9 +5078,7 @@ impl ApplicationHandler for App {
                             // 0.0.13a y 0.0.14a: R reaparece. En 0.0.13a el
                             // punto es al azar; desde 0.0.14a es el fijo del
                             // mundo (ver el tick).
-                            if c.eq_ignore_ascii_case("r")
-                                && (es_13a(self.version) || es_familia_014(self.version))
-                            {
+                            if c.eq_ignore_ascii_case("r") && tiene_r_reinicio(self.version) {
                                 self.reinicio_presionado = true;
                             }
                             // 0.0.12a: F cicla las cuatro distancias de dibujado
@@ -5096,7 +5108,7 @@ impl ApplicationHandler for App {
                             }
                             // 0.0.22a: M silencia el sonido (no hay musica en el
                             // port, pero el ajuste se conserva).
-                            if c.eq_ignore_ascii_case("m") && es_022a(self.version) {
+                            if c.eq_ignore_ascii_case("m") && tiene_mute_m(self.version) {
                                 self.sonido = !self.sonido;
                                 self.audio.activar(self.sonido);
                                 self.chat(format!(
@@ -5441,14 +5453,10 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _e: &ActiveEventLoop, _d: winit::event::DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event {
-            if self.grabbed && !self.chat_abierto {
-                self.jugador.y_rot += delta.0 as f32 * 0.15;
-                let dy = delta.1 as f32 * 0.15;
-                self.jugador.x_rot -= if self.invertir_y { -dy } else { dy };
-                self.jugador.x_rot = self.jugador.x_rot.clamp(-90.0, 90.0);
-            }
+            self.mirar_raton(delta.0 as f32, delta.1 as f32);
         }
     }
+
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Toque sintetico de prueba: se lanza una vez, con el juego ya montado.
@@ -6280,6 +6288,10 @@ impl ApplicationHandler for App {
         // evento Resized no llega (DPI al 125 %, maximizar, cambio de escala),
         // el HUD se colocaba con un alto que no era el del lienzo y la barra
         // rapida quedaba fuera de la pantalla. Aqui se corrige antes de pintar.
+        // En Android la ventana miente: dice 1080x2400 con el telefono en
+        // horizontal y el lienzo es 2400x1080. Alli manda el swapchain, y de eso
+        // se encarga render(): copiar inner_size dejaba la GUI cortada.
+        #[cfg(not(target_os = "android"))]
         if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
             let size = w.inner_size();
             let (nw, nh) = (size.width.max(1), size.height.max(1));
@@ -6831,6 +6843,21 @@ fn mano_brazo(
     }
 }
 
+impl App {
+    /// Gira la camara con el raton. `dx`/`dy` en el convenio de winit: la y
+    /// crece hacia abajo, asi que bajar el raton baja la vista (Entity.turn del
+    /// jar hace `xRot -= dy`). `invertir_y` le da la vuelta, como Invert mouse.
+    fn mirar_raton(&mut self, dx: f32, dy: f32) {
+        if !self.grabbed || self.chat_abierto {
+            return;
+        }
+        self.jugador.y_rot += dx * 0.15;
+        let dy = dy * 0.15;
+        self.jugador.x_rot -= if self.invertir_y { -dy } else { dy };
+        self.jugador.x_rot = self.jugador.x_rot.clamp(-90.0, 90.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7042,6 +7069,34 @@ mod tests {
         app.recoger_items();
         assert_eq!(app.bloques[tiles::PIEDRA as usize], 1);
         assert_eq!(app.pintura, tiles::PIEDRA);
+    }
+
+    /// El raton hacia abajo tiene que mirar hacia abajo. Se mide con la misma
+    /// formula que la camara y el pick (`fwd.y = sin(x_rot)`).
+    #[test]
+    fn el_raton_hacia_abajo_mira_hacia_abajo() {
+        let mut app = App::new("0.24_SURVIVAL_TEST", Modo::Clasico);
+        app.grabbed = true;
+        app.chat_abierto = false;
+        app.jugador.x_rot = 0.0;
+        app.mirar_raton(0.0, 40.0);
+        let abajo = app.jugador.x_rot.to_radians().sin();
+        assert!(abajo < 0.0, "raton abajo debe mirar abajo, fwd.y={abajo}");
+        app.jugador.x_rot = 0.0;
+        app.mirar_raton(0.0, -40.0);
+        assert!(app.jugador.x_rot.to_radians().sin() > 0.0);
+    }
+
+    /// 0.24 no tiene R (su jar liga R a "Load location") ni M ni Y.
+    #[test]
+    fn la_024_no_tiene_r_m_ni_y() {
+        let app = App::new("0.24_SURVIVAL_TEST", Modo::Clasico);
+        let teclas = app.teclas_tactiles();
+        assert!(!teclas.contains(&"R"), "R no debe estar en 0.24: {teclas:?}");
+        assert!(!teclas.contains(&"M"), "M no debe estar en 0.24: {teclas:?}");
+        assert!(!tiene_eje_y("0.24_SURVIVAL_TEST"));
+        assert!(!tiene_r_reinicio("0.24_SURVIVAL_TEST"));
+        assert!(tiene_r_reinicio("c0.0.23a"));
     }
 
     #[test]

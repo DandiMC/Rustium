@@ -112,7 +112,6 @@ impl App {
                 player.e.x_rot = n[1];
             }
         }
-        // El test de regresion usa una camara fija conocida.
         if smoke {
             player.e.set_pos(128.5, 128.5, 43.0);
             player.e.xo = 128.5;
@@ -346,13 +345,12 @@ impl App {
 
     fn toque(&mut self, event_loop: &ActiveEventLoop, id: WindowId, t: winit::event::Touch) {
         let (x, y) = (t.location.x as f32, t.location.y as f32);
+        // El dedo llega en pixeles del lienzo; `inner_size()` no lleva el giro
+        // en Android, asi que se mide con el lienzo del renderer.
         let (ancho, alto) = self
-            .window
+            .renderer
             .as_ref()
-            .map(|w| {
-                let s = w.inner_size();
-                (s.width as f32, s.height as f32)
-            })
+            .map(|r| (r.config.width as f32, r.config.height as f32))
             .unwrap_or((854.0, 480.0));
         let g = render::tactil_geometria(ancho, alto);
         let dist = |c: (f32, f32)| ((x - c.0).powi(2) + (y - c.1).powi(2)).sqrt();
@@ -771,12 +769,9 @@ impl ApplicationHandler for App {
         // Los botones se preparan antes del prestamo mutable del renderer.
         let tactil = if self.botones_tactiles {
             let (aw, ah) = self
-                .window
+                .renderer
                 .as_ref()
-                .map(|w| {
-                    let s = w.inner_size();
-                    (s.width as f32, s.height as f32)
-                })
+                .map(|r| (r.config.width as f32, r.config.height as f32))
                 .unwrap_or((854.0, 480.0));
             let g = render::tactil_geometria(aw, ah);
             let pulsado = |z: Zona| self.toques.iter().any(|t| t.1 == z);

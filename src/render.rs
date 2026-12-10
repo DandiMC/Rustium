@@ -1638,11 +1638,17 @@ fn hud_textura(id: u8, cara: usize) -> u32 {
         15 if cara == 0 || cara == 1 => 21, // tronco: anillos
         15 => 20,            // tronco: corteza
         16 => 22,            // hojas
-        // 0.0.19a-0.0.20a: los tiles nuevos del atlas.
-        17 => 64,            // cristal
-        18 => 65,            // esponja
-        19 => 66,            // bloque de oro
-        20..=35 => 67 + (id as u32 - 20), // las dieciseis telas
+        // 0.0.19a-0.0.20a: los tiles nuevos del atlas de 0.0.20a (careado tile a
+        // tile contra su terrain.png: esponja 48, cristal 49, oro 40 y las
+        // telas 64-79, de la roja a la blanca). Antes se usaban los indices del
+        // atlas moderno y el cristal salia como tela roja y la esponja naranja.
+        17 => 49,            // cristal
+        18 => 48,            // esponja
+        19 => 40,            // bloque de oro
+        20 => 79,            // tela blanca
+        21 => 78,            // tela gris clara
+        22 => 77,            // tela gris oscura
+        23..=35 => 64 + (id as u32 - 23), // telas roja..rosa
         // En terrain.png las plantas viven en 13/12/29/28 (no en 83-86:
         // ese era el atlas de la barra de 0.0.20a y en 0.25 caia en telas).
         36 => 13,            // diente de leon
@@ -5382,8 +5388,20 @@ impl Renderer {
             Ok(f) => f,
             Err(_) => return,
         };
-        // Si el frame real cambió de tamaño (HiDPI/resize), recrear el depth buffer
+        // Si el frame real cambió de tamaño (HiDPI/resize), recrear el depth buffer.
+        // En Android, winit da el tamaño de la ventana sin girar (1080x2400 en un
+        // telefono en horizontal) y el swapchain si esta girado: manda el
+        // swapchain, que es donde se dibuja y donde llegan los toques. Sin esto
+        // la GUI se calculaba para un lienzo vertical y salia cortada.
         let sz = frame.texture.size();
+        if sz.width > 0
+            && sz.height > 0
+            && (sz.width != self.config.width || sz.height != self.config.height)
+        {
+            self.config.width = sz.width;
+            self.config.height = sz.height;
+            self.surface.configure(&self.device, &self.config);
+        }
         if sz.width != self.depth_tex.size().width || sz.height != self.depth_tex.size().height {
             self.depth_tex = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("depth"),
