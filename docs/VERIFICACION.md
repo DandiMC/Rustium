@@ -605,3 +605,55 @@ real del jar: no se sube.
 
 **Comprobado:** `cargo test --lib` (122 pasan, con
 `tests_casillas_y_pila::*`) y `cargo build --bin classic030c`.
+
+## Aspecto de la barra rapida (10-12-2026)
+
+**Fuente.** Bytecode descompilado con `analisis/herramientas/cfr.jar`: `b/a.java`
+(0.19a y 0.20a), `c/m.java` (0.23a), `c/l.java` (0.25 y 0.27), `e/m.java`
+(0.30c) y el bucle de dibujo de `l.java`.
+
+**Lo que hace el jar, por grupos.**
+
+- **Pre-clasico (0.0.11a-0.0.18a):** no hay barra. El port tampoco la dibuja
+  (`hotbar` vacia).
+- **0.0.19a-0.0.23a:** `gui.png` en la raiz del jar (256x64 en 0.19a y 0.20a,
+  256x256 en 0.23a). Barra: blit `(0,0,182,22)` en `(c/2-91, d-22)`. Marco de
+  la casilla elegida: blit `(0,22,24,22)` en `(c/2-91-1+sel*20, d-23)`, un
+  pixel por encima. Nueve casillas de 20 px. Iconos solo si `slot > 0`, con
+  `translate(c/2-90+i*20, d-16, -50)`, `scale 10`, `translate(1,0.5,0)`,
+  `rotate(-30,X)`, `rotate(45,Y)`, `translate(-1.5,0.5,0.5)`,
+  `scale(-1,-1,-1)` y el bloque en `(0,-2,0)`. Sin contadores. Casilla vacia:
+  solo el fondo de `gui.png`.
+- **0.24/0.25 y 0.27:** `gui/gui.png`, el mismo par de blits y la misma cadena.
+  Iconos con animacion pop (`popTime`) y contador si `count > 1` en
+  `(x+19-ancho, y+6)`. 0.27 anade corazones, aire, cruz y Score.
+- **0.28-0.30c:** igual barra y marco; contadores con la misma formula (en
+  creativo `count = 1`, asi que no se ve ninguno); cruz de `gui/icons.png`
+  `(0,0,16,16)` en `(f/2-7, g/2-7)`.
+
+**Barra con pantalla abierta.** En 0.20a-0.23a el HUD se dibuja despues de la
+pantalla (`super.b(f2); this.I.a();` en `d.java`), asi que la barra se ve sobre
+el inventario. En 0.25, 0.27 y 0.30c el HUD se dibuja siempre (`l.java` llama a
+`w.a(...)` sin condicion) y la pantalla se pinta despues, encima: la barra queda
+detras del velo o debajo del panel de Select block.
+
+**Lo que hacia el port (y ya no).**
+
+- 0.19a-0.23a: panel plano inventado (`[0.13,0.125,0.02,0.73]`) con nueve
+  cuadros de borde y cubos a escala 0.66 en `(sw/2+(i-4)*20, sh-12)`. No era
+  el jar.
+- Solo buscaba `gui/gui.png`: no veia el `gui.png` de la raiz.
+- 0.28-0.30c: ocultaba la barra con Select block abierto.
+
+**Arreglos.** `hud_gui_img` prueba `gui/gui.png` y luego `gui.png`; campo nuevo
+`hud_barra_jar` (0.19a-0.23a y supervivencia) para fondo, marco e iconos con la
+cadena del jar; se quito el ocultado con Select block. Los contadores siguen
+solo en 0.24-0.27 porque en 0.28-0.30c el creativo arranca con `count = 1`.
+
+**Comprobado:** capturas del arnes con `RD_SMOKE=1 RD_SMOKE_BARRA=1
+RD_SMOKE_CAPTURA=1 RD_SMOKE_FRAMES=20 RD_FIJA=1` en `classic019a`,
+`classic023a`, `classic025` y `classic030c`: barra 182x22 centrada, marco en la
+casilla 0, nueve iconos a 20 px y la misma geometria en las cuatro. En 0.19a la
+esponja y el cristal salen magenta porque el `terrain.png` de `c0.0.19a_04` no
+trae los tiles 48/49: es lo que hace el jar. `cargo test --lib` y
+`cargo test --bin rustium`.

@@ -2398,6 +2398,9 @@ impl App {
             // 0.27-0.30 tambien usan gui.png para los botones y la barra
             // rapida del jar (0.28 ya no tiene el HUD de texto de 0.0.23a).
             r.hud_jar = es_supervivencia(self.version) || es_opciones_largas(self.version);
+            // 0.19a-0.23a ya pintan la barra con gui.png (raiz del jar): mismo
+            // sprite 182x22 y mismo marco 24x22 que 0.24/0.25.
+            r.hud_barra_jar = es_019a(self.version) || r.hud_jar;
             r.hud_salud_previa = self.salud_previa;
             r.hud_invulnerable = self.invulnerable;
             r.hud_tick = self.ticks;
@@ -6680,7 +6683,6 @@ impl ApplicationHandler for App {
             if (es_019a(self.version) || es_supervivencia(self.version) || es_tardia(self.version))
                 && std::env::var_os("RD_SMOKE_SIN_BARRA").is_none()
                 && !self.pausa
-                && !(self.inventario_abierto && es_tardia(self.version))
             {
                 r.set_hotbar(&self.hotbar, self.hotbar_sel);
             } else {

@@ -2458,6 +2458,9 @@ pub struct Renderer {
     pub hud_vbuf: wgpu::Buffer,
     /// 0.24/0.25: la GUI se pinta con /gui/gui.png y /gui/icons.png del jar.
     pub hud_jar: bool,
+    /// La barra rapida usa gui.png del jar (0.19a-0.23a y 0.24-0.30). Va aparte
+    /// de `hud_jar` porque 0.19a-0.23a no tienen icons.png ni corazones.
+    pub hud_barra_jar: bool,
     /// Botones del menu de pausa del jar: (x, y, ancho, alto) en coordenadas de
     /// la GUI y estado de gui.png (0 desactivado, 1 normal, 2 con el raton).
     pub hud_botones: Vec<([f32; 4], u8)>,
@@ -4020,7 +4023,9 @@ impl Renderer {
             })
         });
         // 0.24/0.25: barra rapida, corazones y cruz salen de los PNG del jar.
-        let hud_gui_img = cargar_png_del_jar(&version_atlas, "gui/gui.png");
+        // 0.19a-0.23a guardan el mismo gui.png en la raiz del jar.
+        let hud_gui_img = cargar_png_del_jar(&version_atlas, "gui/gui.png")
+            .or_else(|| cargar_png_del_jar(&version_atlas, "gui.png"));
         let hud_icons_img = cargar_png_del_jar(&version_atlas, "gui/icons.png");
         let hud_gui_tam = hud_gui_img
             .as_ref()
@@ -4387,6 +4392,7 @@ impl Renderer {
             hud_bg,
             hud_vbuf,
             hud_jar: false,
+            hud_barra_jar: false,
             hud_botones: Vec::new(),
             hud_grande: Vec::new(),
             hud_velo_muerte: false,
@@ -5065,7 +5071,7 @@ impl Renderer {
             let esc = self.config.height as f32 / 240.0;
             let x0 = hud_hotbar_x0_gui(self.config.width, self.config.height);
             let y0 = 218.0;
-            if self.hud_jar && self.hud_gui_bg.is_some() {
+            if self.hud_barra_jar && self.hud_gui_bg.is_some() {
                 // Hud.a del 0.25: gui.png (0,0) 182x22 para la barra y
                 // gui.png (0,22) 24x22 para la casilla elegida, un pixel por
                 // encima de la barra.
@@ -5309,7 +5315,7 @@ impl Renderer {
                 &self.hotbar_pop,
                 self.config.width,
                 self.config.height,
-                self.hud_jar,
+                self.hud_barra_jar,
             ));
         }
         if self.inventario_visible && !self.inventario.is_empty() {
