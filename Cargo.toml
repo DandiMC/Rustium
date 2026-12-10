@@ -1,12 +1,6 @@
-[workspace]
-# El port a Android es un crate aparte: un cdylib con `android_main` que usa
-# este paquete como biblioteca. Comparten target/ y Cargo.lock.
-members = ["mobile"]
-resolver = "2"
-
 [package]
 name = "rubydung-rs"
-version = "0.4.9"
+version = "0.4.10"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -16,6 +10,9 @@ license = "Apache-2.0"
 # dialogos nativos ni cliente HTTP entran en el APK.
 default = ["launcher"]
 launcher = ["dep:eframe", "dep:rfd", "dep:ureq"]
+# Menu de arranque del telefono. Solo lo enciende el crate `mobile`; el
+# escritorio no paga los megas de egui.
+movil = ["dep:egui", "dep:egui-winit", "dep:egui-wgpu"]
 
 [[bin]]
 name = "rubydung-rs"
@@ -26,6 +23,12 @@ path = "src/main.rs"
 name = "rustium"
 path = "src/bin/rustium.rs"
 required-features = ["launcher"]
+
+# Menu del telefono en el PC (solo para mirarlo: el APK no lo lleva)
+[[bin]]
+name = "menu_movil"
+path = "src/bin/menu_movil.rs"
+required-features = ["movil"]
 
 # Versiones pre-clasicas portadas, una por build original
 [[bin]]
@@ -202,8 +205,15 @@ path = "src/bin/classic025.rs"
 winit = "0.30"
 wgpu = "25"
 pollster = "0.4"
+# Menu de arranque del port de Android (lista de builds y carpeta de jars).
+# egui trae su propia fuente, asi que el menu se lee aunque aun no haya jars.
+egui = { version = "0.32", optional = true }
+egui-winit = { version = "0.32", default-features = false, optional = true }
+egui-wgpu = { version = "0.32", optional = true }
 png = "0.17"
-zip = "2"
+# Solo deflate: los jars de 2009 no usan bzip2, zstd ni lzma, y esos tres
+# codecs traen C que no compila para Android sin retocar el NDK.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 # Solo para preguntar si hay una version nueva del launcher (una lectura)
 ureq = { version = "2.10", optional = true }

@@ -54,8 +54,7 @@ impl Sonido {
 }
 
 fn base_sonidos() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
-    let raiz = PathBuf::from(appdata).join(".minecraft");
+    let raiz = crate::render::carpeta_minecraft()?;
     for rel in [
         "assets/virtual/legacy/sound",
         "resources/sound",

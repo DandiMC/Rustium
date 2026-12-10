@@ -977,6 +977,68 @@ pub struct Tactil {
     pub salto: bool,
     pub romper: bool,
     pub colocar: bool,
+    /// Botones de teclas extra (F3, G, TAB...), con su etiqueta.
+    pub teclas: Vec<&'static str>,
+    /// MINE y PLACE solo se dibujan si la build deja tocar bloques.
+    pub acciones: bool,
+}
+
+/// Radio de los botones de tecla de la fila de arriba.
+fn tecla_r(height: f32) -> f32 {
+    (height * 0.05).clamp(14.0, 34.0)
+}
+
+/// Centros de la fila de teclas extra, de derecha a izquierda por el borde de
+/// arriba. La comparten el dibujo y `legacy::juego::toque`.
+pub fn teclas_geometria(width: f32, height: f32, n: usize) -> Vec<(f32, f32, f32)> {
+    let r = tecla_r(height);
+    let margen = r * 0.6 + 6.0;
+    // 64 px de reserva: la esquina de arriba a la derecha la ocupa el cubo del
+    // bloque elegido (RubyDung.drawGui) y tapaba el primer boton.
+    let reserva = 64.0;
+    (0..n)
+        .map(|i| {
+            (
+                width - margen - reserva - r - i as f32 * (r * 2.15),
+                margen + r,
+                r,
+            )
+        })
+        .collect()
+}
+
+/// Casillas de la barra rapida en pixeles (0.0.19a y posteriores). La fila va
+/// centrada abajo, como la dibuja `hud_hotbar_vertices`; sirve para que un toque
+/// elija casilla.
+pub fn barra_rects(width: u32, height: u32) -> [((f32, f32), (f32, f32)); 9] {
+    let alto = height.max(1) as f32;
+    let sw = width as f32 * 240.0 / alto;
+    let s = alto / 240.0;
+    let mut out = [((0.0, 0.0), (0.0, 0.0)); 9];
+    for (i, hueco) in out.iter_mut().enumerate() {
+        let x = sw / 2.0 - 100.0 + i as f32 * 20.0;
+        *hueco = ((x * s, 210.0 * s), (20.0 * s, 30.0 * s));
+    }
+    out
+}
+
+/// Casillas del inventario abierto (0.0.20a y Select block), en pixeles.
+pub fn inventario_rects(width: u32, height: u32, filas: usize, select_block: bool) -> Vec<((f32, f32), (f32, f32))> {
+    let alto = height.max(1) as f32;
+    let sw = width as f32 * 240.0 / alto;
+    let s = alto / 240.0;
+    let mut out = Vec::with_capacity(INV_COLS * filas);
+    for i in 0..INV_COLS * filas {
+        let col = (i % INV_COLS) as f32;
+        let row = (i / INV_COLS) as f32;
+        let (cx, cy, lado) = if select_block {
+            (sw / 2.0 - 108.0 + col * 24.0, 240.0 / 2.0 - 60.0 + row * 24.0, 24.0)
+        } else {
+            ((sw - INV_ANCHO) / 2.0 + col * INV_PASO, INV_Y + row * INV_PASO, INV_PASO)
+        };
+        out.push(((cx * s, cy * s), (lado * s, lado * s)));
+    }
+    out
 }
 
 pub fn tactil_geometria(width: f32, height: f32) -> TactilGeom {
@@ -1092,8 +1154,31 @@ fn tactil_quads(out: &mut Vec<f32>, t: &Tactil, width: u32, height: u32) {
         );
     };
     boton(g.salto, t.salto, "JUMP");
-    boton(g.romper, t.romper, "MINE");
-    boton(g.colocar, t.colocar, "PLACE");
+    if t.acciones {
+        boton(g.romper, t.romper, "MINE");
+        boton(g.colocar, t.colocar, "PLACE");
+    }
+    // Teclas extra (F3, G, TAB...): fila de arriba a la derecha, mas pequena
+    // que los botones de accion para no tapar el HUD.
+    for (c, etiqueta) in teclas_geometria(width as f32, height as f32, t.teclas.len())
+        .into_iter()
+        .zip(t.teclas.iter())
+    {
+        ui_disco(out, c.0, c.1, c.2, [0.05, 0.06, 0.09, 0.45], width, height);
+        ui_anillo(out, c.0, c.1, c.2, (c.2 * 0.10).max(1.5), [1.0, 1.0, 1.0, 0.35], width, height);
+        let esc = (c.2 / 18.0).max(0.7);
+        let ancho = (etiqueta.chars().count() as f32 * 6.0 - 1.0) * esc;
+        ui_texto_color(
+            out,
+            etiqueta,
+            width,
+            height,
+            c.0 - ancho * 0.5,
+            c.1 - 3.5 * esc,
+            esc,
+            [1.0, 1.0, 1.0, 0.90],
+        );
+    }
 }
 
 // Tarjeta de captura: entra deslizandose desde la derecha, la insignia late,
@@ -2596,6 +2681,26 @@ impl Renderer {
         // Si no esta el jar de 0.0.14a_08, el atlas cae en el de 0.0.11a y los
         // tiles nuevos seguiran siendo el magenta de relleno. Se pintan los
         // colores propios del port (no son texturas de Mojang).
+        // Un mundo guardado por una version posterior (0.0.14a o mas) puede
+        // traer arena, grava, menas, troncos u hojas. El atlas de 0.0.11a-
+        // 0.0.13a no tiene esos tiles: se copian del jar 0.0.14a_08 si esta
+        // instalado, para que un mundo importado no salga en magenta.
+        if familia_012
+            || matches!(version_atlas.as_str(), "c0.0.11a" | "c0.0.13a" | "c0.0.13a_03")
+        {
+            if let Some((w, h, px)) = cargar_png_del_jar("c0.0.14a_08", "terrain.png") {
+                if w == ATLAS_SIZE as u32 && h == ATLAS_SIZE as u32 {
+                    importar_tiles_faltantes(&mut atlas_data, &px, &[18, 19, 20, 21, 22, 32, 33, 34]);
+                }
+            }
+            // Flores y setas: llegan en 0.0.20a, pero un mundo guardado por una
+            // version posterior puede traerlas igualmente.
+            if let Some((w, h, px)) = cargar_png_del_jar("c0.0.20a_01", "terrain.png") {
+                if w == ATLAS_SIZE as u32 && h == ATLAS_SIZE as u32 {
+                    importar_tiles_faltantes(&mut atlas_data, &px, &[12, 13, 28, 29]);
+                }
+            }
+        }
         if es_familia_014a(&version_atlas) {
             let tx = 18 % TILES_PER_ROW;
             let ty = 18 / TILES_PER_ROW;
@@ -2611,7 +2716,11 @@ impl Renderer {
         // item/arrows.png y se copia al atlas desde el jar.
         if matches!(
             version_atlas.as_str(),
-            "0.24_SURVIVAL_TEST" | "0.25_SURVIVAL_TEST"
+            "0.24_SURVIVAL_TEST"
+                | "0.25_SURVIVAL_TEST"
+                | "0.26_SURVIVAL_TEST"
+                | "0.27_SURVIVAL_TEST"
+                | "0.30-s"
         ) {
             let flechas = std::env::var("RD_ARROWS").ok()
                 .and_then(|r| cargar_atlas_de_ruta(&r))
@@ -5994,9 +6103,22 @@ fn hash2(x: usize, y: usize, seed: u32) -> u32 {
 // Carga el terrain.png ORIGINAL desde la propia instalacion local del juego
 // (tu copia legitima de rd-132211). No se copia ningun asset al proyecto:
 // solo si el archivo existe en tu PC se usa; si no, se usa el atlas procedural.
+/// Raiz de la instalacion de Minecraft con los jars. En escritorio es
+/// `%APPDATA%\.minecraft`; en Android el menu de arranque fija `RD_MC` a la
+/// carpeta de la app donde el usuario copio `versions`.
+pub fn carpeta_minecraft() -> Option<std::path::PathBuf> {
+    if let Some(v) = std::env::var_os("RD_MC") {
+        if !v.is_empty() {
+            return Some(std::path::PathBuf::from(v));
+        }
+    }
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(std::path::PathBuf::from(appdata).join(".minecraft"))
+}
+
 pub fn load_original_atlas() -> Option<Vec<u8>> {
-    let appdata = std::env::var("APPDATA").ok()?;
-    let jar = format!("{}/.minecraft/versions/rd-132211/rd-132211.jar", appdata);
+    let jar = carpeta_minecraft()?
+        .join("versions/rd-132211/rd-132211.jar");
     let data = std::fs::read(&jar).ok()?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
     let mut entry = archive.by_name("terrain.png").ok()?;
@@ -6259,7 +6381,7 @@ pub fn decode_gif(data: &[u8]) -> Option<Gif> {
 /// Las dos Survival Test se publicaron con otro id en el launcher de Mojang;
 /// las builds que solo tienen un reupload instalado usan la carpeta de ese
 /// reupload. Son los mismos PNG del jar original, no una reconstruccion.
-fn id_de_jar(version: &str) -> &str {
+pub(crate) fn id_de_jar(version: &str) -> &str {
     match version {
         "0.24_SURVIVAL_TEST" => "c0.24_st_03",
         "0.25_SURVIVAL_TEST" => "c0.25_05_st",
@@ -6267,6 +6389,10 @@ fn id_de_jar(version: &str) -> &str {
         // version siguiente y la unica que conserva esos tiles.
         "0.26_SURVIVAL_TEST" => "c0.27_st",
         "0.27_SURVIVAL_TEST" => "c0.27_st",
+        // Los dos jars de 0.0.12a viven en carpetas con otro nombre: el de
+        // desarrollo y el reupload oficial _03.
+        "c0.0.12a" => "c0.0.12a-dev",
+        "c0.0.12a_03" => "c0.0.12a_03-200018",
         // Late Classic: el launcher de Mojang guarda la carpeta con la c.
         "0.28_01" => "c0.28_01",
         "0.29" => "c0.29",
@@ -6291,9 +6417,8 @@ fn id_de_jar(version: &str) -> &str {
 }
 
 pub fn cargar_gif_del_jar(version: &str, nombre: &str) -> Option<Gif> {
-    let appdata = std::env::var("APPDATA").ok()?;
     let v = id_de_jar(version);
-    let jar = format!("{}/.minecraft/versions/{v}/{v}.jar", appdata);
+    let jar = carpeta_minecraft()?.join(format!("versions/{v}/{v}.jar"));
     let data = std::fs::read(&jar).ok()?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
     let mut entry = archive.by_name(nombre).ok()?;
@@ -6303,9 +6428,8 @@ pub fn cargar_gif_del_jar(version: &str, nombre: &str) -> Option<Gif> {
 }
 
 pub fn cargar_png_del_jar(version: &str, nombre: &str) -> Option<(u32, u32, Vec<u8>)> {
-    let appdata = std::env::var("APPDATA").ok()?;
     let v = id_de_jar(version);
-    let jar = format!("{}/.minecraft/versions/{v}/{v}.jar", appdata);
+    let jar = carpeta_minecraft()?.join(format!("versions/{v}/{v}.jar"));
     let data = std::fs::read(&jar).ok()?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
     let mut entry = archive.by_name(nombre).ok()?;
@@ -6497,6 +6621,36 @@ fn importar_tiles_desde_013a_con_alfa(dst: &mut [u8], src: &[u8], alfa_012: bool
         }
     }
     true
+}
+
+/// Copia tiles de un atlas oficial al de una version anterior. Solo hace falta
+/// cuando se abre un mundo guardado por una version posterior: un mundo propio
+/// de 0.0.12a no tiene esos bloques. No se pisa ningun tile que ya tenga
+/// textura, asi que una version con su propio jar no cambia.
+fn importar_tiles_faltantes(dst: &mut [u8], src: &[u8], lista: &[usize]) -> bool {
+    let len = ATLAS_SIZE * ATLAS_SIZE * 4;
+    if dst.len() < len || src.len() < len {
+        return false;
+    }
+    let mut copiado = false;
+    for &t in lista {
+        let tx = t % TILES_PER_ROW;
+        let ty = t / TILES_PER_ROW;
+        for py in 0..TILE {
+            for px in 0..TILE {
+                let x = tx * TILE + px;
+                let y = ty * TILE + py;
+                let i = (y * ATLAS_SIZE + x) * 4;
+                let vacio = dst[i + 3] == 0
+                    || (dst[i] > 180 && dst[i + 1] < 150 && dst[i + 2] > 200);
+                if vacio {
+                    dst[i..i + 4].copy_from_slice(&src[i..i + 4]);
+                    copiado = true;
+                }
+            }
+        }
+    }
+    copiado
 }
 
 /// Tiles propios de c0.0.12a. El atlas de c0.0.11a no tiene agua, lava ni

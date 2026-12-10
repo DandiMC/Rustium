@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{
-    DeviceEvent, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+    DeviceEvent, ElementState, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
@@ -131,23 +131,25 @@ fn chunks_tocados(
 // Teclas de seleccion de bloque de RubyDung: 1=piedra, 2=tierra, 3=ladrillo,
 // 4=madera y 6=arbusto. El Java compara Keyboard.getEventKey() con 2,3,4,5,7,
 // pero esos son los keycodes de LWJGL de las teclas fisicas 1,2,3,4,6
-// (Keyboard.KEY_1=2 ... KEY_4=5, KEY_6=7). El tile Bush solo existe en
-// rd-161348: la wiki lo data en esa build, no en rd-20090515.
+// (Keyboard.KEY_1=2 ... KEY_4=5, KEY_6=7). El arbusto entra en rd-161348 y
+// la 6 sigue siendo suya en todo Classic hasta 0.0.13a: los jars de
+// c0.0.12a-dev y c0.0.13a_03 hacen `paintTexture = 6` con KEY_6.
 fn bloque_para_tecla(version: &str, tecla: &str) -> Option<u8> {
-    // 0.0.14a es la primera con las nueve teclas y con menas, arena, grava y
-    // madera. La wiki no detalla el orden de la paleta; se sigue el de los ids
-    // de Java, que es el que usa el selector de bloque del raton.
+    // c0.0.14a estrena nueve teclas. El orden sale del jar (c.java: `q = C[j]`
+    // con KEY_1..KEY_9 = 2..10): piedra(1), tierra(3), adoquin(4),
+    // tablones(5), arbusto(6), tronco(17), hojas(18), arena(12) y grava(13).
+    // O sea que la 6 pasa del arbusto al tronco y el arbusto baja a la 5.
     if es_familia_014(version) {
         return match tecla {
             "1" => Some(tiles::PIEDRA),
-            "2" => Some(tiles::CESPED),
-            "3" => Some(tiles::TIERRA),
-            "4" => Some(tiles::LADRILLO),
-            "5" => Some(tiles::MADERA),
-            "6" => Some(tiles::ARENA),
-            "7" => Some(tiles::GRAVA),
-            "8" => Some(tiles::TRONCO),
-            "9" => Some(tiles::HOJAS),
+            "2" => Some(tiles::TIERRA),
+            "3" => Some(tiles::LADRILLO),
+            "4" => Some(tiles::MADERA),
+            "5" => Some(tiles::ARBUSTO),
+            "6" => Some(tiles::TRONCO),
+            "7" => Some(tiles::HOJAS),
+            "8" => Some(tiles::ARENA),
+            "9" => Some(tiles::GRAVA),
             _ => None,
         };
     }
@@ -156,13 +158,104 @@ fn bloque_para_tecla(version: &str, tecla: &str) -> Option<u8> {
         "2" => Some(tiles::TIERRA),
         "3" => Some(tiles::LADRILLO),
         "4" => Some(tiles::MADERA),
-        "6" if version == "rd-161348" => Some(tiles::ARBUSTO),
+        "6" if version == "rd-161348"
+            || version == "c0.0.11a"
+            || es_clasico_con_liquidos(version) =>
+        {
+            Some(tiles::ARBUSTO)
+        }
         _ => None,
     }
 }
 
 pub fn correr(version: &'static str) {
     correr_modo(version, Modo::Legacy);
+}
+
+/// Construye el `App` de una build sin abrir ventana. Lo usa el menu de
+/// arranque del telefono: el bucle de winit ya existe y se le pasa despues.
+/// La tabla repite lo que cada binario de `src/bin` pide a su `correr_*`.
+pub fn preparar(version: &'static str) -> App {
+    match version {
+        "rd-20090515" | "rd-160052" | "rd-161348" => App::new(version, Modo::Legacy),
+        "mc-161607" => preparar_reconstruida(version, true, false, false),
+        "mc-161616" | "mc-161625" | "mc-161648" => {
+            preparar_reconstruida(version, true, false, true)
+        }
+        "c0.0.3a" => preparar_reconstruida(version, false, true, false),
+        "c0.0.9a" => preparar_clasico(version, 640, 480, false),
+        "c0.0.10a" => preparar_clasico(version, 640, 480, true),
+        "c0.0.11a" => preparar_clasico(version, 854, 480, true),
+        "c0.0.12a" | "c0.0.12a_01" | "c0.0.12a_02" | "c0.0.12a_03" => {
+            preparar_clasico(version, 640, 480, true)
+        }
+        "c0.0.13a" | "c0.0.13a_03" => preparar_clasico(version, 854, 480, true),
+        "0.28_01" | "0.29" | "0.29_01" | "0.29_02" | "0.30-c" | "0.30_01c" => {
+            preparar_tardio(version)
+        }
+        "0.30-s" => preparar_030s(),
+        v if es_familia_014(v) => preparar_014(v),
+        // Sin tabla (no deberia llegar): Classic con los valores por defecto.
+        v => preparar_clasico(v, 854, 480, true),
+    }
+}
+
+/// Nombre del jugador: lo escribe el menu del telefono en `RD_NOMBRE` (se
+/// guarda en config.txt). Sin nombre, el de siempre.
+pub fn nombre_jugador() -> String {
+    std::env::var("RD_NOMBRE")
+        .ok()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Jugador".to_string())
+}
+
+fn preparar_clasico(
+    version: &'static str,
+    ancho: u32,
+    alto: u32,
+    escape_libera: bool,
+) -> App {
+    let mut app = App::new(version, Modo::Clasico);
+    app.tamano = tamano_inicial((ancho, alto));
+    app.escape_libera = escape_libera;
+    app
+}
+
+fn preparar_reconstruida(
+    version: &'static str,
+    escape_libera: bool,
+    mostrar_version: bool,
+    eje_y: bool,
+) -> App {
+    let mut app = preparar_clasico(version, 1024, 768, escape_libera);
+    app.contador = false;
+    app.modo_edicion = false;
+    app.mostrar_version = mostrar_version;
+    app.eje_y = eje_y;
+    app
+}
+
+fn preparar_014(version: &'static str) -> App {
+    tiles::usar_atlas_014();
+    std::env::set_var("RD_ATLAS_VERSION", version);
+    preparar_clasico(version, 854, 480, true)
+}
+
+fn preparar_tardio(version: &'static str) -> App {
+    tiles::usar_atlas_014();
+    tiles::usar_atlas_025();
+    tiles::usar_crecimiento_arboles(version == "0.28_01");
+    std::env::set_var("RD_ATLAS_VERSION", version);
+    preparar_clasico(version, 854, 480, true)
+}
+
+fn preparar_030s() -> App {
+    tiles::usar_atlas_014();
+    tiles::usar_atlas_025();
+    tiles::usar_crecimiento_arboles(true);
+    std::env::set_var("RD_ATLAS_VERSION", "0.30-s");
+    preparar_clasico("0.30-s", 854, 480, true)
 }
 
 /// c0.0.11a, la primera Classic: mismo motor, pero el mundo sale de LevelGen
@@ -176,13 +269,9 @@ pub fn correr_clasico(version: &'static str) {
     // a=640 y b=480 sin mirar los argumentos; el jar de desarrollo tambien
     // pide 640x480. (El main del jar de desarrollo usa 854x480, pero la
     // version publicada solo se servia como applet.)
-    if version == "c0.0.11a" {
-        correr_clasico_con(version, 854, 480, true);
-    } else if es_012a(version) {
-        correr_clasico_con(version, 640, 480, true);
-    } else {
-        correr_clasico_con(version, 1024, 768, true);
-    }
+    let app = preparar(version);
+    let event_loop = EventLoop::new().unwrap();
+    event_loop.run_app(&mut { app }).unwrap();
 }
 
 /// c0.0.14a: misma ventana que 0.0.13a (854x480), pero con el atlas nuevo,
@@ -194,11 +283,9 @@ pub fn correr_clasico_014() {
 /// 0.0.14a y sus continuaciones (0.0.14a_08 y la familia 0.0.15a): misma
 /// ventana que 0.0.13a, atlas de 0.0.14a y selector de nueve bloques.
 pub fn correr_clasico_014_familia(version: &'static str) {
-    tiles::usar_atlas_014();
-    // Los binarios sueltos tambien tienen que cargar el atlas de su version;
-    // el launcher ya lo fija, pero al abrir classic021a.exe directamente no.
-    std::env::set_var("RD_ATLAS_VERSION", version);
-    correr_clasico_con(version, 854, 480, true);
+    let app = preparar(version);
+    let event_loop = EventLoop::new().unwrap();
+    event_loop.run_app(&mut { app }).unwrap();
 }
 
 /// 0.28-0.30 creativo (Late Classic): el jar se publica en modo creativo, abre
@@ -206,21 +293,17 @@ pub fn correr_clasico_014_familia(version: &'static str) {
 /// izquierdo quita el bloque y el derecho lo pone, sin alternar el modo de
 /// 0.0.11a. Desde 0.29 `growTrees` queda desactivado en creativo.
 pub fn correr_clasico_tardio(version: &'static str) {
-    tiles::usar_atlas_014();
-    tiles::usar_atlas_025();
-    tiles::usar_crecimiento_arboles(version == "0.28_01");
-    std::env::set_var("RD_ATLAS_VERSION", version);
-    correr_clasico_con(version, 854, 480, true);
+    let app = preparar(version);
+    let event_loop = EventLoop::new().unwrap();
+    event_loop.run_app(&mut { app }).unwrap();
 }
 
 /// 0.30 survival: mismo mundo y ventana que 0.27, con el spawner del jar y las
 /// ovejas. `growTrees` vuelve a estar activo (el `d/c` del jar no lo apaga).
 pub fn correr_clasico_030_s() {
-    tiles::usar_atlas_014();
-    tiles::usar_atlas_025();
-    tiles::usar_crecimiento_arboles(true);
-    std::env::set_var("RD_ATLAS_VERSION", "0.30-s");
-    correr_clasico_con("0.30-s", 854, 480, true);
+    let app = preparar("0.30-s");
+    let event_loop = EventLoop::new().unwrap();
+    event_loop.run_app(&mut { app }).unwrap();
 }
 
 /// Reconstruidas sin jar propio (mc-161607 a mc-161648 y c0.0.3a): comparten
@@ -235,15 +318,9 @@ pub fn correr_clasico_reconstruida(
     mostrar_version: bool,
     eje_y: bool,
 ) {
+    let app = preparar_reconstruida(version, escape_libera, mostrar_version, eje_y);
     let event_loop = EventLoop::new().unwrap();
-    let mut app = App::new(version, Modo::Clasico);
-    app.tamano = tamano_inicial((1024, 768));
-    app.escape_libera = escape_libera;
-    app.contador = false;
-    app.modo_edicion = false;
-    app.mostrar_version = mostrar_version;
-    app.eje_y = eje_y;
-    event_loop.run_app(&mut app).unwrap();
+    event_loop.run_app(&mut { app }).unwrap();
 }
 
 /// Reconstruidas sin jar propio: su piel sale de c0.0.11a, la primera Classic
@@ -318,18 +395,43 @@ fn fog_lava(version: &str) -> (f32, [f32; 4]) {
     }
 }
 
-/// Distancia de dibujado que aplica la F de c0.0.12a, en bloques y medida en
-/// el plano x/y. El jar cicla cuatro pasos (FAR, NORMAL, SHORT, TINY) y el
-/// port los recorta con `Renderer::distancia_dibujo`; 0 deja todo el mundo,
-/// porque mide 256x256 y la diagonal no llega a 512. Los tres cortes son
-/// valores del port: del jar solo consta que hay cuatro pasos.
+/// Distancia de dibujado que aplica la F, en bloques. El jar cicla cuatro
+/// pasos (FAR, NORMAL, SHORT, TINY) y culla los chunks a 256/(1<<paso):
+/// 256, 128, 64 y 32 bloques (`LevelRenderer`, jar de c0.0.13a_03).
 fn distancia_dibujo_012a(vista: u8) -> f32 {
     match vista & 3 {
-        0 => 0.0,
-        1 => 160.0,
-        2 => 96.0,
-        _ => 48.0,
+        0 => 256.0,
+        1 => 128.0,
+        2 => 64.0,
+        _ => 32.0,
     }
+}
+
+/// F cicla la distancia de dibujado desde c0.0.12a hasta c0.0.23a. En 0.24 y
+/// 0.25 el jar ya no tiene la tecla; en 0.23a sigue (el menu de opciones
+/// tambien la cambia).
+fn tiene_f_distancia(version: &str) -> bool {
+    !es_supervivencia(version)
+        && (es_012a(version) || es_13a(version) || es_familia_014(version) || es_019a(version))
+}
+
+/// La Y de mc-161616 sigue en todas las Classic con jar: invierte el eje del
+/// raton. c0.0.3a y las mc- no la tienen (las mc-161616+ la llevan aparte).
+fn tiene_eje_y(version: &str) -> bool {
+    (version.starts_with("c0.0.") && version != "c0.0.3a") || es_supervivencia(version)
+}
+
+/// G suelta un zombi (maximo 256) en todas las Classic con jar hasta 0.23a;
+/// desde 0.16a solo si el chat esta cerrado. 0.24 y 0.25 ya no la tienen.
+fn tiene_g_zombi(version: &str) -> bool {
+    version.starts_with("c0.0.") && version != "c0.0.3a"
+}
+
+/// Enter fija el punto de aparicion desde c0.0.14a hasta c0.0.23a: el jar hace
+/// setSpawnPos con la posicion del jugador y resetPos. Antes (0.11a-0.13a)
+/// Enter guarda el nivel.
+fn enter_fija_spawn(version: &str) -> bool {
+    !es_supervivencia(version) && (es_familia_014(version) || es_019a(version))
 }
 
 /// Nombre del paso, para el aviso del chat (RenderDistance del jar).
@@ -1117,7 +1219,20 @@ impl Jugador {
     }
 }
 
-struct App {
+/// Zona de un dedo en la pantalla, con la misma geometria que dibuja
+/// `render::tactil_geometria`.
+#[derive(Clone, Copy, PartialEq)]
+enum ZonaTactil {
+    Stick,
+    Salto,
+    Romper,
+    Colocar,
+    Mirar,
+    /// Boton de tecla extra (F3, G, TAB...): no hace clic en el mundo.
+    Tecla,
+}
+
+pub struct App {
     version: &'static str,
     modo: Modo,
     // Classic: 0 rompe (y el velo es liso), 1 pinta el bloque elegido. Lo
@@ -1168,6 +1283,19 @@ struct App {
     // 0.0.13a consume estos flancos una sola vez: mantener R ya no reinicia
     // la posicion y mantener salto no hace saltar al aterrizar.
     salto_presionado: bool,
+    // Tactil (Android): un dedo por control, como en Pocket Edition. El stick
+    // escribe las teclas w/a/s/d y los botones sintetizan el clic del raton de
+    // la version, asi que las reglas de cada build no cambian.
+    toques: Vec<(u64, ZonaTactil, (f32, f32))>,
+    /// Cuanto se ha movido el dedo de "mirar": un toque quieto es un clic.
+    mirar_movido: f32,
+    /// RD_TAP_TEST=x,y;x,y: toques sinteticos, para probar los botones sin
+    /// telefono (uno por frame).
+    tap_prueba: Vec<(f64, f64)>,
+    stick: (f32, f32),
+    stick_activo: bool,
+    dedo: (f32, f32),
+    botones_tactiles: bool,
     reinicio_presionado: bool,
     fullscreen: bool,
     pedir_captura: bool,
@@ -1556,6 +1684,23 @@ impl App {
             extra_fullscreen: std::env::var_os("RD_F11_FULLSCREEN").is_some(),
             g_repeat: std::env::var_os("RD_G_REPEAT").is_some(),
             salto_presionado: false,
+            toques: Vec::new(),
+            mirar_movido: 0.0,
+            tap_prueba: std::env::var("RD_TAP_TEST")
+                .map(|v| {
+                    v.split(';')
+                        .filter_map(|p| {
+                            let (x, y) = p.split_once(',')?;
+                            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            stick: (0.0, 0.0),
+            stick_activo: false,
+            dedo: (0.0, 0.0),
+            botones_tactiles: cfg!(target_os = "android")
+                || std::env::var_os("RD_TACTIL").is_some(),
             reinicio_presionado: false,
             fullscreen: false,
             pedir_captura: false,
@@ -1976,7 +2121,11 @@ impl App {
         }
         // 0.0.17a: la lista de jugadores aparece mientras se mantiene Tab.
         if self.tab_lista && es_lista_jugadores(self.version) {
-            lineas.push(("Jugadores (1): Jugador".to_string(), 2.0, 32.0));
+            lineas.push((
+                format!("Jugadores (1): {}", nombre_jugador()),
+                2.0,
+                32.0,
+            ));
         }
         if self.inventario_abierto && es_tardia(self.version) {
             // e/d.java: la pantalla se llama "Select block" y el titulo va
@@ -2042,12 +2191,28 @@ impl App {
                     if self.sonido { "Si" } else { "No" }
                 ),
             ];
-            lineas.push(("OPCIONES (flechas + Enter)".to_string(), 2.0, 70.0));
+            lineas.push((
+                if self.botones_tactiles {
+                    "OPCIONES (toca una linea)".to_string()
+                } else {
+                    "OPCIONES (flechas + Enter)".to_string()
+                },
+                2.0,
+                70.0,
+            ));
             for (i, opcion) in opciones.iter().enumerate() {
                 let marca = if i == self.pausa_sel { ">" } else { " " };
                 lineas.push((format!("{marca} {opcion}"), 2.0, 84.0 + i as f32 * 10.0));
             }
-            lineas.push(("WASD mover, raton mirar, 1-9 barra".to_string(), 2.0, 146.0));
+            lineas.push((
+                if self.botones_tactiles {
+                    "Stick mover, dedo mirar, toca la barra".to_string()
+                } else {
+                    "WASD mover, raton mirar, 1-9 barra".to_string()
+                },
+                2.0,
+                146.0,
+            ));
         }
         // 0.0.16a: consola de chat. El registro se ve al escribir y unos
         // segundos despues de un comando; la linea de entrada va abajo.
@@ -4186,6 +4351,329 @@ impl App {
     }
 }
 
+impl App {
+
+    /// Un dedo. El stick escribe las teclas de andar, mirar gira la camara y
+    /// los botones lanzan el mismo `MouseInput` que el raton, asi que cada build
+    /// conserva sus reglas (romper/poner, modo de 0.0.11a, supervivencia...).
+    fn toque(&mut self, event_loop: &ActiveEventLoop, id: WindowId, t: winit::event::Touch) {
+        let (x, y) = (t.location.x as f32, t.location.y as f32);
+        let (ancho, alto) = self
+            .window
+            .as_ref()
+            .map(|w| {
+                let s = w.inner_size();
+                (s.width as f32, s.height as f32)
+            })
+            .unwrap_or((854.0, 480.0));
+        let g = crate::render::tactil_geometria(ancho, alto);
+        let dist = |c: (f32, f32)| ((x - c.0).powi(2) + (y - c.1).powi(2)).sqrt();
+        match t.phase {
+            TouchPhase::Started => {
+                // Fila de teclas extra (F3, G, TAB...): manda sobre las zonas.
+                let etiquetas = self.teclas_tactiles();
+                let centros = crate::render::teclas_geometria(ancho, alto, etiquetas.len());
+                if let Some(i) = centros
+                    .iter()
+                    .position(|c| dist((c.0, c.1)) < c.2 * 1.25)
+                {
+                    self.toques.push((t.id, ZonaTactil::Tecla, (x, y)));
+                    self.tecla_tactil(event_loop, id, etiquetas[i]);
+                    return;
+                }
+                let zona = if dist(g.stick) < g.stick_r * 1.15 {
+                    ZonaTactil::Stick
+                } else if dist(g.salto) < g.boton_r * 1.2 {
+                    ZonaTactil::Salto
+                } else if dist(g.romper) < g.boton_r * 1.2 {
+                    ZonaTactil::Romper
+                } else if dist(g.colocar) < g.boton_r * 1.2 {
+                    ZonaTactil::Colocar
+                } else {
+                    ZonaTactil::Mirar
+                };
+                match zona {
+                    ZonaTactil::Stick => {
+                        self.stick_activo = true;
+                        self.dedo = (x, y);
+                    }
+                    ZonaTactil::Salto => {
+                        self.keys.insert(" ".to_string());
+                        self.salto_presionado = true;
+                    }
+                    ZonaTactil::Romper => {
+                        self.pulsar_tactil(event_loop, id, true, ElementState::Pressed)
+                    }
+                    ZonaTactil::Colocar => {
+                        self.pulsar_tactil(event_loop, id, false, ElementState::Pressed)
+                    }
+                    ZonaTactil::Mirar => {
+                        self.mirar_movido = 0.0;
+                    }
+                    ZonaTactil::Tecla => {}
+                }
+                self.toques.push((t.id, zona, (x, y)));
+            }
+            TouchPhase::Moved => {
+                let Some(i) = self.toques.iter().position(|q| q.0 == t.id) else {
+                    return;
+                };
+                let (dx, dy, zona) = {
+                    let q = &mut self.toques[i];
+                    let d = (x - q.2.0, y - q.2.1);
+                    q.2 = (x, y);
+                    (d.0, d.1, q.1)
+                };
+                match zona {
+                    ZonaTactil::Mirar => {
+                        self.mirar_movido += dx.abs() + dy.abs();
+                        // 0.8 grados por pixel: dedo hacia abajo, camara
+                        // hacia abajo, igual que el raton.
+                        self.jugador.y_rot += dx * 0.8;
+                        let dy = dy * 0.8;
+                        self.jugador.x_rot -= if self.invertir_y { -dy } else { dy };
+                        self.jugador.x_rot = self.jugador.x_rot.clamp(-90.0, 90.0);
+                    }
+                    ZonaTactil::Stick => {
+                        let rx = ((x - g.stick.0) / g.stick_r).clamp(-1.0, 1.0);
+                        let ry = (-(y - g.stick.1) / g.stick_r).clamp(-1.0, 1.0);
+                        self.stick = (rx, ry);
+                        self.dedo = (x, y);
+                        self.aplicar_stick();
+                    }
+                    _ => {}
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some(i) = self.toques.iter().position(|q| q.0 == t.id) else {
+                    return;
+                };
+                let (_, zona, _) = self.toques.remove(i);
+                match zona {
+                    ZonaTactil::Stick => {
+                        self.stick = (0.0, 0.0);
+                        self.stick_activo = false;
+                        self.aplicar_stick();
+                    }
+                    ZonaTactil::Salto => {
+                        self.keys.remove(" ");
+                    }
+                    ZonaTactil::Romper => {
+                        self.pulsar_tactil(event_loop, id, true, ElementState::Released)
+                    }
+                    ZonaTactil::Colocar => {
+                        self.pulsar_tactil(event_loop, id, false, ElementState::Released)
+                    }
+                    // Un dedo quieto sobre la pantalla es un clic: asi se pulsan
+                    // los botones del jar (Reaparecer, menu de pausa, inventario).
+                    ZonaTactil::Mirar => {
+                        if self.mirar_movido < 16.0 {
+                            self.tocar_pantalla(event_loop, id, x, y);
+                        }
+                    }
+                    ZonaTactil::Tecla => {}
+                }
+            }
+        }
+    }
+
+    /// Teclas extra que esta build entiende, para la fila de botones de arriba.
+    fn teclas_tactiles(&self) -> Vec<&'static str> {
+        let mut v: Vec<&'static str> = vec!["II", "F3"];
+        if self.modo == Modo::Legacy {
+            v.push("G");
+        }
+        if es_supervivencia(self.version) || es_lista_jugadores(self.version) {
+            v.push("TAB");
+        }
+        if es_022a(self.version) {
+            v.push("M");
+        }
+        if es_13a(self.version) || es_familia_014(self.version) {
+            v.push("R");
+        }
+        if hay_lluvia(self.version) {
+            v.push("F5");
+        }
+        if es_020a(self.version) || es_tardia(self.version) {
+            v.push("B");
+        }
+        v
+    }
+
+    /// Pulsa una tecla extra desde su boton de pantalla, con el mismo efecto que
+    /// la tecla del teclado.
+    fn tecla_tactil(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, etiqueta: &str) {
+        match etiqueta {
+            "II" => {
+                if self.pausa {
+                    self.cerrar_pausa();
+                } else {
+                    self.abrir_pausa();
+                }
+            }
+            "F3" => self.alternar_fps(),
+            // RubyDung: G suelta un zombi donde esta el jugador.
+            "G" => {
+                let mut z = Zombie::new(
+                    &self.nivel,
+                    self.jugador.x,
+                    self.jugador.y,
+                    self.jugador.z,
+                );
+                z.e.set_pos(self.jugador.x, self.jugador.y, self.jugador.z);
+                self.zombis.push(z);
+            }
+            "TAB" => {
+                if es_supervivencia(self.version) {
+                    self.disparar_jugador();
+                } else if es_lista_jugadores(self.version) {
+                    // En el telefono no hay tecla que soltar: el boton enciende
+                    // y apaga la lista.
+                    self.tab_lista = !self.tab_lista;
+                }
+            }
+            "M" => {
+                self.sonido = !self.sonido;
+                self.audio.activar(self.sonido);
+                self.chat(format!(
+                    "Sonido {}.",
+                    if self.sonido { "activado" } else { "desactivado" }
+                ));
+            }
+            "R" => self.reinicio_presionado = true,
+            "F5" => self.lluvia = !self.lluvia,
+            "B" => {
+                if self.inventario_abierto {
+                    self.cerrar_inventario();
+                } else {
+                    self.abrir_inventario();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Un toque quieto en la pantalla: si cae en la barra rapida, elige casilla;
+    /// si no, manda un clic izquierdo donde esta el dedo, para que funcionen los
+    /// botones del jar (Reaparecer, menu de pausa, inventario).
+    fn tocar_pantalla(&mut self, event_loop: &ActiveEventLoop, id: WindowId, x: f32, y: f32) {
+        let (ancho, alto) = self
+            .window
+            .as_ref()
+            .map(|w| {
+                let s = w.inner_size();
+                (s.width.max(1), s.height.max(1))
+            })
+            .unwrap_or((854, 480));
+        if !self.inventario_abierto
+            && !self.pausa
+            && (es_019a(self.version) || es_supervivencia(self.version) || es_tardia(self.version))
+        {
+            for (i, ((bx, by), (bw, bh))) in crate::render::barra_rects(ancho, alto)
+                .into_iter()
+                .enumerate()
+            {
+                if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                    self.hotbar_sel = i;
+                    self.pintura = self.hotbar[i];
+                    return;
+                }
+            }
+        }
+        // Inventario de rejilla (0.0.20a): tocar una casilla elige ese bloque.
+        if self.inventario_abierto && !es_tardia(self.version) {
+            for (i, ((bx, by), (bw, bh))) in
+                crate::render::inventario_rects(ancho, alto, 4, false)
+                    .into_iter()
+                    .enumerate()
+            {
+                if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                    if i < self.inventario_ids.len() {
+                        self.inventario_sel = i;
+                        self.elegir_del_inventario();
+                    }
+                    return;
+                }
+            }
+        }
+        self.clic_en(event_loop, id, x, y);
+    }
+
+    /// Clic izquierdo sintetico en un punto de la pantalla, como el del raton.
+    fn clic_en(&mut self, event_loop: &ActiveEventLoop, id: WindowId, x: f32, y: f32) {
+        self.window_event(
+            event_loop,
+            id,
+            WindowEvent::CursorMoved {
+                device_id: winit::event::DeviceId::dummy(),
+                position: winit::dpi::PhysicalPosition::new(x as f64, y as f64),
+            },
+        );
+        for state in [ElementState::Pressed, ElementState::Released] {
+            self.window_event(
+                event_loop,
+                id,
+                WindowEvent::MouseInput {
+                    state,
+                    button: MouseButton::Left,
+                    device_id: winit::event::DeviceId::dummy(),
+                },
+            );
+        }
+    }
+
+    /// Traduce el stick a las teclas que ya lee el tick (`w`/`a`/`s`/`d`).
+    fn aplicar_stick(&mut self) {
+        let (x, y) = self.stick;
+        for (tecla, on) in [
+            ("w", y > 0.25),
+            ("s", y < -0.25),
+            ("a", x < -0.25),
+            ("d", x > 0.25),
+        ] {
+            if on {
+                self.keys.insert(tecla.to_string());
+            } else {
+                self.keys.remove(tecla);
+            }
+        }
+    }
+
+    /// Boton de romper o poner: elige el boton del raton que hace eso en esta
+    /// build y lo lanza por el mismo camino que un clic de verdad.
+    fn pulsar_tactil(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: WindowId,
+        romper: bool,
+        state: ElementState,
+    ) {
+        let button = if self.modo == Modo::Legacy
+            || (self.modo == Modo::Clasico && !self.modo_edicion)
+        {
+            if romper { MouseButton::Right } else { MouseButton::Left }
+        } else if es_tardia(self.version) || es_supervivencia(self.version) {
+            if romper { MouseButton::Left } else { MouseButton::Right }
+        } else {
+            // 0.0.9a-0.0.23a: el izquierdo rompe o pinta segun editMode.
+            if state == ElementState::Pressed {
+                self.edit_mode = if romper { 0 } else { 1 };
+            }
+            MouseButton::Left
+        };
+        self.window_event(
+            event_loop,
+            id,
+            WindowEvent::MouseInput {
+                state,
+                button,
+                device_id: winit::event::DeviceId::dummy(),
+            },
+        );
+    }
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let smoke = std::env::var_os("RD_SMOKE").is_some();
@@ -4322,7 +4810,7 @@ impl ApplicationHandler for App {
         self.reconstruir_todo();
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(window) = self.window.clone() else { return };
         match event {
             WindowEvent::CloseRequested => {
@@ -4563,7 +5051,14 @@ impl ApplicationHandler for App {
                         // 4 -> madera, 6 -> arbusto. El Java usa los keycodes
                         // 2/3/4/5/7, que en LWJGL son esas teclas fisicas.
                         Key::Named(NamedKey::Enter) => {
-                            let _ = self.nivel.save();
+                            // Desde 0.14a Enter fija el spawn y reaparece ahi;
+                            // antes (0.11a-0.13a) guardaba el nivel.
+                            if enter_fija_spawn(self.version) {
+                                self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
+                                self.reinicio_presionado = true;
+                            } else {
+                                let _ = self.nivel.save();
+                            }
                         }
                         Key::Character(c) => {
                             // 0.0.13a y 0.0.14a: R reaparece. En 0.0.13a el
@@ -4576,7 +5071,7 @@ impl ApplicationHandler for App {
                             }
                             // 0.0.12a: F cicla las cuatro distancias de dibujado
                             // y N genera un nivel nuevo.
-                            if es_012a(self.version) && c.eq_ignore_ascii_case("f") {
+                            if tiene_f_distancia(self.version) && c.eq_ignore_ascii_case("f") {
                                 self.vista = (self.vista + 1) & 3;
                                 self.distancia_corta = self.vista >= 2;
                                 self.chat(format!(
@@ -4622,11 +5117,20 @@ impl ApplicationHandler for App {
                             }
                             if let Some(id) = bloque_para_tecla(self.version, c.as_str()) {
                                 self.pintura = id;
-                            } else if c.eq_ignore_ascii_case("y") && self.eje_y {
-                                // mc-161616: Y invierte el eje del raton.
+                            } else if c.eq_ignore_ascii_case("y")
+                                && (self.eje_y
+                                    || (self.modo == Modo::Clasico
+                                        && tiene_eje_y(self.version)))
+                            {
+                                // mc-161616: Y invierte el eje del raton. Sigue
+                                // en todas las Classic con jar.
                                 self.invertir_y = !self.invertir_y;
                             } else if c.eq_ignore_ascii_case("g")
                                 && !es_supervivencia(self.version)
+                                && (self.modo == Modo::Legacy
+                                    || tiene_g_zombi(self.version))
+                                && !self.chat_abierto
+                                && self.zombis.len() < 256
                             {
                                 // RubyDung: G suelta un zombi en la posicion del jugador
                                 // (sin resetPos, a diferencia de los 10 iniciales).
@@ -4692,6 +5196,7 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.raton = (position.x as f32, position.y as f32);
             }
+            WindowEvent::Touch(t) => self.toque(event_loop, id, t),
             WindowEvent::MouseInput { state, button, .. } => {
                 // Menu de pausa de 0.24/0.25: los botones se pulsan con el
                 // izquierdo, como c/n.java.
@@ -4703,6 +5208,22 @@ impl ApplicationHandler for App {
                     let (mx, my) = self.raton_gui();
                     if let Some(i) = self.boton_pausa_en(mx, my) {
                         self.pausa_sel = i;
+                        self.accion_pausa();
+                    }
+                    return;
+                }
+                // 0.0.23a: el menu de texto se elige tocando su linea, para que
+                // no haga falta teclado en el telefono.
+                if self.pausa
+                    && !es_supervivencia(self.version)
+                    && !es_opciones_largas(self.version)
+                    && state == ElementState::Pressed
+                    && button == MouseButton::Left
+                {
+                    let (mx, my) = self.raton_gui();
+                    let fila = (my - 84.0) / 10.0;
+                    if mx < 220.0 && (0.0..5.0).contains(&fila) {
+                        self.pausa_sel = fila as usize;
                         self.accion_pausa();
                     }
                     return;
@@ -4930,6 +5451,26 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Toque sintetico de prueba: se lanza una vez, con el juego ya montado.
+        if !self.tap_prueba.is_empty() && self.renderer.is_some() {
+            let (x, y) = self.tap_prueba.remove(0);
+            if let Some(w) = self.window.clone() {
+                let id = w.id();
+                for phase in [winit::event::TouchPhase::Started, winit::event::TouchPhase::Ended] {
+                    self.toque(
+                        event_loop,
+                        id,
+                        winit::event::Touch {
+                            device_id: winit::event::DeviceId::dummy(),
+                            phase,
+                            location: winit::dpi::PhysicalPosition::new(x, y),
+                            force: None,
+                            id: 0,
+                        },
+                    );
+                }
+            }
+        }
         // 0.0.19a limita el bucle a 100 fps (10 ms por frame). El arnes de humo
         // se salta el limite para terminar rapido.
         if es_019a(self.version) && std::env::var_os("RD_SMOKE").is_none() {
@@ -5753,6 +6294,31 @@ impl ApplicationHandler for App {
         if self.modo == Modo::Clasico {
             self.actualizar_hud();
         }
+        // Botones del telefono: la geometria es la misma que usa `toque`, para
+        // que el dedo pulse justo lo que se ve.
+        if self.botones_tactiles {
+            // Antes del prestamo mutable del renderer: la lista sale de self.
+            let teclas = self.teclas_tactiles();
+            if let Some(r) = &mut self.renderer {
+                let g = crate::render::tactil_geometria(
+                    r.config.width as f32,
+                    r.config.height as f32,
+                );
+                let pulsado = |z: ZonaTactil, toques: &[(u64, ZonaTactil, (f32, f32))]| {
+                    toques.iter().any(|t| t.1 == z)
+                };
+                r.tactil = Some(crate::render::Tactil {
+                    geom: g,
+                    knob: if self.stick_activo { self.dedo } else { g.stick },
+                    stick_activo: self.stick_activo,
+                    salto: self.keys.contains(" "),
+                    romper: pulsado(ZonaTactil::Romper, &self.toques),
+                    colocar: pulsado(ZonaTactil::Colocar, &self.toques),
+                    teclas,
+                    acciones: true,
+                });
+            }
+        }
         if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
             r.set_particulas(&pv, &pv_fondo, &pv_brillo, &pv_brillo_fondo);
             r.set_particulas_alpha(&pv_alfa, &pv_alfa_fondo);
@@ -5892,17 +6458,20 @@ impl ApplicationHandler for App {
                 r.fog_exp_principal = 1.0;
                 r.fog_linear_principal = 0.0;
             }
-            // c0.0.12a: la F del jar recorta el mundo a la distancia elegida.
+            // c0.0.12a-0.23a: la F del jar recorta el mundo a la distancia
+            // elegida (256/128/64/32, el 256/(1<<paso) de LevelRenderer).
             // El port acerca el plano lejano de la camara a esa distancia en
             // vez de descartar chunks enteros: los bordes de chunk no tienen
-            // caras y saltarlos abria agujeros. La niebla lineal del pase
+            // caras y saltarlos abriria agujeros. La niebla lineal del pase
             // iluminado termina en el mismo borde para que el corte no se vea;
-            // FAR deja el plano en 512 y la niebla de siempre. Bajo agua o
-            // lava manda la niebla del liquido.
-            if es_012a(self.version) {
+            // FAR conserva la niebla de la build. Bajo agua o lava manda la
+            // niebla del liquido.
+            if tiene_f_distancia(self.version) {
                 let dist = distancia_dibujo_012a(self.vista);
-                r.far = if dist > 0.0 { dist } else { 512.0 };
-                if dist > 0.0 && self.jugador.liquido(&self.nivel).is_none() {
+                r.far = dist;
+                // FAR conserva la niebla normal de la build; los otros tres
+                // pasos la acercan al corte.
+                if self.vista & 3 != 0 && self.jugador.liquido(&self.nivel).is_none() {
                     r.fog_color_principal = [r.cielo[0], r.cielo[1], r.cielo[2], 1.0];
                     r.fog_exp_principal = 0.0;
                     r.fog_linear_principal = 1.0;
@@ -6268,11 +6837,11 @@ mod tests {
 
     #[test]
     fn la_f_de_0012a_recorta_la_distancia_de_dibujado() {
-        // FAR no recorta; NORMAL, SHORT y TINY bajan el corte paso a paso, y el
-        // aviso dice el nombre del RenderDistance del jar.
-        assert_eq!(distancia_dibujo_012a(0), 0.0);
-        let pasos: Vec<f32> = (1..4).map(distancia_dibujo_012a).collect();
-        assert!(pasos.windows(2).all(|p| p[0] > p[1]), "{pasos:?}");
+        // El jar culla los chunks a 256/(1<<paso): 256, 128, 64 y 32.
+        assert_eq!(distancia_dibujo_012a(0), 256.0);
+        assert_eq!(distancia_dibujo_012a(1), 128.0);
+        assert_eq!(distancia_dibujo_012a(2), 64.0);
+        assert_eq!(distancia_dibujo_012a(3), 32.0);
         assert_eq!(nombre_distancia_012a(0), "FAR");
         assert_eq!(nombre_distancia_012a(1), "NORMAL");
         assert_eq!(nombre_distancia_012a(2), "SHORT");
@@ -6354,6 +6923,27 @@ mod tests {
         assert_eq!(cerdo.cuerpo_xr, 90.0);
         // El esqueleto conserva brazos y piernas visibles, pero mas finos.
         assert!(esqueleto.arm0.visible && esqueleto.leg0.visible);
+    }
+
+    #[test]
+    fn un_mob_que_cae_se_hace_dano_al_aterrizar() {
+        // 0.24/0.25: Entity.move acumula fallDistance y Mob.causeFallDamage
+        // quita ceil(caida - 3) al tocar el suelo. El zombi cae 30 bloques.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.zombis.clear();
+        let (sx, sy, _sz) = app.spawn;
+        let suelo = altura_superficie(&app.nivel, sx, sy) as f32;
+        let mut z = Zombie::new_tipo(&app.nivel, sx, sy, suelo + 30.0, TipoMob::Zombi);
+        let antes = z.salud;
+        for _ in 0..400 {
+            z.tick_survival(&app.nivel, false, false, false);
+            if z.e.on_ground {
+                break;
+            }
+        }
+        assert!(z.e.on_ground, "el zombi no llego al suelo");
+        assert!(z.salud < antes, "salud {} sin dano", z.salud);
+        assert_eq!(z.caida, 0.0);
     }
 
     #[test]
@@ -6888,27 +7478,49 @@ mod tests {
     fn la_puntuacion_solo_cuenta_si_mata_el_jugador() {
         let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
         app.sonido = false;
+        // Si la carpeta del usuario ya tiene un mundo de 0.25, App::new lo
+        // carga y no siembra mobs: el test necesita los suyos.
+        if app.zombis.is_empty() {
+            app.sembrar_inicial_survival();
+        }
+        // El mundo es aleatorio: a veces no sale un creeper o un segundo zombi.
+        // Se crean a mano para que el test no dependa de la semilla.
+        fn mete(app: &mut App, tipo: TipoMob) -> usize {
+            let mut z = Zombie::new_tipo(&app.nivel, 128.0, 128.0, 60.0, tipo);
+            z.e.set_pos(128.0, 128.0, 60.0);
+            app.zombis.push(z);
+            app.zombis.len() - 1
+        }
         // Muerte entre mobs: Zombie.die(entity) le pasa el premio al asesino,
         // pero Entity.awardKillScore de un mob esta vacio.
-        let i = app.zombis.iter().position(|z| z.tipo == TipoMob::Zombi).unwrap();
+        let i = match app.zombis.iter().position(|z| z.tipo == TipoMob::Zombi) {
+            Some(i) => i,
+            None => mete(&mut app, TipoMob::Zombi),
+        };
         app.zombis[i].salud = 1;
         app.zombis[i].invulnerable = 0;
         app.zombis[i].hurt(5, None);
         app.matar_mob(i, Asesino::Mob);
         assert_eq!(app.puntuacion, 0);
         // Lava o ahogo: hurt(null, n), nadie suma.
-        let j = app.zombis.iter().position(|z| z.tipo == TipoMob::Creeper).unwrap();
+        let j = match app.zombis.iter().position(|z| z.tipo == TipoMob::Creeper) {
+            Some(j) => j,
+            None => mete(&mut app, TipoMob::Creeper),
+        };
         app.zombis[j].salud = 1;
         app.zombis[j].invulnerable = 0;
         app.zombis[j].hurt(10, None);
         app.matar_mob(j, Asesino::Nadie);
         assert_eq!(app.puntuacion, 0);
         // El jugador si: Player.awardKillScore es el unico que suma.
-        let k = app
+        let k = match app
             .zombis
             .iter()
             .position(|z| z.tipo == TipoMob::Zombi && z.salud > 0 && !z.premiado)
-            .unwrap();
+        {
+            Some(k) => k,
+            None => mete(&mut app, TipoMob::Zombi),
+        };
         app.matar_mob(k, Asesino::Jugador);
         assert_eq!(app.puntuacion, 100);
     }
@@ -7189,6 +7801,7 @@ mod tests {
         // Hasta 0.0.13a_03 no hay teclas para agua, lava ni bedrock: el jar
         // solo asigna 1/2/3/4/6 a piedra, tierra, ladrillo, madera y arbusto.
         for version in [
+            "c0.0.11a",
             "c0.0.12a",
             "c0.0.12a_01",
             "c0.0.12a_02",
@@ -7196,17 +7809,23 @@ mod tests {
             "c0.0.13a",
             "c0.0.13a_03",
         ] {
-            assert_eq!(bloque_para_tecla(version, "7"), None);
-            assert_eq!(bloque_para_tecla(version, "8"), None);
-            assert_eq!(bloque_para_tecla(version, "9"), None);
+            assert_eq!(bloque_para_tecla(version, "6"), Some(tiles::ARBUSTO), "{version}");
+            assert_eq!(bloque_para_tecla(version, "5"), None, "{version}");
+            assert_eq!(bloque_para_tecla(version, "7"), None, "{version}");
+            assert_eq!(bloque_para_tecla(version, "8"), None, "{version}");
+            assert_eq!(bloque_para_tecla(version, "9"), None, "{version}");
         }
-        // 0.0.14a estrena las nueve teclas y la paleta con los bloques nuevos.
+        // 0.0.14a estrena las nueve teclas y la paleta con los bloques nuevos;
+        // la 6 pasa al tronco y el arbusto baja a la 5 (c.java del jar).
         assert_eq!(bloque_para_tecla("c0.0.14a", "1"), Some(tiles::PIEDRA));
-        assert_eq!(bloque_para_tecla("c0.0.14a", "3"), Some(tiles::TIERRA));
-        assert_eq!(bloque_para_tecla("c0.0.14a", "6"), Some(tiles::ARENA));
-        assert_eq!(bloque_para_tecla("c0.0.14a", "7"), Some(tiles::GRAVA));
-        assert_eq!(bloque_para_tecla("c0.0.14a", "8"), Some(tiles::TRONCO));
-        assert_eq!(bloque_para_tecla("c0.0.14a", "9"), Some(tiles::HOJAS));
+        assert_eq!(bloque_para_tecla("c0.0.14a", "2"), Some(tiles::TIERRA));
+        assert_eq!(bloque_para_tecla("c0.0.14a", "3"), Some(tiles::LADRILLO));
+        assert_eq!(bloque_para_tecla("c0.0.14a", "4"), Some(tiles::MADERA));
+        assert_eq!(bloque_para_tecla("c0.0.14a", "5"), Some(tiles::ARBUSTO));
+        assert_eq!(bloque_para_tecla("c0.0.14a", "6"), Some(tiles::TRONCO));
+        assert_eq!(bloque_para_tecla("c0.0.14a", "7"), Some(tiles::HOJAS));
+        assert_eq!(bloque_para_tecla("c0.0.14a", "8"), Some(tiles::ARENA));
+        assert_eq!(bloque_para_tecla("c0.0.14a", "9"), Some(tiles::GRAVA));
     }
     #[test]
     fn la_niebla_de_lava_de_012a_sale_del_jar() {

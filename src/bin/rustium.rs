@@ -606,6 +606,7 @@ struct Options {
     game: GameVersion,
     status: bool,
     help: bool,
+    version: bool,
     console: bool,
 }
 
@@ -746,7 +747,8 @@ fn texts(l: Lang) -> Texts {
                    --dir <folder>    look in another .minecraft folder\n  \
                    --lang <code>     en, es, pt, fr, de\n  \
                    --console         no window, everything in the terminal\n  \
-                   --help            this help",
+                   --help            this help\n  \
+                   --version         print the version and exit",
         },
         Lang::Es => Texts {
             tagline: "Minecraft preclásico en Rust",
@@ -804,7 +806,8 @@ fn texts(l: Lang) -> Texts {
                    --dir <carpeta>   mira en otra carpeta .minecraft\n  \
                    --lang <code>     en, es, pt, fr, de\n  \
                    --console         sin ventana, todo en la terminal\n  \
-                   --help            esta ayuda",
+                   --help            esta ayuda\n  \
+                   --version         muestra la versión y sale",
         },
         Lang::Pt => Texts {
             tagline: "Minecraft pré-clássico em Rust",
@@ -862,7 +865,8 @@ fn texts(l: Lang) -> Texts {
                    --dir <pasta>     procura noutra pasta .minecraft\n  \
                    --lang <code>     en, es, pt, fr, de\n  \
                    --console         sem janela, tudo no terminal\n  \
-                   --help            esta ajuda",
+                   --help            esta ajuda\n  \
+                   --version         mostra a versão e sai",
         },
         Lang::Fr => Texts {
             tagline: "Minecraft pré-classique en Rust",
@@ -921,7 +925,8 @@ fn texts(l: Lang) -> Texts {
                    --dir <dossier>   cherche dans un autre dossier .minecraft\n  \
                    --lang <code>     en, es, pt, fr, de\n  \
                    --console         sans fenêtre, tout dans le terminal\n  \
-                   --help            cette aide",
+                   --help            cette aide\n  \
+                   --version         affiche la version et quitte",
         },
         Lang::De => Texts {
             tagline: "pre-classic Minecraft in Rust",
@@ -980,7 +985,8 @@ fn texts(l: Lang) -> Texts {
                    --dir <ordner>    sucht in einem anderen .minecraft-Ordner\n  \
                    --lang <code>     en, es, pt, fr, de\n  \
                    --console         kein Fenster, alles im Terminal\n  \
-                   --help            diese Hilfe",
+                   --help            diese Hilfe\n  \
+                   --version         zeigt die Version und beendet",
         },
     }
 }
@@ -3622,6 +3628,10 @@ fn main() {
         help(&t);
         return;
     }
+    if opts.version {
+        say!("{NAME} {VERSION} - RubyDung RS");
+        return;
+    }
     if !opts.console {
         match ui::gui(opts.clone()) {
             Ok(()) => return,
@@ -3685,6 +3695,7 @@ fn options() -> R<Options> {
         game: GameVersion::Rd132211,
         status: false,
         help: false,
+        version: false,
         console: false,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -3716,6 +3727,7 @@ fn options() -> R<Options> {
                     .ok_or_else(|| format!("unknown language: {code}"))?;
             }
             "--help" | "-h" | "--ayuda" => opts.help = true,
+            "--version" | "-V" => opts.version = true,
             other => return Err(format!("unknown option: {other} (try --help)")),
         }
         i += 1;
@@ -5850,6 +5862,7 @@ mod ui {
     pub fn gui(opts: Options) -> R<()> {
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
+                .with_title(format!("{NAME} {}", env!("CARGO_PKG_VERSION")))
                 .with_inner_size([1120.0, 680.0])
                 .with_min_inner_size([1000.0, 600.0])
                 .with_icon(app_icon())
@@ -7135,6 +7148,8 @@ mod ui {
                 brand_mark(ui, 22.0);
                 ui.add_space(8.0);
                 pixel_text(ui, "RUSTIUM", 14.0, Color32::from_rgb(250, 244, 250));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(format!("v{VERSION}")).size(9.5).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut elegido = self.lang;
                     for l in Lang::ALL.iter().rev() {

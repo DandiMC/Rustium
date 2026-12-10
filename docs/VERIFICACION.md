@@ -116,6 +116,8 @@ Las dos Survival Test se publicaron en el launcher de Mojang con otro id: `c0.24
 - **28 builds no tienen jar.** Su referencia es la wiki y, como mucho, una captura o un vídeo. Decir que "se ven igual" sería mentir: se puede decir que implementan lo documentado, no que coincidan píxel a píxel.
 - **`rd-131655` no tiene jar.** Su mundo se reconstruyó desde el vídeo.
 - **Las builds sin jar no tienen textura original.** `0.0.15a`–`0.0.18a` usan su propio `terrain.png` cuando el jar está instalado y, si no, el de `c0.0.14a_08` prestado; las reconstruidas sin jar alguno caen en `generate_atlas`, que sí es una textura de reemplazo del port (declarada como tal en el código).
+- **Mundos de otra versión en 0.0.11a–0.0.13a.** Si se abre en una versión antigua un mundo guardado por 0.0.14a o posterior, sus bloques nuevos (arena, grava, menas, tronco, hojas, flores y setas) no existen en el atlas de esa versión. El port los copia de `c0.0.14a_08` y `c0.0.20a_01` cuando esos jars están instalados; sin ellos, esos bloques siguen sin textura. No se ha comprobado contra el jar original, porque esa mezcla no era posible en 2009.
+- **Flechas de 0.26–0.30-s.** Hasta 0.4.9 solo 0.24 y 0.25 copiaban `item/arrows.png`; en 0.26, 0.27 y 0.30-s la flecha usaba un tile vacío. Ahora se copia también en esas tres builds, con el jar de cada una.
 - **La comparación visual de las 39 no se ha hecho.** Esta pasada es documental + código + capturas puntuales; no es un A/B de 39 fotogramas.
 - No se ha ejecutado el jar original de las Classic: el motor que corre es el del port.
 
@@ -288,12 +290,15 @@ python tmp/wiki/sheet.py            # contact sheet -> tmp/wiki/contact.png
 | 9 | `0.26` con lluvia (F5, quads y gotas) | `juego.rs` (`hay_lluvia`) |
 | 10 | `0.26` con el velo de muerte sin gradiente | `render.rs` (`hud_velo_plano`) |
 | 11 | Creativo `0.28`-`0.30`: solo ovejas | `juego.rs` (`spawn_ovejas`, `intentar_spawn_ovejas`) |
+| 12 | Tecla 6 = arbusto en `c0.0.11a` y hasta `c0.0.13a_03`; la paleta de nueve teclas de `0.0.14a` pasa a ser 1 piedra, 2 tierra, 3 adoquin, 4 tablones, 5 arbusto, 6 tronco, 7 hojas, 8 arena y 9 grava | `juego.rs` (`bloque_para_tecla`); sale del bytecode de `c0.0.12a-dev`, `c0.0.13a_03`, `c0.0.14a_08`, `c0.0.15a`, `0.0.16a_02`, `0.0.17a` y `0.0.18a_02` |
 
 Limites de estas correcciones, que el port no resuelve:
 
 - La cruz y el preview de `rd-161348` son una aproximacion: no hay jar original con el que carear.
 - El contorno de `0.0.13a` usa aristas de 2 cm dibujadas con quads; no es `GL_LINES`.
-- El daño por caida no se aplica a los mobs, solo al jugador.
+- El daño por caida ya se aplica a los mobs de 0.24/0.25 (`tick_survival`): `Entity.move`
+  acumula `fallDistance` y `Mob.causeFallDamage` quita `ceil(caida - 3)`. El jugador sigue con su
+  formula. Test: `un_mob_que_cae_se_hace_dano_al_aterrizar`.
 - La F de `0.0.12a` ya se ve: el plano lejano de la camara pasa de 512 a 160/96/48 bloques y la
   niebla lineal del pase iluminado termina en ese mismo borde, asi que el terreno se difumina y
   desaparece en vez de cortarse a lo bruto. Se probo antes a descartar chunks enteros y se quito:
@@ -303,3 +308,36 @@ Limites de estas correcciones, que el port no resuelve:
   lejano. Bajo agua o lava manda la niebla del liquido.
 - Las ovejas del creativo usan la colocacion del spawner de 0.30; no se ha comprobado contra el jar
   de 0.28/0.29.
+
+## 10. Careo con los jars Classic (10-12-2026)
+
+Se descompilaron con CFR los jars instalados de `c0.0.12a_03`, `c0.0.13a_03`, `c0.0.14a_08`,
+`c0.0.15a`, `c0.0.16a_02`, `c0.0.17a`, `c0.0.18a_02`, `c0.0.19a_06`, `c0.0.20a_01`,
+`c0.0.23a_01`, `c0.24_st_03`, `c0.25_05_st` y `c0.27_st`, y se leyo su bloque de teclas
+(`Keyboard.getEventKey()`).
+
+### Teclas que el port no tenia
+
+| Tecla | Jar | Que hace | Builds |
+|---|---|---|---|
+| `F` | 33 | Distancia de dibujado, cuatro pasos | 0.12a-0.23a |
+| `Y` | 21 | Invierte el eje del raton | 0.11a-0.23a (y Survival 0.24/0.25/0.30-s) |
+| `G` | 34 | Suelta un zombi (maximo 256; con el chat cerrado desde 0.16a) | 0.11a-0.23a |
+| `Enter` | 28 | Fija el punto de aparicion y reaparece ahi | 0.14a-0.23a |
+
+Antes de 0.14a, `Enter` guarda el nivel (`0.13a_03` llama a `d()`, que escribe `level.dat`). En
+0.24, 0.25 y 0.27 el jar no tiene `F`, `G` ni `Enter`: el port ya no se los da.
+
+### Correcciones
+
+- `distancia_dibujo_012a`: los cuatro pasos salen ahora del jar (`f3 = 256 / (1 << paso)`):
+  256, 128, 64 y 32 bloques. Antes eran 0/160/96/48, valores del port.
+- `tiene_f_distancia`, `tiene_eje_y`, `tiene_g_zombi` y `enter_fija_spawn` en `src/legacy/juego.rs`.
+- `F` y `Enter` dejan de ser exclusivos de 0.12a y de guardar el nivel.
+
+### Comprobado
+
+- `cargo test --bin classic012a`: 117 pasan (el test de la `F` se actualizo a los valores del jar).
+- Humo de `classic013a` y `classic018a`: `SMOKE OK`.
+- No se ejecutaron los jars originales: se leyo su bytecode. Las teclas no se probaron a mano en
+  pantalla.

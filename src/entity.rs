@@ -378,6 +378,9 @@ pub struct Zombie {
     pub e: Entity,
     pub tipo: TipoMob,
     pub salud: i32,
+    /// fallDistance del jar: 0.24/0.25 lo acumulan al bajar en el aire y al
+    /// aterrizar quitan ceil(caida - 3) de vida.
+    pub caida: f32,
     pub golpe_t: f32,
     pub disparo_t: f32,
     // Piezas extra para los modelos de creeper y cerdo (patas).
@@ -494,6 +497,7 @@ impl Zombie {
             e,
             tipo: TipoMob::Zombi,
             salud: 20,
+            caida: 0.0,
             golpe_t: 0.0,
             disparo_t: 1.0,
             extra: Vec::new(),
@@ -906,6 +910,24 @@ impl Zombie {
         let (xd, yd, zd) = (self.e.xd, self.e.yd, self.e.zd);
         let z_antes = self.e.z;
         self.e.mover(xd, yd, zd, level);
+        // Entity.move: fallDistance suma el descenso aplicado y al tocar el
+        // suelo llama a Mob.causeFallDamage, que usa ceil(caida - 3).
+        let bajado = self.e.z - z_antes;
+        if self.e.on_ground {
+            if self.caida > 3.0 {
+                let n = (self.caida - 3.0).ceil() as i32;
+                if n > 0 {
+                    self.hurt(n, None);
+                }
+            }
+            self.caida = 0.0;
+        } else if bajado < 0.0 {
+            self.caida += -bajado;
+        }
+        // Mob.tick: el agua borra fallDistance.
+        if agua {
+            self.caida = 0.0;
+        }
         // horizontalCollision del jar: algun eje horizontal quedo bloqueado.
         let col_h = (xd != 0.0 && self.e.xd == 0.0) || (yd != 0.0 && self.e.yd == 0.0);
         if agua {

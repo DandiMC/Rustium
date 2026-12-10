@@ -640,6 +640,8 @@ impl ApplicationHandler for App {
                     salto: self.salto_presionado,
                     romper: self.pulsando_romper,
                     colocar: self.pulsando_colocar,
+                    teclas: Vec::new(),
+                    acciones: true,
                 });
             } else {
                 r.tactil = None;

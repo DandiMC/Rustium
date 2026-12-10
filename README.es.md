@@ -26,7 +26,7 @@ y, si no hay ninguna, dibuja las suyas.
 
 ## Para jugar
 
-Solo hace falta **el instalador**: `Rustium-0.4.7-setup.exe`.
+Solo hace falta **el instalador**: `Rustium-0.4.10-setup.exe`.
 
 - Nada más. No hay que instalar Rust, ni Java, ni el launcher oficial, ni una cuenta.
 - Se instala por usuario en `%LOCALAPPDATA%\Rustium`, sin permisos de administrador.
@@ -185,34 +185,9 @@ instalado:
 powershell -ExecutionPolicy Bypass -File installer/build.ps1
 ```
 
-El perfil `pequeno` quita símbolos y optimiza por tamaño para que el instalador no pase del límite de 64 MB de los launchers antiguos. Escribe `dist/Rustium-0.4.7-setup.exe`, que es el archivo que se adjunta a un release.
+El perfil `pequeno` quita símbolos y optimiza por tamaño para que el instalador no pase del límite de 64 MB de los launchers antiguos. Escribe `dist/Rustium-0.4.10-setup.exe`, que es el archivo que se adjunta a un release.
 El launcher busca ahí el asset `.exe` con su `size` y su `digest: sha256:…`, así que un
 release sin SHA-256 publicado no se descarga ni se ejecuta.
-
-### Linux (Ubuntu y derivados)
-
-El launcher y todos los ejecutables del juego compilan para Linux sin tocar el motor:
-
-```bash
-cargo build --profile pequeno --bins
-```
-
-Sin `--target`: en Linux se compila nativo y todo sale en `target/pequeno/`, en la
-misma carpeta, porque el launcher busca el ejecutable de la version elegida al lado.
-
-- Los datos van a `~/.local/share/Rustium` (o `$XDG_DATA_HOME/Rustium` si esta
-  definido): `worlds/`, `instances.txt`, `config.txt` y `news.txt`. En Windows sigue
-  siendo `%APPDATA%\Rustium`. `RUSTIUM_DATA` cambia esa carpeta en cualquier sistema.
-  El `.minecraft` se busca en `~/.minecraft` (o donde diga `RUSTIUM_MC`).
-- El selector de carpeta de una instancia usa el portal de XDG
-  (`xdg-desktop-portal`, que Ubuntu trae de serie); sin portal, ese boton no abre
-  dialogo pero el resto del launcher funciona igual.
-- El sonido de la familia legacy es solo de Windows (waveOut); en Linux el juego se
-  oye en silencio.
-- La actualizacion automatica no se ofrece fuera de Windows: los releases solo traen
-  el instalador de Inno Setup.
-- Hace falta una tarjeta con Vulkan u OpenGL y las librerias de X11/Wayland del
-  escritorio, lo normal en una Ubuntu de escritorio.
 
 ## Licencia
 

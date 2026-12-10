@@ -15,6 +15,12 @@ level.dat
 # launcher ni de su instalador.
 /web/
 
+# Material interno que no forma parte del proyecto publicado: las mediciones
+# contra el juego original y el port experimental a Android. Se quedan en el
+# equipo, fuera de git.
+/analisis/
+/mobile/
+
 # Ruta del linker de esta maquina; cada PC usa la suya.
 /.cargo/config.toml
 
