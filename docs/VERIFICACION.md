@@ -342,6 +342,44 @@ Antes de 0.14a, `Enter` guarda el nivel (`0.13a_03` llama a `d()`, que escribe `
 - No se ejecutaron los jars originales: se leyo su bytecode. Las teclas no se probaron a mano en
   pantalla.
 
+## Cuatro grupos de bugs (diciembre 2026)
+
+### 1. El launcher siempre abria rd-132328
+
+`instance_options` creaba el borrador del dialogo desde `before` en cada frame, asi que el
+desplegable de version y el nombre volvian a su valor guardado antes de pulsar Guardar. Ahora
+el borrador (`InstanceDraft`) vive en la ventana y se rellena al final de cada frame.
+
+### 2. Texturas e iconos de 0.0.20a_01
+
+El atlas cargado era ya el `terrain.png` real del jar (`c0.0.20a_02`, diff 0 con PIL). El fallo
+estaba en `hud_textura`, que usaba los indices del atlas moderno: cristal 64 (tela roja),
+esponja 65 (naranja), oro 66 y telas 67+. Corregido a los tiles reales del atlas de 0.20a:
+esponja 48, cristal 49, oro 40, telas 64-79.
+
+Barra de 0.0.20a_01 segun la wiki (pre-loaded items, 0.0.20a-0.0.23a_01): piedra, adoquin,
+tierra, tablones, tronco, hojas, arbusto, diente de leon y rosa. Nueva `hotbar_020()`; 0.19a
+conserva la suya (sin adoquin, con esponja).
+
+### 3. Interfaz del launcher
+
+- El nombre del selector de perfil se corta con `recorta()` antes de la flecha (34 px).
+- Nombre obligatorio: sin nombre no se entra (se abre el dialogo) y no se crea ni se guarda.
+- Limites: 3-20 caracteres, letras (con acentos), numeros, espacio, guion y guion bajo.
+- Filtro de nombres ofensivos, por palabra completa y sin acentos (`circulo` no es `culo`).
+- Novedades: la pestana lee las releases de GitHub (`api.github.com/repos/DandiMC/Rustium`).
+  Sin red conserva el historial local.
+
+### 4. rd-160052 y mc-161607...mc-161648
+
+- rd-160052: el jar descompilado (`Tile.render`) da 1.0 en y±1, 0.8 en z±1 y 0.6 en x±1, y
+  `drawGui` no tiene el `glScalef(-1,-1,1)` que llego en rd-20090515. El cubo se ve "desde
+  abajo" porque solo se dibujan las caras 0, 2 y 4. El port ya hace lo mismo: no se toco.
+  La wiki documenta el glitch de dibujado de esa version, no un orden de sombreado distinto.
+- mc-161607...mc-161648: la wiki no tiene capturas ni mencion de HUD para esas builds. Las
+  capturas del port no muestran bloque en la esquina (el cubo solo se dibuja con
+  `mostrar_version`). No se invento HUD: queda como no verificable.
+
 ## Regresiones de 0.4.10 (diciembre 2026)
 
 ### R en 0.24 Survival Test
@@ -440,3 +478,130 @@ alto que ancho y la regla del jar da un resultado jugable.
 Comprobado con el telefono forzado en vertical (`user_rotation 0`, sensores apagados): la app
 sigue en 2400x1080, el menu y la pausa salen enteros, Load level y Back to game responden al
 primer toque, y la barra rapida, los corazones y el marcador quedan dentro de la pantalla.
+
+## Opciones por build en el launcher (11-12-2026)
+
+Los cuatro extras de una instancia (`F3 coordenadas`, `F2 capturas`,
+`F11 pantalla completa` y `autorepetición de G`) y la piel propia ya no se
+enseñan siempre: cada build ofrece solo los que esa build usa de verdad. La
+lista se calcula en `GameVersion::supports_*` (`src/bin/rustium.rs`) y se aplica
+en los dos diálogos (`instance_options` y `new_instance_page`), al cargar
+`instances.txt` y en `start_game`, así que una opción apagada no viaja al juego.
+
+### Lo que dice el jar
+
+Se descompiló con CFR (`analisis/herramientas/cfr.jar`) la clase del bucle
+principal de cada jar y se leyó su bloque de teclas
+(`Keyboard.getEventKey() == N`, constantes de LWJGL):
+
+| Jar | Teclas que lee |
+|---|---|
+| `c0.0.11a` | 1, 2, 3, 4, 5, 7, 21 (`Y`), 28 (`Enter`) |
+| `c0.0.12a_03` | las de arriba más 34 (`G`) y 49 (`N`) |
+| `c0.0.13a_03` | más 19 (`R`) |
+| `c0.0.14a_08` | 1, 19, 21, 28, 34 |
+| `c0.0.19a_06` | más 33 (`F`) |
+| `c0.0.23a_01` | las teclas pasan por los binds de `Options` |
+| `c0.24_st_03`, `c0.25_05_st`, `c0.27_st` | 1, 15 (`Tab`) y el ratón; ni `G`, ni `Y`, ni `Enter` |
+| `c0.28_01`, `c0.29`, `c0.30-s-1858`, `c0.30_01c` | 1, 15, 63 (`F5`) y el ratón |
+
+**Ninguno de esos 13 jars liga `F2` (60), `F3` (61) ni `F11` (87).** Las
+capturas, las coordenadas y la pantalla completa son extras del port, no teclas
+de 2009, así que su disponibilidad no puede salir del jar: sale de las rutas del
+motor que los dibujan o los atienden.
+
+### De dónde sale cada opción
+
+| Opción | Se ofrece cuando | Fuente |
+|---|---|---|
+| `F3 coordenadas` | La build pinta su número de versión en el HUD o, en RubyDung, el contador de F3 | `juego.rs`, bloque del HUD: exige `hud_visible && mostrar_version`; `mostrar_version` es `false` en `mc-161607`-`mc-161648` y `c0.0.3a` (`preparar_reconstruida`). `rd-131655` no tiene F3 (`cavegame.rs`: "El original no tenia F3 ni pausa") |
+| `F2 capturas` | Siempre menos en el tech test | El bucle clásico copia el cuadro con `RD_F2_SHOTS` (`juego.rs`, `pedir_captura`) y RubyDung en `app.rs`; `cavegame.rs` no tiene captura |
+| `F11 pantalla completa` | Siempre menos en el tech test | `juego.rs` alterna `window.set_fullscreen` con `RD_F11_FULLSCREEN`; `rd-131655` fija su ventana |
+| `Autorepetición de G` | Solo donde `G` hace algo | `tiene_g_zombi` en `juego.rs` (`c0.0.11a`-`0.23a`, tecla 34 del jar) y el motor legacy (`rd-20090515`, `rd-160052`, la wiki da la `G` en `rd-20090515` y sigue en `rd-160052`). Los jars Survival no leen `G`; `0.26`/`0.27` mueven la `G` ellos mismos y `0.28`-`0.30` no la ligan |
+| `Piel propia` | Solo donde el port dibuja el brazo del jugador | `RD_SKIN` entra en la tira de pieles de `juego.rs` y el brazo se dibuja solo con `es_supervivencia` (`0.24`, `0.25`, `0.26`, `0.27` y `0.30-s`). En las demás no hay nada que vestir: RubyDung usa el `char.png` del jar para sus zombis |
+
+### Comprobado
+
+- `cargo test --bin rustium las_opciones_extra_siguen_a_la_build` recorre los
+  cinco casos (pre-clásicas, tech test, Classic con jar, Survival y creativo
+  0.28-0.30).
+- Capturas del launcher: la lista de instancias, el panel de opciones con el
+  marco del launcher y la página de alta.
+- No se han abierto los jars originales para jugar: el contraste es bytecode y
+  código del port.
+
+## Pieles alternativas de mobs (opción de instancia, 11-12-2026)
+
+Hay un modo opcional que cambia la piel de algunos mobs. Se enciende por
+instancia en el launcher (última casilla de extras, "Mobs con otra piel") y
+llega al juego como `RD_MOBS_ALT=1`. Apagado no cambia nada: la tira de pieles
+sale del jar como siempre.
+
+**Recurso:** `assets/skins/alt.png`, un PNG 64x64 RGBA empaquetado en el
+binario con `include_bytes!` desde `src/legacy/juego.rs`. No se descarga ni se
+lee de disco.
+
+**Builds que lo ofrecen:** `0.24_SURVIVAL_TEST`, `0.25_SURVIVAL_TEST`,
+`0.26_SURVIVAL_TEST`, `0.27_SURVIVAL_TEST` y `0.30-s`, que son las que pintan
+zombi, esqueleto y creeper con la tira de pieles (`es_supervivencia`). La araña
+solo existe en `0.27` y `0.30-s`. Las preclásicas usan el motor RubyDung (otra
+ruta de piel) y el creativo `0.28`-`0.30` no tiene esos mobs, así que la casilla
+no aparece y el valor se fuerza a `false` al cargar, al guardar y al arrancar.
+
+**Humanoide (zombi y esqueleto).** Se copian las regiones del formato 64x32 que
+entiende el modelo del jar, leyéndolas de la piel 64x64:
+
+| Parte | Región en la tira (UV del jar) | Origen en la piel |
+|---|---|---|
+| Cabeza | `0,0` 32x16 | `0,0` 32x16 |
+| Cuerpo | `16,16` 24x16 | `16,16` 24x16 |
+| Brazo | `40,16` 16x16 | `40,16` 16x16 |
+| Pierna | `0,16` 16x16 | `0,16` 16x16 |
+
+La izquierda reusa las UV de la derecha, como en el formato clásico. Solo se
+copian los píxeles con alfa ≥ 8; donde la piel está transparente se queda el
+píxel del mob. Por eso el zombi conserva su ropa verde si la piel no trae esa
+zona, y la pierde donde la piel sí pinta.
+
+**Cara sola (creeper y araña).** Los 8x8 frontales de la cabeza de la piel
+(`8,8`) se copian tal cual al marco de la cara de cada mob, que también mide
+8x8: nada de reescalado, nada fuera del marco. El cuerpo, las patas y la forma
+no se tocan.
+
+| Mob | Cabeza (UV del jar) | Cara frontal | Destino |
+|---|---|---|---|
+| Creeper | `0,0` (d/c) | `8,8` | `8,8` |
+| Araña | `32,4` (d/j) | `16,12` de la UV de cabeza | `40,12` |
+
+**Comprobado:** `cargo test --bin rustium` (16 pasan; la casilla solo aparece en
+las cinco builds) y `cargo build`. En pantalla, con la captura del arnés
+(`RD_SMOKE=1 RD_SMOKE_FOTO=1 RD_SMOKE_CAPTURA=1 RD_SMOKE_FRAMES=40 RD_FIJA=1`):
+
+- `0.27`: zombi y esqueleto con la cara pálida, el traje negro y la corbata
+  roja de la piel; el creeper del centro solo cambia la cara (cuerpo verde y
+  forma iguales).
+- `0.27` con `RD_SMOKE_ARANA=1`: la araña conserva cuerpo y patas y muestra la
+  cara de la piel en el marco frontal de la cabeza.
+- `0.30-s` (con y sin `RD_MOBS_ALT`): el creeper pasa de su cara verde y negra
+  a la de la piel; el cerdo no cambia.
+- La casilla "Mobs con otra piel" se vio en el alta de instancia con
+  `0.24_SURVIVAL_TEST`, desmarcada, junto al resto de extras.
+
+## Casillas 1-9 en 0.28-0.30 y pila de 99 (11-12-2026)
+
+**Casillas.** `l.java` de 0.28, 0.29 y 0.30c recorre las teclas 1-9 fuera del
+bloque `if (this.o == null)`, asi que `inventory.selected = i4` cambia de
+casilla tambien con una pantalla abierta (Select block incluida). El port solo
+lo hacia en 0.0.19a y 0.24/0.25. Ahora las tres ramas llaman a
+`elegir_casilla(n)`: en juego, en el inventario de 0.0.21a-0.0.23a y en el
+Select block de 0.28-0.30.
+
+**Pila.** `Inventory.addResource` de 0.24, 0.25, 0.28, 0.29 y 0.30c devuelve
+`false` cuando `count[slot] >= 99`, y `Item.playerTouch` solo borra el objeto
+si devuelve `true`. El port lo borraba igualmente, asi que el contador se
+quedaba en 99 y el objeto desaparecia. Ahora `recoger_items` llama primero a
+`inv_add` y solo marca el objeto como recogido si entra. El 99 es el limite
+real del jar: no se sube.
+
+**Comprobado:** `cargo test --lib` (122 pasan, con
+`tests_casillas_y_pila::*`) y `cargo build --bin classic030c`.

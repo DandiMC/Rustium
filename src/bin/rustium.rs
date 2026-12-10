@@ -274,11 +274,65 @@ impl GameVersion {
             && !matches!(self, GameVersion::C0024 | GameVersion::C0026 | GameVersion::C0027)
     }
 
-    /// 0.27 handles G itself (dropping a block from the hand), so the port's
-    /// G auto-repeat would fight it and repeat what the game already does.
-    /// Its option is hidden in both dialogs and forced off when saving.
+    /// G auto-repeat: only where the jar gives G a job. The port spawns a
+    /// zombie with G in c0.0.11a-0.23a (`tiene_g_zombi` in juego.rs, key 34 in
+    /// the jars) and in rd-20090515/rd-160052 (legacy engine). The Survival
+    /// jars read no G at all, 0.26/0.27 drive G themselves and 0.28-0.30 do not
+    /// bind it, so the option is hidden there and forced off.
     fn supports_g_repeat(self) -> bool {
-        !matches!(self, GameVersion::C0026 | GameVersion::C0027)
+        matches!(self, GameVersion::Rd20090515 | GameVersion::Rd160052)
+            || (self.id().starts_with("c0.0.") && !matches!(self, GameVersion::C003a))
+    }
+
+    /// F3 coordinates: the line hangs on the build's own HUD (`mostrar_version`
+    /// in juego.rs) or, in RubyDung, on the F3 file/position overlay. The mc-
+    /// builds and c0.0.3a leave the HUD empty on purpose and rd-131655 has no
+    /// F3 at all (cavegame.rs: "El original no tenia F3 ni pausa").
+    fn supports_coords(self) -> bool {
+        !matches!(
+            self,
+            GameVersion::Rd131655
+                | GameVersion::Mc161607
+                | GameVersion::Mc161616
+                | GameVersion::Mc161625
+                | GameVersion::Mc161648
+                | GameVersion::C003a
+        )
+    }
+
+    /// F2 screenshot: the classic loop and the RubyDung app copy the frame
+    /// (RD_F2_SHOTS). The rd-131655 tech test has no capture path.
+    fn supports_shots(self) -> bool {
+        !matches!(self, GameVersion::Rd131655)
+    }
+
+    /// F11 fullscreen: every build the launcher starts runs on winit, except
+    /// the rd-131655 tech test, which fixes its own window.
+    fn supports_fullscreen(self) -> bool {
+        !matches!(self, GameVersion::Rd131655)
+    }
+
+    /// Own skin: RD_SKIN only reaches the player's arm, and the port draws that
+    /// arm for `es_supervivencia` (0.24, 0.25, 0.26, 0.27 and 0.30-s). Earlier
+    /// builds never show the player model, and RubyDung keeps the jar's
+    /// char.png for its zombies.
+    fn supports_skin(self) -> bool {
+        matches!(
+            self,
+            GameVersion::C0024
+                | GameVersion::C0025
+                | GameVersion::C0026
+                | GameVersion::C0027
+                | GameVersion::C0030S
+        )
+    }
+
+    /// Mobs con otra piel: solo donde el port pinta zombi, esqueleto y creeper
+    /// con la tira de pieles de `juego.rs` (`es_supervivencia`: 0.24, 0.25,
+    /// 0.26, 0.27 y 0.30-s). La arana entra en 0.27 y 0.30-s. Las pre-clasicas
+    /// y el creativo 0.28-0.30 no tienen esos mobs.
+    fn supports_alt_mobs(self) -> bool {
+        self.supports_skin()
     }
 
     /// Builds whose 2009 jar is not archived. The launcher labels their
@@ -520,6 +574,8 @@ struct Instance {
     shots: bool,
     fullscreen: bool,
     g_repeat: bool,
+    /// Pieles alternativas para zombi, esqueleto, creeper y arana.
+    alt_mobs: bool,
     /// Custom game folder; None keeps the default `worlds/<id>`.
     dir: Option<PathBuf>,
     /// Initial window size; 0 on a side means that build's original size.
@@ -541,6 +597,7 @@ impl Instance {
             shots: true,
             fullscreen: true,
             g_repeat: false,
+            alt_mobs: false,
             dir: None,
             width: 0,
             height: 0,
@@ -559,6 +616,7 @@ struct NewInstance {
     shots: bool,
     fullscreen: bool,
     g_repeat: bool,
+    alt_mobs: bool,
     /// Empty means the default folder. Kept as text while editing.
     dir: String,
     width: String,
@@ -576,6 +634,7 @@ impl NewInstance {
             shots: true,
             fullscreen: true,
             g_repeat: false,
+            alt_mobs: false,
             dir: String::new(),
             width: String::new(),
             height: String::new(),
@@ -591,6 +650,7 @@ struct Extras {
     shots: bool,
     fullscreen: bool,
     g_repeat: bool,
+    alt_mobs: bool,
     width: u32,
     height: u32,
     skin: Option<PathBuf>,
@@ -1018,6 +1078,7 @@ struct UiTexts {
     extra_shots: &'static str,
     extra_fullscreen: &'static str,
     extra_grepeat: &'static str,
+    extra_alt_mobs: &'static str,
     instance_duplicate: &'static str,
     instance_delete: &'static str,
     instance_delete_hint: &'static str,
@@ -2283,6 +2344,7 @@ fn ui_texts(l: Lang) -> UiTexts {
             extra_shots: "F2 screenshots",
             extra_fullscreen: "F11 fullscreen",
             extra_grepeat: "G auto-repeat",
+            extra_alt_mobs: "Mobs with another skin",
             instance_duplicate: "Duplicate",
             instance_delete: "Delete instance",
             instance_delete_hint: "The world folder is kept on disk.",
@@ -2362,6 +2424,7 @@ fn ui_texts(l: Lang) -> UiTexts {
             extra_shots: "Capturas con F2",
             extra_fullscreen: "Pantalla completa con F11",
             extra_grepeat: "Autorepetición de G",
+            extra_alt_mobs: "Mobs con otra piel",
             instance_duplicate: "Duplicar",
             instance_delete: "Borrar instancia",
             instance_delete_hint: "La carpeta del mundo se conserva en el disco.",
@@ -2441,6 +2504,7 @@ fn ui_texts(l: Lang) -> UiTexts {
             extra_shots: "Capturas com F2",
             extra_fullscreen: "Ecrã inteiro com F11",
             extra_grepeat: "Repetição automática de G",
+            extra_alt_mobs: "Mobs com outra pele",
             instance_duplicate: "Duplicar",
             instance_delete: "Apagar instância",
             instance_delete_hint: "A pasta do mundo fica no disco.",
@@ -2520,6 +2584,7 @@ fn ui_texts(l: Lang) -> UiTexts {
             extra_shots: "Captures avec F2",
             extra_fullscreen: "Plein écran avec F11",
             extra_grepeat: "Répétition de G",
+            extra_alt_mobs: "Mobs avec une autre peau",
             instance_duplicate: "Dupliquer",
             instance_delete: "Supprimer l'instance",
             instance_delete_hint: "Le dossier du monde reste sur le disque.",
@@ -2599,6 +2664,7 @@ fn ui_texts(l: Lang) -> UiTexts {
             extra_shots: "Screenshots mit F2",
             extra_fullscreen: "Vollbild mit F11",
             extra_grepeat: "G-Wiederholung",
+            extra_alt_mobs: "Mobs mit anderer Haut",
             instance_duplicate: "Duplizieren",
             instance_delete: "Instanz löschen",
             instance_delete_hint: "Der Weltordner bleibt auf der Festplatte.",
@@ -2755,7 +2821,7 @@ fn instances_path() -> Option<PathBuf> {
 }
 
 /// The instances file, one instance per line:
-/// id|name|version|coords|shots|fullscreen|grepeat|dir|width|height|skin.
+/// id|name|version|coords|shots|fullscreen|grepeat|dir|width|height|skin|altmobs.
 /// Plain text keeps the launcher dependency-free and easy to repair by hand.
 /// One instance out of the box, on the first version the launcher ships
 /// (rd-132211): the other builds are one click away in its options, and its
@@ -2832,9 +2898,11 @@ fn load_instances_from(path: &Path) -> Option<Vec<Instance>> {
             id,
             name: if name.is_empty() { game.id().to_string() } else { name },
             game,
-            coords: flag(f.next()),
-            shots: flag(f.next()),
-            fullscreen: flag(f.next()),
+            // Cada extra se descarta si la build no lo tiene: un archivo viejo
+            // pudo guardar "si" en una opcion que esa version no usa.
+            coords: flag(f.next()) && game.supports_coords(),
+            shots: flag(f.next()) && game.supports_shots(),
+            fullscreen: flag(f.next()) && game.supports_fullscreen(),
             g_repeat: f.next().map(|s| s.trim() == "1").unwrap_or(false)
                 && game.supports_g_repeat(),
             dir: f
@@ -2849,6 +2917,9 @@ fn load_instances_from(path: &Path) -> Option<Vec<Instance>> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from),
+            // El ultimo campo llego despues: un archivo viejo lo deja en false.
+            alt_mobs: f.next().map(|s| s.trim() == "1").unwrap_or(false)
+                && game.supports_alt_mobs(),
         });
     }
     Some(out)
@@ -2865,7 +2936,7 @@ fn save_instances_to(path: &Path, instances: &[Instance]) {
         let _ = std::fs::create_dir_all(dir);
     }
     let mut out = String::from(
-        "# id|name|version|coords|shots|fullscreen|grepeat|dir|width|height|skin\n",
+        "# id|name|version|coords|shots|fullscreen|grepeat|dir|width|height|skin|altmobs\n",
     );
     for i in instances {
         let dir = i
@@ -2876,7 +2947,7 @@ fn save_instances_to(path: &Path, instances: &[Instance]) {
             .replace('|', "-")
             .replace(['\n', '\r'], " ");
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
             i.id,
             i.name.replace('|', "-").replace(['\n', '\r'], " "),
             i.game.id(),
@@ -2892,7 +2963,8 @@ fn save_instances_to(path: &Path, instances: &[Instance]) {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default()
                 .replace('|', "-")
-                .replace(['\n', '\r'], " ")
+                .replace(['\n', '\r'], " "),
+            i.alt_mobs as u8
         ));
     }
     let _ = std::fs::write(path, out);
@@ -2914,6 +2986,102 @@ fn clean_name(s: &str) -> String {
         .chars()
         .take(40)
         .collect()
+}
+
+/// Reglas del nombre de una instancia: 3-20 caracteres, letras (con acentos),
+/// numeros, espacio, guion y guion bajo. Se aplican al crear y al guardar.
+const NOMBRE_MIN: usize = 3;
+const NOMBRE_MAX: usize = 20;
+
+/// Deja solo lo permitido y recorta los espacios de los extremos. Se usa
+/// mientras se escribe, para que el campo no acepte simbolos raros.
+fn nombre_limpio(s: &str) -> String {
+    let mut out = String::new();
+    let mut espacio = false;
+    for c in s.chars() {
+        let permitido = c.is_alphanumeric() || c == ' ' || c == '-' || c == '_';
+        if !permitido {
+            continue;
+        }
+        if c == ' ' {
+            if espacio || out.is_empty() {
+                continue;
+            }
+            espacio = true;
+        } else {
+            espacio = false;
+        }
+        out.push(c);
+    }
+    out.trim().chars().take(NOMBRE_MAX).collect()
+}
+
+/// Motivo por el que un nombre no vale, o None si vale. El texto ya esta
+/// traducido al idioma del launcher.
+fn nombre_problema(s: &str, l: Lang) -> Option<String> {
+    let t = s.trim();
+    let n = t.chars().count();
+    let msg = |es: &str, en: &str| Some(if l == Lang::Es { es.to_string() } else { en.to_string() });
+    if n == 0 {
+        return msg("El nombre es obligatorio.", "The name is required.");
+    }
+    if n < NOMBRE_MIN {
+        return msg(
+            "El nombre es demasiado corto (minimo 3 letras).",
+            "The name is too short (3 characters minimum).",
+        );
+    }
+    if n > NOMBRE_MAX {
+        return msg(
+            "El nombre es demasiado largo (maximo 20 letras).",
+            "The name is too long (20 characters maximum).",
+        );
+    }
+    if !t
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_')
+    {
+        return msg(
+            "Solo letras, numeros, espacio, guion y guion bajo.",
+            "Only letters, numbers, space, hyphen and underscore.",
+        );
+    }
+    if tiene_palabrota(t) {
+        return msg(
+            "Ese nombre no esta permitido.",
+            "That name is not allowed.",
+        );
+    }
+    None
+}
+
+/// Nombres malos, sucios u ofensivos. Se comparan palabra por palabra y sin
+/// acentos ni mayusculas, para no rechazar palabras normales que los contienen
+/// ("circulo" no es "culo").
+fn tiene_palabrota(s: &str) -> bool {
+    let plano: String = s
+        .chars()
+        .flat_map(|c| c.to_lowercase())
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            _ => c,
+        })
+        .collect();
+    const MALAS: [&str; 26] = [
+        "puta", "puto", "putas", "putos", "mierda", "cabron", "cabrona", "gilipollas",
+        "pendejo", "pendeja", "maricon", "zorra", "perra", "perro", "joder", "follar",
+        "polla", "verga", "idiota", "imbecil", "estupido", "nazi", "hitler", "nigger",
+        "fuck", "shit",
+    ];
+    plano
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .any(|w| MALAS.contains(&w))
 }
 
 /// Empty text means the build's original window size. Each side can be auto
@@ -3632,7 +3800,8 @@ fn main() {
         say!("{NAME} {VERSION} - RubyDung RS");
         return;
     }
-    if !opts.console {
+    // --status only prints and exits: it must not wait for the launcher window.
+    if !opts.console && !opts.status {
         match ui::gui(opts.clone()) {
             Ok(()) => return,
             Err(e) => {
@@ -4065,9 +4234,13 @@ fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, lang: Lang)
             shots: inst.shots,
             fullscreen: inst.fullscreen,
             g_repeat: inst.g_repeat && inst.game.supports_g_repeat(),
+            alt_mobs: inst.alt_mobs && inst.game.supports_alt_mobs(),
             width: inst.width,
             height: inst.height,
-            skin: inst.skin.clone(),
+            skin: inst
+                .skin
+                .clone()
+                .filter(|_| inst.game.supports_skin()),
         },
         atlas,
         lang,
@@ -4104,17 +4277,20 @@ fn start_game(
     if let (Some(r), GameVersion::Rd132211) = (atlas, game) {
         cmd.env("RD_ATLAS", r);
     }
-    if extras.coords {
+    if extras.coords && game.supports_coords() {
         cmd.env("RD_F3_COORDS", "1");
     }
-    if extras.shots {
+    if extras.shots && game.supports_shots() {
         cmd.env("RD_F2_SHOTS", "1");
     }
-    if extras.fullscreen {
+    if extras.fullscreen && game.supports_fullscreen() {
         cmd.env("RD_F11_FULLSCREEN", "1");
     }
     if extras.g_repeat && game.supports_g_repeat() {
         cmd.env("RD_G_REPEAT", "1");
+    }
+    if extras.alt_mobs && game.supports_alt_mobs() {
+        cmd.env("RD_MOBS_ALT", "1");
     }
     if extras.width > 0 {
         cmd.env("RD_WIDTH", extras.width.to_string());
@@ -4122,7 +4298,7 @@ fn start_game(
     if extras.height > 0 {
         cmd.env("RD_HEIGHT", extras.height.to_string());
     }
-    if let Some(skin) = &extras.skin {
+    if let (Some(skin), true) = (&extras.skin, game.supports_skin()) {
         cmd.env("RD_SKIN", skin);
     }
     let mut child = cmd
@@ -5182,6 +5358,26 @@ mod ui {
             });
     }
 
+    /// Colores de los controles nativos de egui (desplegable, casillas) para
+    /// que sigan el mismo vidrio oscuro y el mismo magenta que los botones
+    /// dibujados a mano. Sin esto el panel de opciones salia gris.
+    fn launcher_controls(ui: &mut egui::Ui) {
+        let visuals = &mut ui.style_mut().visuals;
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(26, 24, 28);
+        visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0_f32, Color32::from_rgb(76, 66, 82));
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(34, 30, 38);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, MAGENTA);
+        visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(40, 34, 44);
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, MAGENTA);
+        visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, SOFT);
+        visuals.selection.bg_fill = Color32::from_rgb(196, 40, 116);
+        visuals.extreme_bg_color = Color32::from_rgb(14, 13, 16);
+        visuals.window_fill = Color32::from_rgb(18, 17, 20);
+    }
+
     fn plain_button(ui: &mut egui::Ui, text: &str, width: f32, enabled: bool) -> egui::Response {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click());
         let hovered = enabled && resp.hovered();
@@ -5280,6 +5476,7 @@ mod ui {
         News,
         Worlds,
         Shots,
+        Instances,
     }
 
     /// Redondea las esquinas de un poligono: recorta cada vertice y une los dos
@@ -5411,6 +5608,23 @@ mod ui {
                     thin,
                 ));
             }
+            NavIcon::Instances => {
+                // Tres fichas apiladas: la lista de instalaciones.
+                for i in 0..3 {
+                    let y = c.y - 6.6 + i as f32 * 5.4;
+                    let r = egui::Rect::from_min_size(
+                        egui::pos2(c.x - 7.0, y),
+                        egui::vec2(14.0, 4.4),
+                    );
+                    p.rect(
+                        r,
+                        1.4,
+                        if i == 0 { color } else { Color32::TRANSPARENT },
+                        egui::Stroke::new(1.2_f32, color),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
         }
     }
 
@@ -5533,6 +5747,29 @@ mod ui {
 
     /// El selector de perfil de la barra inferior: nombre de la instancia,
     /// version debajo y la flecha que despliega la lista hacia arriba.
+    /// Corta un texto con "…" hasta que quepa en `room` px. Se mide letra a
+    /// letra, asi un nombre largo nunca se mete debajo de la flecha.
+    fn recorta(p: &egui::Painter, s: &str, font: &egui::FontId, room: f32) -> String {
+        if p.layout_no_wrap(s.to_string(), font.clone(), TEXT)
+            .size()
+            .x
+            <= room
+        {
+            return s.to_string();
+        }
+        let mut cut = String::new();
+        for c in s.chars() {
+            let mut probe = cut.clone();
+            probe.push(c);
+            probe.push('…');
+            if p.layout_no_wrap(probe, font.clone(), TEXT).size().x > room {
+                break;
+            }
+            cut.push(c);
+        }
+        cut.trim_end().to_string() + "…"
+    }
+
     fn profile_selector(
         ui: &mut egui::Ui,
         name: &str,
@@ -5564,14 +5801,10 @@ mod ui {
             egui::StrokeKind::Inside,
         );
         let name_font = egui::FontId::new(13.5, egui::FontFamily::Proportional);
-        let mut shown = name.to_string();
-        if p.layout_no_wrap(shown.clone(), name_font.clone(), TEXT)
-            .size()
-            .x
-            > W - 70.0
-        {
-            shown = shown.chars().take(28).collect::<String>() + "…";
-        }
+        // La flecha vive en los ultimos 30 px: el nombre se corta antes de
+        // llegar a ella, para que nunca se solapen.
+        let room = W - 14.0 - 34.0;
+        let shown = recorta(p, name, &name_font, room);
         p.text(
             egui::pos2(rect.left() + 14.0, rect.center().y - 7.0),
             egui::Align2::LEFT_CENTER,
@@ -5579,11 +5812,12 @@ mod ui {
             name_font,
             TEXT,
         );
+        let ver_font = egui::FontId::new(10.5, egui::FontFamily::Proportional);
         p.text(
             egui::pos2(rect.left() + 14.0, rect.center().y + 9.0),
             egui::Align2::LEFT_CENTER,
-            version,
-            egui::FontId::new(10.5, egui::FontFamily::Proportional),
+            recorta(p, version, &ver_font, room),
+            ver_font,
             MUTED,
         );
         let cx = rect.right() - 16.0;
@@ -5882,6 +6116,138 @@ mod ui {
         .map_err(|e| format!("could not open the window: {e}"))
     }
 
+    /// Trocea un array JSON de objetos en sus objetos, sin dependencias. Sirve
+    /// para la lista de releases de GitHub.
+    fn json_objects(body: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let Some(open) = body.find('[') else {
+            return out;
+        };
+        let base = open;
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        let mut in_str = false;
+        let mut escape = false;
+        for (i, &c) in body[base..].as_bytes().iter().enumerate() {
+            if in_str {
+                if escape {
+                    escape = false;
+                } else if c == b'\\' {
+                    escape = true;
+                } else if c == b'"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match c {
+                b'"' => in_str = true,
+                b'{' => {
+                    if depth == 0 {
+                        start = i;
+                    }
+                    depth += 1;
+                }
+                b'}' => {
+                    if depth > 0 {
+                        depth -= 1;
+                        if depth == 0 {
+                            out.push(&body[base + start..base + i + 1]);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// "2026-12-10T11:12:50Z" -> "10/12/2026".
+    fn fecha_release(s: &str) -> String {
+        let d = s.get(0..10).unwrap_or("");
+        let mut it = d.split('-');
+        match (it.next(), it.next(), it.next()) {
+            (Some(y), Some(m), Some(d)) if y.len() == 4 => format!("{d}/{m}/{y}"),
+            _ => d.to_string(),
+        }
+    }
+
+    /// Primer trozo legible del cuerpo markdown de una release.
+    fn resumen_release(body: &str) -> String {
+        let mut plano = String::new();
+        for line in body.lines() {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with('#') || l.starts_with("```") {
+                continue;
+            }
+            let l = l.trim_start_matches(['-', '*', '>', ' ']);
+            if !plano.is_empty() {
+                plano.push(' ');
+            }
+            plano.push_str(l);
+            if plano.chars().count() > 260 {
+                break;
+            }
+        }
+        let plano = plano.replace(['*', '`', '[', ']'], "");
+        let mut out: String = plano.chars().take(240).collect();
+        if plano.chars().count() > 240 {
+            out.push('…');
+        }
+        out
+    }
+
+    /// Novedades del proyecto: las releases publicadas en GitHub. Sin red
+    /// devuelve una lista vacia y la pestana usa el historial local.
+    fn fetch_releases() -> Vec<ReleaseCard> {
+        let url = "https://api.github.com/repos/DandiMC/Rustium/releases?per_page=12";
+        let body = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_secs(6))
+            .build()
+            .get(url)
+            .set("User-Agent", &format!("{NAME}/{VERSION}"))
+            .set("Accept", "application/vnd.github+json")
+            .call()
+            .ok()
+            .and_then(|r| r.into_string().ok())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for obj in json_objects(&body) {
+            let tag = json_field(obj, "tag_name").unwrap_or_default();
+            if tag.trim().is_empty() {
+                continue;
+            }
+            let title = json_field(obj, "name")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| tag.clone());
+            let date = fecha_release(&json_field(obj, "published_at").unwrap_or_default());
+            let body = resumen_release(&json_field(obj, "body").unwrap_or_default());
+            out.push(ReleaseCard { title, date, body, tag });
+        }
+        out
+    }
+
+    /// Borrador del dialogo de opciones de la instancia. Vive en la ventana y
+    /// no se recrea cada frame: si se recreara, el desplegable de version y el
+    /// nombre volverian al valor guardado antes de pulsar Guardar (y la version
+    /// elegida nunca llegaba al juego).
+    struct InstanceDraft {
+        id: String,
+        inst: Instance,
+        name: String,
+        dir: String,
+        width: String,
+        height: String,
+    }
+
+    /// Una release de GitHub, tal como la pinta la pestana de noticias.
+    #[derive(Clone)]
+    struct ReleaseCard {
+        title: String,
+        date: String,
+        body: String,
+        tag: String,
+    }
+
     struct Window {
         opts: Options,
         lang: Lang,
@@ -5914,6 +6280,16 @@ mod ui {
         instances: Vec<Instance>,
         sel: usize,
         show_instance: bool,
+        /// Pagina con todas las instancias, abierta desde el rail.
+        show_instances: bool,
+        inst_draft: Option<InstanceDraft>,
+        /// Error del dialogo de opciones (nombre invalido).
+        inst_err: Option<String>,
+        /// Error de la pagina de instancia nueva (nombre invalido).
+        new_err: Option<String>,
+        /// Releases de GitHub para la pestana de noticias.
+        releases: Vec<ReleaseCard>,
+        rel_rx: Option<Receiver<Vec<ReleaseCard>>>,
         /// Si el desplegable de perfil de la barra inferior esta abierto.
         profile_menu: bool,
         show_new: bool,
@@ -5988,6 +6364,12 @@ mod ui {
                     .ok_or_else(|| "bad_id".to_string())
                     .and_then(|id| get_profile(&id));
                 let _ = ptx.send(ProfileMsg::Loaded(answer));
+            });
+            // Las novedades salen de las releases de GitHub. Si no hay red, la
+            // pestana conserva el historial que ya trae el launcher.
+            let (rtx, rrx) = channel();
+            std::thread::spawn(move || {
+                let _ = rtx.send(fetch_releases());
             });
 
             let version_ready = GameVersion::ALL
@@ -6071,6 +6453,12 @@ mod ui {
                 instances,
                 sel,
                 show_instance: false,
+                show_instances: false,
+                inst_draft: None,
+                inst_err: None,
+                new_err: None,
+                releases: Vec::new(),
+                rel_rx: Some(rrx),
                 profile_menu: false,
                 show_new: false,
                 new_inst,
@@ -6207,6 +6595,7 @@ mod ui {
                 }
             }
             self.new_inst = NewInstance::fresh(game, name);
+            self.new_err = None;
             self.show_instance = false;
             self.show_new = true;
         }
@@ -6214,9 +6603,12 @@ mod ui {
         fn create_instance(&mut self) {
             let mut d = self.new_inst.clone();
             d.name = clean_name(&d.name);
-            if d.name.is_empty() {
-                d.name = default_instance_name(self.lang).to_string();
+            // El nombre es obligatorio y tiene reglas: sin uno valido no se crea.
+            if let Some(problema) = nombre_problema(&d.name, self.lang) {
+                self.new_err = Some(problema);
+                return;
             }
+            self.new_err = None;
             let id = unique_instance_id(&self.instances, d.game);
             let (width, height) = parse_resolution(&d.width, &d.height);
             self.instances.push(Instance {
@@ -6227,6 +6619,7 @@ mod ui {
                 shots: d.shots,
                 fullscreen: d.fullscreen,
                 g_repeat: d.g_repeat && d.game.supports_g_repeat(),
+                alt_mobs: d.alt_mobs && d.game.supports_alt_mobs(),
                 dir: parse_custom_dir(&d.dir),
                 width,
                 height,
@@ -6283,6 +6676,140 @@ mod ui {
             self.show_instance = false;
         }
 
+        /// La pagina de instalaciones: nombre, build, si su jar esta o hay que
+        /// sustituirlo y el boton de alta. Antes solo existia el desplegable del
+        /// pie, y desde ahi no se veia la lista ni se llegaba a crear una.
+        fn instances_page(&mut self, ui: &mut egui::Ui) {
+            let u = ui_texts(self.lang);
+            let mut pick: Option<usize> = None;
+            let mut options = false;
+            let mut nueva = false;
+            let mut close = false;
+            let full = ui.max_rect();
+            ui.painter()
+                .rect_filled(full, 0.0, Color32::from_rgb(18, 17, 20));
+            let head_h = 54.0;
+            let head = egui::Rect::from_min_size(full.min, egui::vec2(full.width(), head_h));
+            ui.painter().text(
+                head.center(),
+                egui::Align2::CENTER_CENTER,
+                u.sidebar_instances,
+                egui::FontId::proportional(21.0),
+                TEXT,
+            );
+            let xr = egui::Rect::from_center_size(
+                egui::pos2(full.right() - 28.0, head.center().y),
+                egui::vec2(36.0, 36.0),
+            );
+            let x = ui.interact(xr, egui::Id::new("instances_close"), egui::Sense::click());
+            if x.hovered() {
+                ui.painter().circle_filled(
+                    xr.center(),
+                    15.0,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+                );
+            }
+            ui.painter().text(
+                xr.center(),
+                egui::Align2::CENTER_CENTER,
+                "X",
+                display(18.0),
+                if x.hovered() { TEXT } else { SOFT },
+            );
+            if x.clicked() {
+                close = true;
+            }
+            ui.painter().hline(
+                full.x_range(),
+                head.bottom(),
+                egui::Stroke::new(1.0_f32, EDGE),
+            );
+            ui.allocate_space(egui::vec2(0.0, head_h + 14.0));
+
+            let col_w = 620.0_f32.min((ui.available_width() - 40.0).max(280.0));
+            let pad = ((ui.available_width() - col_w) * 0.5).max(0.0);
+            let rows_h = (ui.available_height() - 72.0).max(120.0);
+            egui::ScrollArea::vertical()
+                .id_salt("instances_scroll")
+                .max_height(rows_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad);
+                        ui.vertical(|ui| {
+                            ui.set_width(col_w);
+                            for i in 0..self.instances.len() {
+                                let inst = &self.instances[i];
+                                let slot = GameVersion::ALL
+                                    .iter()
+                                    .position(|v| *v == inst.game)
+                                    .unwrap_or(0);
+                                let ok = self
+                                    .version_ready
+                                    .get(slot)
+                                    .copied()
+                                    .unwrap_or(false);
+                                let ready = if ok {
+                                    u.instance_ready
+                                } else {
+                                    u.instance_replacement
+                                };
+                                let name = instance_title(self.lang, &inst.name, inst.game);
+                                let sub = format!(
+                                    "{} · {}",
+                                    version_display(inst.game),
+                                    ready
+                                );
+                                if instance_row(
+                                    ui,
+                                    &inst.id,
+                                    &name,
+                                    &sub,
+                                    if ok { GREEN } else { AMBER },
+                                    i == self.sel,
+                                )
+                                .clicked()
+                                {
+                                    pick = Some(i);
+                                }
+                                ui.add_space(6.0);
+                            }
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if hero_button(ui, u.instance_new, 250.0, 48.0, true).clicked() {
+                                    nueva = true;
+                                }
+                                ui.add_space(10.0);
+                                if plain_button(
+                                    ui,
+                                    u.instance_options,
+                                    240.0,
+                                    !self.instances.is_empty(),
+                                )
+                                .clicked()
+                                {
+                                    options = true;
+                                }
+                            });
+                        });
+                    });
+                });
+            if close {
+                self.show_instances = false;
+            }
+            if let Some(i) = pick {
+                self.select_instance(i);
+                self.show_instances = false;
+            }
+            if options {
+                self.show_instance = true;
+                self.show_instances = false;
+            }
+            if nueva {
+                self.open_new_instance();
+            }
+        }
+
         fn new_instance_page(&mut self, ui: &mut egui::Ui) {
             let u = ui_texts(self.lang);
             let mut d = self.new_inst.clone();
@@ -6333,6 +6860,12 @@ mod ui {
 
             let col_w = 620.0_f32.min((ui.available_width() - 40.0).max(280.0));
             let pad = ((ui.available_width() - col_w) * 0.5).max(0.0);
+            // La pagina de alta es mas alta que la ventana de 680 puntos: sin
+            // scroll, el boton de crear quedaba debajo del pie.
+            egui::ScrollArea::vertical()
+                .id_salt("new_instance_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(pad);
                 ui.vertical(|ui| {
@@ -6343,7 +6876,16 @@ mod ui {
                     });
 
                     field_label(ui, u.instance_name);
+                    let antes = d.name.clone();
                     framed_input(ui, &mut d.name);
+                    if d.name != antes {
+                        // Solo letras, numeros, espacio, guion y guion bajo.
+                        d.name = nombre_limpio(&d.name);
+                    }
+                    if let Some(e) = &self.new_err {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(e).size(10.5).color(AMBER));
+                    }
 
                     ui.add_space(14.0);
                     field_label(ui, u.instance_version);
@@ -6377,15 +6919,21 @@ mod ui {
                                 }
                             });
                     });
-                    ui.label(
-                        RichText::new(reconstructed_note(self.lang))
-                            .size(10.0)
-                            .color(MUTED),
+                    // Dentro de un `horizontal` las etiquetas no envuelven:
+                    // estas dos notas son largas y se salian de la columna.
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(reconstructed_note(self.lang))
+                                .size(10.0)
+                                .color(MUTED),
+                        )
+                        .wrap(),
                     );
-                    ui.label(
-                        RichText::new(beta_note(self.lang))
-                            .size(10.0)
-                            .color(AMBER),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(beta_note(self.lang)).size(10.0).color(AMBER),
+                        )
+                        .wrap(),
                     );
 
                     ui.add_space(14.0);
@@ -6432,6 +6980,24 @@ mod ui {
                         );
                     });
 
+                    if !d.game.supports_coords() {
+                        d.coords = false;
+                    }
+                    if !d.game.supports_shots() {
+                        d.shots = false;
+                    }
+                    if !d.game.supports_fullscreen() {
+                        d.fullscreen = false;
+                    }
+                    if !d.game.supports_g_repeat() {
+                        d.g_repeat = false;
+                    }
+                    if !d.game.supports_skin() {
+                        d.skin = None;
+                    }
+                    if !d.game.supports_alt_mobs() {
+                        d.alt_mobs = false;
+                    }
                     ui.add_space(10.0);
                     egui::CollapsingHeader::new(
                         RichText::new(u.instance_extras)
@@ -6445,15 +7011,32 @@ mod ui {
                             .num_columns(2)
                             .spacing([18.0, 4.0])
                             .show(ui, |ui| {
-                                ui.checkbox(&mut d.coords, u.extra_coords);
-                                ui.checkbox(&mut d.shots, u.extra_shots);
-                                ui.end_row();
-                                ui.checkbox(&mut d.fullscreen, u.extra_fullscreen);
-                                if d.game.supports_g_repeat() {
-                                    ui.checkbox(&mut d.g_repeat, u.extra_grepeat);
+                                // Solo las opciones de esta build, en dos
+                                // columnas y sin huecos: la lista cambia con la
+                                // version elegida arriba.
+                                let mut col = 0;
+                                for (on, flag, label) in [
+                                    (d.game.supports_coords(), &mut d.coords, u.extra_coords),
+                                    (d.game.supports_shots(), &mut d.shots, u.extra_shots),
+                                    (d.game.supports_fullscreen(), &mut d.fullscreen, u.extra_fullscreen),
+                                    (d.game.supports_g_repeat(), &mut d.g_repeat, u.extra_grepeat),
+                                    (d.game.supports_alt_mobs(), &mut d.alt_mobs, u.extra_alt_mobs),
+                                ] {
+                                    if !on {
+                                        *flag = false;
+                                        continue;
+                                    }
+                                    ui.checkbox(flag, label);
+                                    col += 1;
+                                    if col % 2 == 0 {
+                                        ui.end_row();
+                                    }
                                 }
-                                ui.end_row();
+                                if col % 2 == 1 {
+                                    ui.end_row();
+                                }
                             });
+                        if d.game.supports_skin() {
                         ui.add_space(6.0);
                         let pt = profile_texts(self.lang);
                         ui.horizontal(|ui| {
@@ -6488,6 +7071,7 @@ mod ui {
                         if let Some(e) = skin_err {
                             ui.label(RichText::new(e).size(10.5).color(AMBER));
                         }
+                        }
                     });
 
                     ui.add_space(16.0);
@@ -6504,6 +7088,7 @@ mod ui {
                     });
                 });
             });
+                });
 
             self.new_inst = d;
             if close {
@@ -6640,34 +7225,81 @@ mod ui {
             }
             let u = ui_texts(self.lang);
             let before = self.instances[self.sel].clone();
-            let mut inst = before.clone();
             let default_dir = worlds_root().join(&before.id);
-            let mut name_text = instance_title(self.lang, &before.name, before.game);
-            let mut dir_text = before
-                .dir
+            // El borrador se crea una vez y se rellena al final de cada frame:
+            // asi el desplegable de version y el nombre no vuelven al valor
+            // guardado antes de pulsar Guardar.
+            if self
+                .inst_draft
                 .as_ref()
-                .map(|d| d.display().to_string())
-                .unwrap_or_default();
-            let mut width_text = if before.width > 0 {
-                before.width.to_string()
-            } else {
-                String::new()
-            };
-            let mut height_text = if before.height > 0 {
-                before.height.to_string()
-            } else {
-                String::new()
-            };
+                .map(|d| d.id != before.id)
+                .unwrap_or(true)
+            {
+                self.inst_draft = Some(InstanceDraft {
+                    id: before.id.clone(),
+                    inst: before.clone(),
+                    name: instance_title(self.lang, &before.name, before.game),
+                    dir: before
+                        .dir
+                        .as_ref()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default(),
+                    width: if before.width > 0 {
+                        before.width.to_string()
+                    } else {
+                        String::new()
+                    },
+                    height: if before.height > 0 {
+                        before.height.to_string()
+                    } else {
+                        String::new()
+                    },
+                });
+            }
+            let draft = self.inst_draft.as_ref().unwrap();
+            let mut inst = draft.inst.clone();
+            let mut name_text = draft.name.clone();
+            let mut dir_text = draft.dir.clone();
+            let mut width_text = draft.width.clone();
+            let mut height_text = draft.height.clone();
             let mut close = false;
             let mut duplicate = false;
             let mut delete = false;
             let mut skin_err: Option<&'static str> = None;
-            egui::Window::new(u.instance_options)
+            // Misma caja que el resto del launcher: fondo casi negro, borde
+            // fino, esquinas de 14 y titulo en la tipografia de display. El
+            // marco por defecto de egui era gris y no pegaba con nada.
+            let body_h = (ctx.screen_rect().height() - 160.0).clamp(240.0, 620.0);
+            egui::Window::new("##instance_options_window")
+                .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .frame(
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(18, 17, 20))
+                        .stroke(egui::Stroke::new(1.0_f32, EDGE))
+                        .corner_radius(14)
+                        .inner_margin(egui::Margin::symmetric(24, 20)),
+                )
                 .show(ctx, |ui| {
                     ui.set_width(440.0);
+                    launcher_controls(ui);
+                    ui.label(disp(u.instance_options, 23.0).color(TEXT));
+                    ui.add_space(10.0);
+                    let (rule, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(rule, 0.0, EDGE);
+                    ui.add_space(12.0);
+                    // La ventana de 680 puntos no da para todo el formulario:
+                    // sin scroll, los botones de abajo quedaban fuera.
+                    egui::ScrollArea::vertical()
+                        .id_salt("instance_options_scroll")
+                        .max_height(body_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                     ui.label(
                         RichText::new(u.instance_version)
                             .size(10.5)
@@ -6696,23 +7328,33 @@ mod ui {
                             .size(10.5)
                             .color(MUTED),
                     );
-                    ui.label(
-                        RichText::new(reconstructed_note(self.lang))
-                            .size(10.0)
-                            .color(MUTED),
+                    // Dentro de un `horizontal` las etiquetas no envuelven:
+                    // estas dos notas son largas y se salian de la columna.
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(reconstructed_note(self.lang))
+                                .size(10.0)
+                                .color(MUTED),
+                        )
+                        .wrap(),
                     );
-                    ui.label(
-                        RichText::new(beta_note(self.lang))
-                            .size(10.0)
-                            .color(AMBER),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(beta_note(self.lang)).size(10.0).color(AMBER),
+                        )
+                        .wrap(),
                     );
                     ui.add_space(10.0);
                     ui.label(RichText::new(u.instance_name).size(10.5).color(MUTED).strong());
                     ui.add(
                         egui::TextEdit::singleline(&mut name_text)
-                            .char_limit(40)
+                            .char_limit(NOMBRE_MAX)
                             .desired_width(f32::INFINITY),
                     );
+                    if let Some(e) = &self.inst_err {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(e).size(10.5).color(AMBER));
+                    }
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new(u.instance_game_dir)
@@ -6764,12 +7406,43 @@ mod ui {
                         );
                     });
                     ui.add_space(10.0);
-                    ui.checkbox(&mut inst.coords, u.extra_coords);
-                    ui.checkbox(&mut inst.shots, u.extra_shots);
-                    ui.checkbox(&mut inst.fullscreen, u.extra_fullscreen);
+                    // Solo las opciones que esa build usa de verdad; las demas
+                    // se apagan para que no viajen al juego.
+                    if !inst.game.supports_coords() {
+                        inst.coords = false;
+                    }
+                    if !inst.game.supports_shots() {
+                        inst.shots = false;
+                    }
+                    if !inst.game.supports_fullscreen() {
+                        inst.fullscreen = false;
+                    }
+                    if !inst.game.supports_g_repeat() {
+                        inst.g_repeat = false;
+                    }
+                    if !inst.game.supports_skin() {
+                        inst.skin = None;
+                    }
+                    if !inst.game.supports_alt_mobs() {
+                        inst.alt_mobs = false;
+                    }
+                    if inst.game.supports_coords() {
+                        ui.checkbox(&mut inst.coords, u.extra_coords);
+                    }
+                    if inst.game.supports_shots() {
+                        ui.checkbox(&mut inst.shots, u.extra_shots);
+                    }
+                    if inst.game.supports_fullscreen() {
+                        ui.checkbox(&mut inst.fullscreen, u.extra_fullscreen);
+                    }
                     if inst.game.supports_g_repeat() {
                         ui.checkbox(&mut inst.g_repeat, u.extra_grepeat);
                     }
+                    if inst.game.supports_alt_mobs() {
+                        ui.checkbox(&mut inst.alt_mobs, u.extra_alt_mobs);
+                    }
+                    let skin_ok = inst.game.supports_skin();
+                    if skin_ok {
                     ui.add_space(8.0);
                     let pt = profile_texts(self.lang);
                     ui.label(
@@ -6815,6 +7488,7 @@ mod ui {
                     if let Some(e) = skin_err {
                         ui.label(RichText::new(e).size(10.5).color(AMBER));
                     }
+                    }
                     ui.add_space(6.0);
                     ui.label(RichText::new(u.instance_delete_hint).size(10.5).color(MUTED));
                     ui.add_space(10.0);
@@ -6829,18 +7503,39 @@ mod ui {
                             close = true;
                         }
                     });
+                        });
                 });
+            if let Some(d) = self.inst_draft.as_mut() {
+                d.inst = inst.clone();
+                d.name = name_text.clone();
+                d.dir = dir_text.clone();
+                d.width = width_text.clone();
+                d.height = height_text.clone();
+            }
             if close {
                 self.show_instance = false;
+                self.inst_draft = None;
+                self.inst_err = None;
             }
             if delete {
+                self.inst_draft = None;
                 self.delete_instance();
                 return;
             }
             if duplicate {
+                self.inst_draft = None;
                 self.duplicate_instance();
                 return;
             }
+            // Solo se valida lo que el jugador escribio: un nombre viejo que no
+            // cumpla las reglas nuevas se queda como esta hasta que lo cambie.
+            if name_text != instance_title(self.lang, &before.name, before.game) {
+                if let Some(problema) = nombre_problema(&name_text, self.lang) {
+                    self.inst_err = Some(problema);
+                    return;
+                }
+            }
+            self.inst_err = None;
             if name_text == instance_title(self.lang, &before.name, before.game)
                 && inst.game == before.game
             {
@@ -6856,6 +7551,9 @@ mod ui {
             if !inst.game.supports_g_repeat() {
                 inst.g_repeat = false;
             }
+            if !inst.game.supports_alt_mobs() {
+                inst.alt_mobs = false;
+            }
             let (width, height) = parse_resolution(&width_text, &height_text);
             inst.width = width;
             inst.height = height;
@@ -6865,6 +7563,7 @@ mod ui {
                 || inst.shots != before.shots
                 || inst.fullscreen != before.fullscreen
                 || inst.g_repeat != before.g_repeat
+                || inst.alt_mobs != before.alt_mobs
                 || inst.dir != before.dir
                 || inst.width != before.width
                 || inst.height != before.height
@@ -6895,6 +7594,16 @@ mod ui {
             }
             if self.instances.is_empty() {
                 self.open_new_instance();
+                return;
+            }
+            // Sin nombre no se entra: se abre el dialogo para ponerlo.
+            if self
+                .instances
+                .get(self.sel)
+                .map(|i| i.name.trim().is_empty())
+                .unwrap_or(true)
+            {
+                self.show_instance = true;
                 return;
             }
             let t = texts(self.lang);
@@ -7017,6 +7726,13 @@ mod ui {
                 match rx.try_recv() {
                     Ok(found) => self.upd = found,
                     Err(std::sync::mpsc::TryRecvError::Empty) => self.upd_rx = Some(rx),
+                    Err(_) => {}
+                }
+            }
+            if let Some(rx) = self.rel_rx.take() {
+                match rx.try_recv() {
+                    Ok(list) => self.releases = list,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => self.rel_rx = Some(rx),
                     Err(_) => {}
                 }
             }
@@ -7190,6 +7906,23 @@ mod ui {
             }
             if let Some(dest) = go {
                 self.go_tab(dest);
+            }
+            // Las instancias tienen su propia pagina: sin ella solo se veian
+            // en el desplegable del pie, y desde ahi no habia forma clara de
+            // crear una nueva.
+            ui.add_space(6.0);
+            if rail_icon(
+                ui,
+                NavIcon::Instances,
+                u.sidebar_instances,
+                self.show_instances,
+            )
+            .clicked()
+            {
+                self.show_instances = !self.show_instances;
+                self.show_new = false;
+                self.show_instance = false;
+                self.profile_menu = false;
             }
         }
 
@@ -7383,6 +8116,7 @@ mod ui {
             self.tab = dest;
             self.profile_menu = false;
             self.show_new = false;
+            self.show_instances = false;
             self.show = None;
             if dest == Tab::Worlds {
                 self.confirm_delete = None;
@@ -8000,6 +8734,10 @@ mod ui {
                 .show(ctx, |ui| {
                     backdrop(ui);
                     ui.multiply_opacity(0.12 + 0.88 * self.fade);
+                    if self.show_instances {
+                        self.instances_page(ui);
+                        return;
+                    }
                     if self.show_new {
                         self.new_instance_page(ui);
                         return;
@@ -8547,7 +9285,24 @@ mod ui {
                                             Some(Tab::Home),
                                             Some(Tab::Home),
                                         ];
+                                        // Novedades reales: las releases de GitHub.
+                                        for r in &self.releases {
+                                            cards.push((
+                                                date_key(&r.date),
+                                                NewsKind::Launcher,
+                                                r.title.clone(),
+                                                r.date.clone(),
+                                                r.body.clone(),
+                                                String::new(),
+                                                r.tag.clone(),
+                                                None,
+                                                Some(Art::LauncherShot),
+                                            ));
+                                        }
                                         for (i, item) in version_news(self.lang).iter().enumerate() {
+                                            if !self.releases.is_empty() {
+                                                continue;
+                                            }
                                             cards.push((
                                                 date_key(item.1),
                                                 kinds.get(i).copied().unwrap_or(NewsKind::Play),
@@ -8596,6 +9351,9 @@ mod ui {
                                             "Rustium 0.3.3 · BETA",
                                         ];
                                         for (i, item) in recent_version_news(self.lang).iter().enumerate() {
+                                            if !self.releases.is_empty() {
+                                                continue;
+                                            }
                                             cards.push((
                                                 date_key(item.1),
                                                 NewsKind::Play,
@@ -9579,6 +10337,68 @@ mod ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cada extra del panel solo se ofrece donde la build lo usa de verdad.
+    /// La tabla sale del bytecode de los jars y de las rutas del motor: ver
+    /// `docs/VERIFICACION.md`, apartado "Opciones por build".
+    #[test]
+    fn las_opciones_extra_siguen_a_la_build() {
+        // Pre-clasicas: RubyDung tiene F2/F3/F11, pero ni G ni brazo.
+        for v in [GameVersion::Rd132211, GameVersion::Rd132328] {
+            assert!(v.supports_coords());
+            assert!(v.supports_shots());
+            assert!(v.supports_fullscreen());
+            assert!(!v.supports_g_repeat());
+            assert!(!v.supports_skin());
+        }
+        // El tech test no tiene F3, F2 ni F11.
+        assert!(!GameVersion::Rd131655.supports_coords());
+        assert!(!GameVersion::Rd131655.supports_shots());
+        assert!(!GameVersion::Rd131655.supports_fullscreen());
+        // G suelta un zombi desde rd-20090515.
+        assert!(GameVersion::Rd20090515.supports_g_repeat());
+        assert!(GameVersion::Rd160052.supports_g_repeat());
+        // mc- y c0.0.3a no pintan numero de version: F3 no tendria linea.
+        for v in [
+            GameVersion::Mc161607,
+            GameVersion::Mc161648,
+            GameVersion::C003a,
+        ] {
+            assert!(!v.supports_coords(), "{v:?}");
+        }
+        // Classic con jar: G si, piel no (no se dibuja el brazo).
+        assert!(GameVersion::C0014a.supports_coords());
+        assert!(GameVersion::C0014a.supports_g_repeat());
+        assert!(!GameVersion::C0014a.supports_skin());
+        assert!(!GameVersion::C0023a.supports_skin());
+        // Mobs con otra piel: solo donde hay zombi/esqueleto/creeper.
+        assert!(GameVersion::C0024.supports_alt_mobs());
+        assert!(GameVersion::C0030S.supports_alt_mobs());
+        assert!(!GameVersion::C0028.supports_alt_mobs());
+        assert!(!GameVersion::C0014a.supports_alt_mobs());
+        assert!(!GameVersion::Rd132328.supports_alt_mobs());
+        // Survival: sin G en el jar; brazo (y piel) en 0.24-0.27 y 0.30-s.
+        for v in [
+            GameVersion::C0024,
+            GameVersion::C0025,
+            GameVersion::C0026,
+            GameVersion::C0027,
+            GameVersion::C0030S,
+        ] {
+            assert!(!v.supports_g_repeat(), "{v:?}");
+            assert!(v.supports_skin(), "{v:?}");
+        }
+        // 0.28-0.30-c: creativo sin brazo dibujado.
+        for v in [
+            GameVersion::C0028,
+            GameVersion::C0029,
+            GameVersion::C0030C,
+            GameVersion::C0030_01C,
+        ] {
+            assert!(!v.supports_skin(), "{v:?}");
+            assert!(!v.supports_g_repeat(), "{v:?}");
+        }
+    }
 
     #[test]
     fn las_survival_test_reconocen_su_id_de_mojang() {

@@ -6463,6 +6463,12 @@ pub fn cargar_png_de_ruta(ruta: &std::path::Path) -> Option<(u32, u32, Vec<u8>)>
     decodificar_png(&bytes)
 }
 
+/// PNG que ya vive dentro del binario (`include_bytes!`), sin pasar por disco.
+/// Se usa para las pieles empaquetadas como recurso del juego.
+pub fn cargar_png_de_bytes(png_bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    decodificar_png(png_bytes)
+}
+
 fn decodificar_png(png_bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);

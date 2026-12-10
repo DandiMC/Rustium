@@ -107,6 +107,55 @@ fn altura_superficie(nivel: &Nivel, x: f32, y: f32) -> f32 {
     (z + 1) as f32
 }
 
+/// Punto para las capturas del arnes (RD_SMOKE_FOTO): una columna seca, con el
+/// cielo libre encima y una explanada alrededor. Devuelve (x, y, yaw) mirando
+/// hacia la explanada. Antes la camara heredaba el punto de aparicion aleatorio
+/// y salia dentro de una pared, bajo el agua o con el jugador hundido.
+fn sitio_foto(nivel: &Nivel, x0: f32, y0: f32) -> Option<(f32, f32, f32)> {
+    let seco = |x: f32, y: f32| -> Option<i32> {
+        let (bx, by) = (x.floor() as i32, y.floor() as i32);
+        if bx < 1 || by < 1 || bx >= nivel.ancho as i32 - 1 || by >= nivel.alto as i32 - 1 {
+            return None;
+        }
+        let s = altura_superficie(nivel, x, y) as i32;
+        if s < 2 || s + 3 >= nivel.fondo as i32 {
+            return None;
+        }
+        if tiles::es_liquido(nivel.get(bx, by, s - 1)) {
+            return None;
+        }
+        for dz in 0..3 {
+            if nivel.get(bx, by, s + dz) != tiles::AIRE {
+                return None;
+            }
+        }
+        Some(s)
+    };
+    for r in 0..=24 {
+        let pasos = (8 * r).max(1);
+        for k in 0..pasos {
+            let a = k as f32 * std::f32::consts::TAU / pasos as f32;
+            let cx = x0 + a.cos() * r as f32 * 2.0 + 0.5;
+            let cy = y0 + a.sin() * r as f32 * 2.0 + 0.5;
+            let Some(s) = seco(cx, cy) else { continue };
+            for d in 0..4 {
+                let b = d as f32 * std::f32::consts::FRAC_PI_2;
+                let (dx, dy) = (b.cos(), b.sin());
+                let llano = (2..=5).all(|dist| {
+                    match seco(cx + dx * dist as f32, cy + dy * dist as f32) {
+                        Some(t) => (t - s).abs() <= 1,
+                        None => false,
+                    }
+                });
+                if llano {
+                    return Some((cx, cy, dx.atan2(-dy).to_degrees()));
+                }
+            }
+        }
+    }
+    None
+}
+
 // Chunks que hay que reconstruir al tocar un bloque (o dos: el apuntado y el
 // de la cara donde se coloca). Se marca la celda y sus vecinas, como
 // LevelRenderer.setDirty, y se recorta al mundo.
@@ -702,6 +751,24 @@ fn hotbar_019() -> [u8; 9] {
         tiles::HOJAS,
         tiles::CRISTAL,
         tiles::GRAVA,
+    ]
+}
+
+/// La barra rapida de 0.0.20a_01 y siguientes, en el orden de la wiki
+/// (Removed features: pre-loaded items, 0.0.20a-0.0.23a_01): piedra, adoquin,
+/// tierra, tablones, tronco, hojas, arbusto, diente de leon y rosa. En 0.0.19a
+/// el adoquin no estaba y la esponja ocupaba la tercera casilla.
+fn hotbar_020() -> [u8; 9] {
+    [
+        tiles::PIEDRA,
+        tiles::LADRILLO,
+        tiles::TIERRA,
+        tiles::MADERA,
+        tiles::TRONCO,
+        tiles::HOJAS,
+        tiles::ARBUSTO,
+        tiles::DENTELEON,
+        tiles::ROSA,
     ]
 }
 
@@ -1631,9 +1698,29 @@ impl App {
                 );
             }
         }
+        // Capturas del arnes (RD_SMOKE_FOTO): la camara va a un punto seco y
+        // llano, mirando a la explanada. RD_POS y RD_FIJA siguen mandando.
+        if !supervivencia
+            && std::env::var_os("RD_SMOKE_FOTO").is_some()
+            && std::env::var_os("RD_POS").is_none()
+            && std::env::var_os("RD_FIJA").is_none()
+        {
+            if let Some((sx, sy, yaw)) = sitio_foto(&nivel, jugador.x, jugador.y) {
+                let suelo = altura_superficie(&nivel, sx, sy);
+                jugador.set_pos(sx, sy, suelo + 1.62);
+                jugador.xo = sx;
+                jugador.yo = sy;
+                jugador.zo = suelo + 1.62;
+                jugador.y_rot = yaw;
+                jugador.x_rot = -5.0;
+                println!("FOTO cam={:.1},{:.1} suelo={:.1} yaw={:.1}", sx, sy, suelo, yaw);
+            }
+        }
         let hotbar = if es_tardia(version) {
             hotbar_tardia()
-                } else if es_019a(version) {
+        } else if es_020a(version) {
+            hotbar_020()
+        } else if es_019a(version) {
             hotbar_019()
         } else {
             [0u8; 9]
@@ -2804,8 +2891,12 @@ impl App {
         }
         let (px, py, pz) = (self.jugador.x, self.jugador.y, self.jugador.z);
         let area = self.jugador.bb.grown(1.0, 1.0, 0.0);
-        let mut recogidos: Vec<u8> = Vec::new();
-        for it in self.items.iter_mut() {
+        // Item.playerTouch: `addResource` decide. Con la casilla a 99 devuelve
+        // false y el objeto se queda en el suelo; antes el port lo borraba sin
+        // sumar nada. El inventario se toca despues del bucle porque aqui
+        // `self.items` esta prestado en exclusiva.
+        let mut candidatos: Vec<(usize, u8)> = Vec::new();
+        for (i, it) in self.items.iter_mut().enumerate() {
             // El TakeEntityAnim vuela igual aunque el jugador se muera.
             if it.tomando >= 0 {
                 it.tick_tomar(px, py, pz);
@@ -2815,34 +2906,26 @@ impl App {
             if self.muerto || !it.caja().intersects(&area) {
                 continue;
             }
+            candidatos.push((i, it.recurso));
+        }
+        let mut recogidos = false;
+        for (i, id) in candidatos {
+            // Inventory.addResource: misma casilla si el bloque ya estaba y, si
+            // no, la primera vacia; con 99 unidades no entra nada.
+            let Some(slot) = self.inv_add(id) else { continue };
             // 0.25: las setas tambien entran en la barra (Inventory.addResource),
             // para poder comerlas con el derecho. El contador antiguo se
             // conserva para el atajo H del port.
-            match it.recurso {
-                tiles::CHAMPINON_MARRON | tiles::CHAMPINON_ROJO => {
-                    self.setas_marrons += 1;
-                    self.bloques[it.recurso as usize] =
-                        self.bloques[it.recurso as usize].saturating_add(1);
-                    recogidos.push(it.recurso);
-                }
-                id => {
-                    self.bloques[id as usize] = self.bloques[id as usize].saturating_add(1);
-                    // El inventario se toca despues del bucle: aqui `self.items`
-                    // esta prestado en exclusiva.
-                    recogidos.push(id);
-                }
+            if matches!(id, tiles::CHAMPINON_MARRON | tiles::CHAMPINON_ROJO) {
+                self.setas_marrons += 1;
             }
-            it.tomar();
+            self.bloques[id as usize] = self.bloques[id as usize].saturating_add(1);
+            self.hotbar_sel = slot;
+            self.items[i].tomar();
+            recogidos = true;
         }
         self.items.retain(|it| !it.borrado);
-        // Inventory.addResource + grabTexture del jar: el bloque va a la casilla
-        // donde ya estaba o a la primera libre, y pasa a ser el elegido.
-        if !recogidos.is_empty() {
-            for id in recogidos {
-                if let Some(i) = self.inv_add(id) {
-                    self.hotbar_sel = i;
-                }
-            }
+        if recogidos {
             self.sincronizar_barra();
         }
     }
@@ -2865,6 +2948,15 @@ impl App {
         self.inv_count[i] += 1;
         self.inv_pop[i] = 5;
         Some(i)
+    }
+
+    /// l.java: las teclas 1-9 ponen `inventory.selected` en cualquier build con
+    /// barra (0.0.19a, 0.24/0.25 y 0.28-0.30), tambien con una pantalla abierta.
+    fn elegir_casilla(&mut self, n: usize) {
+        if (1..=9).contains(&n) {
+            self.hotbar_sel = n - 1;
+            self.pintura = self.hotbar[self.hotbar_sel];
+        }
     }
 
     /// Inventory.swapPaint: `selected -= signo(n)`, con vuelta de 9 en 9.
@@ -4686,7 +4778,8 @@ impl App {
             },
         );
     }
-}
+
+}
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -4792,6 +4885,22 @@ impl ApplicationHandler for App {
                         let src = ((y * piel.0 + x) * 4) as usize;
                         let dst = ((y * ancho + i as u32 * 64 + x) * 4) as usize;
                         tira[dst..dst + 4].copy_from_slice(&piel.2[src..src + 4]);
+                    }
+                }
+            }
+            // Modo opcional del launcher: humanos con otra piel y cara
+            // cambiada en creeper y arana. Apagado, la tira queda como el jar.
+            if std::env::var_os("RD_MOBS_ALT").is_some() {
+                if let Some(piel) = crate::render::cargar_png_de_bytes(PIEL_MOBS_ALT) {
+                    pegar_piel_humanoide(&mut tira, ancho, 1, &piel);
+                    pegar_piel_humanoide(&mut tira, ancho, 2, &piel);
+                    if let Some(i) = nombres.iter().position(|n| *n == "mob/creeper.png") {
+                        // d/c del jar: cabeza en (0,0), cara frontal en (8,8).
+                        pegar_cara(&mut tira, ancho, i as u32, 8, 8, &piel);
+                    }
+                    if let Some(i) = nombres.iter().position(|n| *n == "mob/spider.png") {
+                        // d/j del jar: cabeza en (32,4), cara frontal en (40,12).
+                        pegar_cara(&mut tira, ancho, i as u32, 40, 12, &piel);
                     }
                 }
             }
@@ -4958,12 +5067,16 @@ impl ApplicationHandler for App {
                                 self.inventario_sel = ((row + 1) % filas) * 9 + col;
                             }
                             Key::Named(NamedKey::Enter) => self.elegir_del_inventario(),
+                            // 0.28-0.30: el bucle de l.java cambia `selected`
+                            // aunque la pantalla Select block este abierta.
+                            Key::Character(c) if es_tardia(self.version) => {
+                                if let Ok(n) = c.parse::<usize>() {
+                                    self.elegir_casilla(n);
+                                }
+                            }
                             Key::Character(c) if es_021a(self.version) => {
                                 if let Ok(n) = c.parse::<usize>() {
-                                    if (1..=9).contains(&n) {
-                                        self.hotbar_sel = n - 1;
-                                        self.pintura = self.hotbar[self.hotbar_sel];
-                                    }
+                                    self.elegir_casilla(n);
                                 } else if matches!(
                                     c.to_ascii_lowercase().as_str(),
                                     "w" | "a" | "s" | "d"
@@ -5117,12 +5230,16 @@ impl ApplicationHandler for App {
                                 ));
                                 return;
                             }
-                            // 0.0.19a y 0.24/0.25: las teclas 1-9 eligen casilla.
-                            if es_019a(self.version) || es_supervivencia(self.version) {
+                            // 0.0.19a, 0.24/0.25 y 0.28-0.30: las teclas 1-9
+                            // eligen casilla (l.java: inventory.selected = i4,
+                            // tambien con una pantalla abierta).
+                            if es_019a(self.version)
+                                || es_supervivencia(self.version)
+                                || es_tardia(self.version)
+                            {
                                 if let Ok(n) = c.parse::<usize>() {
                                     if (1..=9).contains(&n) {
-                                        self.hotbar_sel = n - 1;
-                                        self.pintura = self.hotbar[self.hotbar_sel];
+                                        self.elegir_casilla(n);
                                         return;
                                     }
                                 }
@@ -8321,5 +8438,98 @@ mod tests_tardia {
         // Sin lana, el siguiente golpe si hace los 4 de dano del jugador.
         app.golpear_mob(0);
         assert_eq!(app.zombis[0].salud, 16);
+    }
+}
+
+/// Piel 64x64 empaquetada en el binario para el modo de mobs alternativo que
+/// enciende el launcher con `RD_MOBS_ALT`. No se descarga ni se busca en disco.
+const PIEL_MOBS_ALT: &[u8] = include_bytes!("../../assets/skins/alt.png");
+
+/// Un humanoide (zombi, esqueleto) cambia la piel del jar por la empaquetada.
+/// Se copian las regiones del formato 64x32 que entiende el modelo del jar
+/// (cabeza 0,0; cuerpo 16,16; brazo 40,16; pierna 0,16) desde la piel 64x64;
+/// las UV de la izquierda reusan las mismas, como en el formato antiguo.
+/// Donde la piel no pinta (alfa 0) se queda el pixel del mob, asi el zombi
+/// conserva su ropa verde si la piel no trae esa parte.
+fn pegar_piel_humanoide(tira: &mut [u8], ancho: u32, trozo: u32, piel: &(u32, u32, Vec<u8>)) {
+    let (pw, ph, px) = (piel.0, piel.1, &piel.2);
+    if pw < 64 || ph < 32 {
+        return;
+    }
+    for (rx, ry, rw, rh) in [(0u32, 0u32, 32u32, 16u32), (16, 16, 24, 16), (40, 16, 16, 16), (0, 16, 16, 16)] {
+        for y in ry..ry + rh {
+            for x in rx..rx + rw {
+                let src = ((y * pw + x) * 4) as usize;
+                if px[src + 3] < 8 {
+                    continue;
+                }
+                let dst = ((y * ancho + trozo * 64 + x) * 4) as usize;
+                tira[dst..dst + 3].copy_from_slice(&px[src..src + 3]);
+                tira[dst + 3] = 255;
+            }
+        }
+    }
+}
+
+/// Solo la cara de un mob (creeper, arana): los 8x8 frontales de la cabeza de
+/// la piel (8,8) van al marco de la cara del mob, tambien 8x8, sin escalar.
+/// El cuerpo y la forma no se tocan.
+fn pegar_cara(tira: &mut [u8], ancho: u32, trozo: u32, fx: u32, fy: u32, piel: &(u32, u32, Vec<u8>)) {
+    let (pw, ph, px) = (piel.0, piel.1, &piel.2);
+    if pw < 16 || ph < 16 {
+        return;
+    }
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            let src = (((8 + y) * pw + (8 + x)) * 4) as usize;
+            if px[src + 3] < 8 {
+                continue;
+            }
+            let dst = (((fy + y) * ancho + trozo * 64 + fx + x) * 4) as usize;
+            tira[dst..dst + 3].copy_from_slice(&px[src..src + 3]);
+            tira[dst + 3] = 255;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_casillas_y_pila {
+    use super::*;
+
+    #[test]
+    fn las_teclas_de_casilla_cambian_la_barra_en_el_creativo_de_030() {
+        // l.java de 0.28-0.30: `inventory.selected = i4` con las teclas 1-9.
+        let mut app = App::new("0.30_01c", Modo::Clasico);
+        app.elegir_casilla(3);
+        assert_eq!(app.hotbar_sel, 2);
+        assert_eq!(app.pintura, app.hotbar[2]);
+        app.elegir_casilla(9);
+        assert_eq!(app.hotbar_sel, 8);
+        // Fuera de 1-9 no toca nada.
+        app.elegir_casilla(0);
+        assert_eq!(app.hotbar_sel, 8);
+    }
+
+    #[test]
+    fn con_99_unidades_el_objeto_se_queda_en_el_suelo() {
+        // Inventory.addResource devuelve false a las 99 y Item.playerTouch no
+        // borra el objeto.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let (px, py, pz) = (app.jugador.x, app.jugador.y, app.jugador.z);
+        app.inv_slots[0] = tiles::PIEDRA as i32;
+        app.inv_count[0] = 99;
+        app.sincronizar_barra();
+        let tex = tiles::textura_particula(tiles::PIEDRA);
+        app.items.push(Item::nuevo(px + 1.2, py, pz, tiles::PIEDRA, tex));
+        app.recoger_items();
+        assert_eq!(app.inv_count[0], 99);
+        assert_eq!(app.bloques[tiles::PIEDRA as usize], 0);
+        assert_eq!(app.items.len(), 1);
+        assert_eq!(app.items[0].tomando, -1);
+        // Con 98 si entra.
+        app.inv_count[0] = 98;
+        app.recoger_items();
+        assert_eq!(app.inv_count[0], 99);
+        assert_eq!(app.bloques[tiles::PIEDRA as usize], 1);
     }
 }
