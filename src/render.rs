@@ -933,6 +933,87 @@ fn ui_rect_grad(
     out.extend_from_slice(&e);
 }
 
+// Un segmento como quad girado: dos verteces a cada lado del eje.
+fn segmento_ui(
+    out: &mut Vec<f32>,
+    a: (f32, f32),
+    b: (f32, f32),
+    grosor: f32,
+    color: [f32; 4],
+    width: u32,
+    height: u32,
+) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let largo = (dx * dx + dy * dy).sqrt().max(0.001);
+    let (nx, ny) = (-dy / largo * grosor * 0.5, dx / largo * grosor * 0.5);
+    let dxn = 2.0 / width.max(1) as f32;
+    let dyn_ = 2.0 / height.max(1) as f32;
+    let v = |p: (f32, f32)| {
+        [
+            -1.0 + p.0 * dxn,
+            1.0 - p.1 * dyn_,
+            0.0,
+            color[0],
+            color[1],
+            color[2],
+            color[3],
+        ]
+    };
+    let q = [
+        (a.0 + nx, a.1 + ny),
+        (b.0 + nx, b.1 + ny),
+        (b.0 - nx, b.1 - ny),
+        (a.0 - nx, a.1 - ny),
+    ];
+    for idx in [0usize, 1, 2, 0, 2, 3] {
+        out.extend_from_slice(&v(q[idx]));
+    }
+}
+
+// Reaparicion con la R: un destello azul y rayos que salen del centro y se
+// apagan en medio segundo. `t` va de 1 (recien aparecido) a 0.
+fn rayo_verts(out: &mut Vec<f32>, t: f32, width: u32, height: u32) {
+    let t = t.clamp(0.0, 1.0);
+    let p = 1.0 - t;
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    let (cx, cy) = (w * 0.5, h * 0.45);
+    // Velo de luz: entra fuerte y se va en seguida.
+    let flash = (1.0 - p * 1.25).max(0.0);
+    // Oscurece los bordes para que los rayos se vean contra el cielo.
+    let oscuro = [0.02, 0.04, 0.12, 0.55 * (1.0 - p)];
+    let claro = [0.02, 0.04, 0.12, 0.0];
+    let banda = h * 0.22;
+    ui_rect_grad(out, 0.0, 0.0, w, banda, oscuro, claro, width, height);
+    ui_rect_grad(out, 0.0, h - banda, w, banda, claro, oscuro, width, height);
+    // Destello azul de la reaparicion.
+    ui_rect(out, 0.0, 0.0, w, h, [0.55, 0.80, 1.0, 0.85 * flash], width, height);
+    // Ruido barato y estable por fotograma: el rayo tiembla pero no salta.
+    let mut semilla = 0x2545_f491u32 ^ ((p * 97.0) as u32).wrapping_mul(2654435761);
+    let mut azar = move || {
+        semilla = semilla.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((semilla >> 9) & 0xffff) as f32 / 65535.0
+    };
+    let opaco = (1.0 - p).powf(1.7);
+    for i in 0..10 {
+        let ang = i as f32 * std::f32::consts::TAU / 10.0 + (azar() - 0.5) * 0.5;
+        let largo = w.min(h) * (0.45 + 0.5 * azar());
+        let mut a = (cx, cy);
+        let mut radio = 0.0;
+        let paso = largo / 6.0;
+        for k in 0..6 {
+            radio += paso;
+            let jx = (azar() - 0.5) * paso * 1.1;
+            let jy = (azar() - 0.5) * paso * 1.1;
+            let b = (cx + ang.cos() * radio + jx, cy + ang.sin() * radio * 0.8 + jy);
+            let alfa = (1.0 - radio / largo).powf(0.7) * opaco;
+            // Halo azul ancho y nucleo blanco: dos pasadas por segmento.
+            segmento_ui(out, a, b, 9.0 * (1.0 - k as f32 / 8.0) + 2.0, [0.20, 0.62, 1.0, alfa * 0.85], width, height);
+            segmento_ui(out, a, b, 2.6, [0.90, 0.98, 1.0, alfa], width, height);
+            a = b;
+        }
+    }
+}
+
 fn ui_texto_color(out: &mut Vec<f32>, text: &str, width: u32, height: u32, x: f32, y: f32, escala: f32, color: [f32; 4]) {
     let dx = 2.0 / width.max(1) as f32;
     let dy = 2.0 / height.max(1) as f32;
@@ -2371,6 +2452,12 @@ pub struct Renderer {
     pub coords: Option<String>,
     /// F2: copia el frame actual a PNG al terminar de dibujarlo.
     pub pedir_captura: bool,
+    /// Ruta fija para la captura (RD_CAPTURA); sin ella va a screenshots/.
+    pub captura_ruta: Option<String>,
+    /// Ya se guardo la captura de `captura_ruta`.
+    pub captura_hecha: bool,
+    /// Rayo del reinicio: 1 al reaparecer y baja a 0 en medio segundo.
+    pub rayo: f32,
     /// Aviso de captura realizada: `Some` mientras corre la animacion.
     pub toast_inicio: Option<std::time::Instant>,
     pub toast_vbuf: wgpu::Buffer,
@@ -4320,6 +4407,9 @@ impl Renderer {
             hud_aire: -1,
             coords: None,
             pedir_captura: false,
+            captura_ruta: None,
+            captura_hecha: false,
+            rayo: 0.0,
             toast_inicio: None,
             toast_vbuf,
             toast_verts: 0,
@@ -5180,6 +5270,9 @@ impl Renderer {
         // de nada mas (el velo de pausa solo existe en las versiones del jar).
         // Se anaden ANTES del `if` porque en Android puede no haber cruz ni HUD:
         // con la lista vacia el bloque entero se saltaba y no se dibujaba nada.
+        if self.rayo > 0.0 {
+            rayo_verts(&mut ui_verts, self.rayo, self.config.width, self.config.height);
+        }
         if let Some(t) = &self.tactil {
             tactil_quads(&mut ui_verts, t, self.config.width, self.config.height);
         }
@@ -5885,11 +5978,21 @@ impl Renderer {
             let _ = rx.recv();
             let guardada = {
                 let data = slice.get_mapped_range();
-                guardar_captura(w, h, padded, &data, self.config.format)
+                guardar_captura(
+                    w,
+                    h,
+                    padded,
+                    &data,
+                    self.config.format,
+                    self.captura_ruta.as_deref(),
+                )
             };
             buffer.unmap();
             if guardada {
                 self.toast_inicio = Some(std::time::Instant::now());
+                if self.captura_ruta.is_some() {
+                    self.captura_hecha = true;
+                }
             }
         }
         frame.present();
@@ -5898,7 +6001,14 @@ impl Renderer {
 
 /// Strip the row padding the GPU needs, turn BGRA into RGBA when needed and
 /// write a PNG under `screenshots/` in the world folder.
-fn guardar_captura(w: u32, h: u32, padded: u32, data: &[u8], format: wgpu::TextureFormat) -> bool {
+fn guardar_captura(
+    w: u32,
+    h: u32,
+    padded: u32,
+    data: &[u8],
+    format: wgpu::TextureFormat,
+    ruta: Option<&str>,
+) -> bool {
     let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for row in data.chunks(padded as usize) {
@@ -5910,15 +6020,27 @@ fn guardar_captura(w: u32, h: u32, padded: u32, data: &[u8], format: wgpu::Textu
             }
         }
     }
-    let Ok(dir) = std::env::current_dir().map(|d| d.join("screenshots")) else { return false };
-    if std::fs::create_dir_all(&dir).is_err() {
-        return false;
-    }
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let path = dir.join(format!("shot-{ms}.png"));
+    let path = match ruta {
+        // Ruta exacta pedida (RD_CAPTURA): se crean sus carpetas.
+        Some(r) => {
+            let p = std::path::PathBuf::from(r);
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            p
+        }
+        None => {
+            let Ok(dir) = std::env::current_dir().map(|d| d.join("screenshots")) else { return false };
+            if std::fs::create_dir_all(&dir).is_err() {
+                return false;
+            }
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            dir.join(format!("shot-{ms}.png"))
+        }
+    };
     let Ok(f) = std::fs::File::create(&path) else { return false };
     let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w, h);
     enc.set_color(png::ColorType::Rgba);

@@ -1431,6 +1431,28 @@ pub struct App {
     red_t: f32,
     /// Ya se intento abrir/entrar una vez: no se repite en cada `resumed`.
     red_probado: bool,
+    /// RD_CAPTURA: ruta del PNG y segundos de espera antes de sacarlo.
+    captura_ruta: Option<String>,
+    captura_seg: f32,
+    captura_t: f32,
+    captura_pedida: bool,
+    salir: bool,
+    /// Rayo del reinicio (1 a 0 en medio segundo).
+    rayo_t: f32,
+    /// Arnés: RD_PASEO avanza siempre y RD_PONER pone un bloque a los 2 s.
+    paseo: bool,
+    paseo_seg: f32,
+    paseo_ini: f32,
+    poner: bool,
+    puesto: bool,
+    /// Arnés: coloca al jugador a un lado del spawn mirando al otro lado.
+    /// `Some(true)` = este (+x), `Some(false)` = oeste (-x), a 3 bloques.
+    encuentro: Option<bool>,
+    /// Arnés: deja una explanada de hierba alrededor del spawn.
+    despejar: bool,
+    despejado: bool,
+    /// Arnés: mundo llano a la altura 32 para las capturas de red.
+    plano: bool,
     reinicio_presionado: bool,
     fullscreen: bool,
     pedir_captura: bool,
@@ -1864,6 +1886,32 @@ impl App {
             otros: Vec::new(),
             red_t: 0.0,
             red_probado: false,
+            captura_ruta: std::env::var("RD_CAPTURA").ok().filter(|v| !v.trim().is_empty()),
+            captura_seg: std::env::var("RD_CAPTURA_SEGUNDOS")
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| *v >= 0.0)
+                .unwrap_or(3.0),
+            captura_t: 0.0,
+            captura_pedida: false,
+            salir: false,
+            rayo_t: 0.0,
+            paseo: std::env::var_os("RD_PASEO").is_some(),
+            paseo_seg: std::env::var("RD_PASEO_SEG")
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| *v > 0.0)
+                .unwrap_or(1.2),
+            paseo_ini: std::env::var("RD_PASEO_INI")
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .unwrap_or(2.0),
+            poner: std::env::var_os("RD_PONER").is_some(),
+            puesto: false,
+            encuentro: std::env::var("RD_ENCUENTRO").ok().map(|v| v.trim() != "oeste"),
+            despejar: std::env::var_os("RD_DESPEJAR").is_some(),
+            despejado: false,
+            plano: std::env::var_os("RD_PLANO").is_some(),
             reinicio_presionado: false,
             fullscreen: false,
             pedir_captura: false,
@@ -1989,6 +2037,11 @@ impl App {
                 sitio(3.0, true);
             }
             println!("OVEJA escena=1");
+        }
+        // Arnés: abre el inventario (B) en cualquier version.
+        if std::env::var_os("RD_INVENTARIO").is_some() {
+            app.inventario_abierto = true;
+            app.inventario_sel = 0;
         }
         // Arnés de captura: permite teclear/ejecutar un comando sin enviar
         // entrada sintética a la ventana. Solo existe con RD_SMOKE.
@@ -2635,12 +2688,12 @@ impl App {
                     if self.otros.iter().any(|o| o.j.id == j.id) {
                         continue;
                     }
-                    let mut z = crate::entity::Zombie::new(&self.nivel, j.x, j.y, j.z + 0.1);
+                    let mut z = crate::entity::Zombie::new(&self.nivel, j.x, j.y, j.z - 1.62);
                     z.piel = 0.0;
-                    z.e.set_pos(j.x, j.y, j.z + 0.1);
+                    z.e.set_pos(j.x, j.y, j.z - 1.62);
                     z.e.xo = j.x;
                     z.e.yo = j.y;
-                    z.e.zo = j.z + 0.1;
+                    z.e.zo = j.z - 1.62;
                     z.yaw = -j.yaw;
                     z.yaw_cuerpo = -j.yaw;
                     z.run = 0.0;
@@ -2652,17 +2705,19 @@ impl App {
                         if !o.visto {
                             // Primer paquete: se coloca sin arrastrar desde el origen.
                             o.visto = true;
-                            o.z.e.set_pos(j.x, j.y, j.z + 0.1);
+                            o.z.e.set_pos(j.x, j.y, j.z - 1.62);
                             o.z.e.xo = j.x;
                             o.z.e.yo = j.y;
-                            o.z.e.zo = j.z + 0.1;
+                            o.z.e.zo = j.z - 1.62;
                             o.z.yaw = -j.yaw;
                             o.z.yaw_o = -j.yaw;
                             o.z.yaw_cuerpo = -j.yaw;
                             o.z.yaw_cuerpo_o = -j.yaw;
                             o.z.x_rot = j.pitch;
                             o.z.x_rot_o = j.pitch;
+                            let nombre = o.j.nombre.clone();
                             o.j = j;
+                            o.j.nombre = nombre;
                             o.a = 1.0;
                             continue;
                         }
@@ -2671,7 +2726,7 @@ impl App {
                         o.z.e.zo = o.z.e.z;
                         o.z.e.x = j.x;
                         o.z.e.y = j.y;
-                        o.z.e.z = j.z + 0.1;
+                        o.z.e.z = j.z - 1.62;
                         o.z.yaw_o = o.z.yaw;
                         o.z.yaw_cuerpo_o = o.z.yaw_cuerpo;
                         o.z.yaw = -j.yaw;
@@ -2684,7 +2739,10 @@ impl App {
                         o.z.anim_step_o = o.z.anim_step;
                         o.z.anim_step += 0.4;
                         o.a = 0.0;
+                        // La linea M no lleva nombre: se conserva el de ENTRA.
+                        let nombre = o.j.nombre.clone();
                         o.j = j;
+                        o.j.nombre = nombre;
                     }
                 }
                 red::Evento::Bloque((x, y, z), id) => {
@@ -5051,16 +5109,24 @@ impl ApplicationHandler for App {
         } else {
             self.tamano
         };
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    Window::default_attributes()
-                        .with_title(format!("RubyDung RS ({})", self.version))
-                        .with_inner_size(winit::dpi::PhysicalSize::new(w, h))
-                        .with_visible(!oculto),
-                )
-                .unwrap(),
-        );
+        let mut attrs = Window::default_attributes()
+            .with_title(format!("RubyDung RS ({})", self.version))
+            .with_inner_size(winit::dpi::PhysicalSize::new(w, h))
+            .with_visible(!oculto);
+        // RD_PANTALLA=n: centra la ventana en el monitor n (0 el principal).
+        if let Some(n) = std::env::var("RD_PANTALLA")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+        {
+            if let Some(m) = event_loop.available_monitors().nth(n) {
+                let pos = m.position();
+                let size = m.size();
+                let x = pos.x + (size.width as i32 - w as i32) / 2;
+                let y = pos.y + (size.height as i32 - h as i32) / 2;
+                attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
+            }
+        }
+        let window = Arc::new(event_loop.create_window(attrs).unwrap());
         // rd-20090515 y rd-160052 arrancan a pantalla completa: sus
         // RubyDung.java tienen FULLSCREEN_MODE = true y llaman a
         // Display.setFullscreen(true). rd-161348 vuelve a ventana. El arnes y
@@ -5825,6 +5891,10 @@ impl ApplicationHandler for App {
 
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.salir {
+            event_loop.exit();
+            return;
+        }
         // Toque sintetico de prueba: se lanza una vez, con el juego ya montado.
         if !self.tap_prueba.is_empty() && self.renderer.is_some() {
             let (x, y) = self.tap_prueba.remove(0);
@@ -5908,15 +5978,30 @@ impl ApplicationHandler for App {
             (if self.keys.contains("w") || self.keys.contains("arrowup") { 1.0 } else { 0.0 })
                 - (if self.keys.contains("s") || self.keys.contains("arrowdown") { 1.0 } else { 0.0 })
         };
-        let s: f32 = if bloqueado { 0.0 } else {
+        let mut s: f32 = if bloqueado { 0.0 } else {
             (if self.keys.contains("d") || self.keys.contains("arrowright") { 1.0 } else { 0.0 })
                 - (if self.keys.contains("a") || self.keys.contains("arrowleft") { 1.0 } else { 0.0 })
         };
+        // Arnés de capturas: caminar sin teclado.
+        let mut f = f;
+        // RD_PASEO: camina unos segundos a partir del segundo 2.
+        if self.paseo
+            && !bloqueado
+            && self.captura_t >= self.paseo_ini
+            && self.captura_t < self.paseo_ini + self.paseo_seg
+        {
+            f = 1.0;
+            s = 0.0;
+        }
         let jump = !bloqueado && self.keys.contains(" ");
         // 0.24/0.25 ya no reinician con R: alli la R es "Save location".
         // El reinicio de posicion solo existio antes de Survival Test.
         let reset_mantenido = (self.keys.contains("r") || self.keys.contains("R"))
             && !es_supervivencia(self.version);
+        // Reaparicion: arranca el rayo (no cambia donde aparece el jugador).
+        if reset_mantenido || self.reinicio_presionado {
+            self.rayo_t = 1.0;
+        }
         // 0.13a y todas las Classic siguientes (0.14a-0.25) usan la fisica
         // nueva: salto 0.42, aceleracion 0.1/0.02, gravedad 0.08 y friccion
         // 0.91/0.98/0.6. Las constantes RD solo valen para pre-Classic.
@@ -5935,6 +6020,110 @@ impl ApplicationHandler for App {
         if steps > 100 { steps = 100; }
         self.tick_acc -= steps as f32 / TPS;
         self.red_paso(dt);
+        self.captura_t += dt;
+        // El rayo dura 0,55 s: potente y corto, sin tocar el movimiento.
+        self.rayo_t = (self.rayo_t - dt / 0.55).max(0.0);
+        // Arnés: deja el rayo a la vista para la captura.
+        if std::env::var_os("RD_RAYO").is_some() && self.captura_t > 1.5 {
+            self.rayo_t = 0.82;
+        }
+        // Arnés: el inventario se abre tras el arranque, no antes.
+        if std::env::var_os("RD_INVENTARIO").is_some()
+            && !self.inventario_abierto
+            && self.captura_t > 0.5
+        {
+            self.abrir_inventario();
+        }
+        if self.plano && !self.despejado && self.captura_t > 0.6 {
+            self.despejado = true;
+            // Nivel guarda (altura * alto + fondo) * ancho + x: `alto` es la
+            // profundidad y `fondo` la altura.
+            let (ancho, alto, fondo) = (self.nivel.ancho, self.nivel.alto, self.nivel.fondo);
+            for x in 0..ancho {
+                for y in 0..alto {
+                    for z in 0..fondo {
+                        let id = match z {
+                            0..=30 => tiles::PIEDRA,
+                            31 => tiles::CESPED,
+                            _ => tiles::AIRE,
+                        };
+                        self.nivel.blocks[(z * alto + y) * ancho + x] = id;
+                    }
+                }
+            }
+            self.nivel.dirty.clear();
+            self.reconstruir_todo();
+        }
+        if self.despejar && !self.despejado && self.captura_t > 1.0 {
+            self.despejado = true;
+            let (sx, sy, _) = self.spawn;
+            for dx in -12i32..=12 {
+                for dy in -12i32..=12 {
+                    let (x, y) = (sx as i32 + dx, sy as i32 + dy);
+                    if x < 0 || y < 0 || x as usize >= self.nivel.ancho || y as usize >= self.nivel.fondo {
+                        continue;
+                    }
+                    let h = altura_superficie(&self.nivel, x as f32, y as f32) as i32;
+                    for z in (h + 1)..(h + 7) {
+                        self.nivel.set(x, y, z, tiles::AIRE);
+                    }
+                    self.nivel.set(x, y, h, tiles::CESPED);
+                }
+            }
+            self.reconstruir_todo();
+        }
+        // Arnés: los dos jugadores se colocan cara a cara, ya con el mundo del
+        // anfitrion cargado y sin caerse desde el aire. El anfitrion usa su
+        // spawn; el cliente se pone al lado del anfitrion cuando llega su
+        // primer paquete.
+        if let Some(este) = self.encuentro {
+            if self.captura_t > 1.0 && !self.muerto {
+                if self.plano {
+                    // Posiciones absolutas: los dos salen del mismo sitio aunque
+                    // el mundo del cliente traiga otro spawn.
+                    let x = if este { 125.0 } else { 131.0 };
+                    self.jugador.set_pos(x, 128.0, 32.0 + 1.0 + 1.62);
+                    self.jugador.x_rot = 0.0;
+                    self.jugador.y_rot = if este { 90.0 } else { -90.0 };
+                    if self.captura_t > 4.5 {
+                        self.encuentro = None;
+                    }
+                } else if este {
+                    self.encuentro = None;
+                    let (sx, sy, _) = self.spawn;
+                    let (x, y) = (sx as f32 - 3.0, sy as f32);
+                    let suelo = altura_superficie(&self.nivel, x, y) as f32;
+                    self.jugador.set_pos(x, y, suelo + 1.0 + 1.62);
+                    self.jugador.x_rot = 0.0;
+                    self.jugador.y_rot = 90.0;
+                } else if let Some(h) = self.otros.iter().find(|o| o.j.id == 0) {
+                    self.encuentro = None;
+                    let (x, y, z) = (h.j.x + 7.0, h.j.y, h.j.z);
+                    self.jugador.set_pos(x, y, z);
+                    self.jugador.x_rot = 0.0;
+                    self.jugador.y_rot = -90.0;
+                }
+            }
+        }
+        // Arnés: un bloque a 2 da al frente a los 2 s, por el mismo camino que un
+        // clic (set en el nivel y aviso a la red).
+        if self.poner && !self.puesto && self.captura_t > 2.0 {
+            self.puesto = true;
+            let yaw = self.jugador.y_rot.to_radians();
+            let (ax, ay) = (yaw.sin(), -yaw.cos());
+            // 3 delante y 2 a la derecha: se ve sin tapar a nadie.
+            let x = self.jugador.x.round() as i32
+                + (3.0 * ax).round() as i32
+                + (2.0 * ay).round() as i32;
+            let y = self.jugador.y.round() as i32
+                + (3.0 * ay).round() as i32
+                - (2.0 * ax).round() as i32;
+            let z = (self.jugador.z - 1.62).floor() as i32;
+            let id = tiles::LADRILLO;
+            if self.nivel.set(x, y, z, id) {
+                self.red_bloque((x, y, z), id);
+            }
+        }
         for _ in 0..steps {
             self.nivel.tick();
             // Contadores de Mob.tick que usa el HUD (parpadeo y temblor).
@@ -6600,7 +6789,9 @@ impl ApplicationHandler for App {
         for o in self.otros.iter() {
             let claro = self.nivel.is_lit(o.z.e.x as i32, o.z.e.y as i32, o.z.e.z as i32);
             let destino = if claro { &mut mv } else { &mut mv_fondo };
+            let antes = destino.len();
             o.z.vertices(o.a, destino);
+            let _ = antes;
         }
         // 0.24/0.25 dibujan el modelo del jar (Mob.render + d/h, d/d, d/c, d/k);
         // las preclasicas conservan la ruta de siempre.
@@ -6915,6 +7106,18 @@ impl ApplicationHandler for App {
             };
             r.pedir_captura = self.pedir_captura;
             self.pedir_captura = false;
+            r.rayo = self.rayo_t;
+            // RD_CAPTURA: un PNG a una ruta fija y salida limpia al guardarlo.
+            if let Some(ruta) = &self.captura_ruta {
+                if !self.captura_pedida && self.captura_t >= self.captura_seg {
+                    self.captura_pedida = true;
+                    r.captura_ruta = Some(ruta.clone());
+                    r.pedir_captura = true;
+                }
+            }
+            if r.captura_hecha {
+                self.salir = true;
+            }
             // RD_SMOKE_CAPTURA guarda un frame del arnes en screenshots/ para
             // comparar el resaltado con y sin RD_HIT_BIAS (reproduccion del
             // z-fighting). Misma camara y mismo frame en las dos capturas.

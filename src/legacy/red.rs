@@ -180,7 +180,13 @@ impl Sesion {
                     let pares = pares.clone();
                     std::thread::spawn(move || {
                         for linea in lector.lines() {
-                            let Ok(linea) = linea else { break };
+                            let Ok(linea) = linea else {
+                                if std::env::var_os("RD_RED_DEBUG").is_some() {
+                                }
+                                break
+                            };
+                            if std::env::var_os("RD_RED_DEBUG").is_some() {
+                            }
                             match leer_linea(&linea) {
                                 Some(Linea::Mueve(j)) => {
                                     difundir(&pares, par.id, &linea, false);
@@ -193,6 +199,8 @@ impl Sesion {
                                 Some(Linea::Sale) | None => break,
                                 _ => {}
                             }
+                        }
+                        if std::env::var_os("RD_RED_DEBUG").is_some() {
                         }
                         quitar(&pares, par.id);
                         let _ = tx.send(Evento::Sale(par.id));
@@ -262,7 +270,17 @@ impl Sesion {
             let salida = salida.clone();
             std::thread::spawn(move || {
                 for linea in lector.lines() {
-                    let Ok(linea) = linea else { break };
+                    let Ok(linea) = linea else {
+                        if std::env::var_os("RD_RED_DEBUG").is_some() {
+                        }
+                        break
+                    };
+                    if std::env::var_os("RD_RED_DEBUG").is_some() {
+                        let ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0);
+                    }
                     match leer_linea(&linea) {
                         Some(Linea::Entra(j)) => {
                             let _ = tx.send(Evento::Entra(j));
@@ -276,6 +294,12 @@ impl Sesion {
                         Some(Linea::Sale) => break,
                         _ => {}
                     }
+                }
+                if std::env::var_os("RD_RED_DEBUG").is_some() {
+                    let ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
                 }
                 // Si el anfitrion cierra, el cliente se queda sin partida pero
                 // el juego sigue: no hay error que enseñar.
@@ -320,8 +344,9 @@ impl Sesion {
             Rol::Cliente => {
                 if let Some(s) = &self.propio {
                     let mut w = s.lock().unwrap();
-                    let _ = w.write_all(bytes.as_bytes());
-                    let _ = w.flush();
+                    let r = w.write_all(bytes.as_bytes()).and_then(|_| w.flush());
+                    if std::env::var_os("RD_RED_DEBUG").is_some() && r.is_err() {
+                    }
                 }
             }
             Rol::Anfitrion => {
@@ -357,6 +382,8 @@ impl Drop for Sesion {
     /// Al cerrar el juego se suelta el socket: si no, el hilo que lee sigue
     /// vivo con su copia y el otro lado nunca ve la desconexion.
     fn drop(&mut self) {
+        if std::env::var_os("RD_RED_DEBUG").is_some() {
+        }
         let apagar = |flujo: &Mutex<TcpStream>| {
             if let Ok(s) = flujo.lock() {
                 let _ = s.shutdown(std::net::Shutdown::Both);
@@ -566,6 +593,81 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn la_conexion_aguanta_un_rato() {
+        let libre = {
+            let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let udp = {
+            let u = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+            u.local_addr().unwrap().port()
+        };
+        std::env::set_var("RD_RED_PORT", libre.to_string());
+        std::env::set_var("RD_RED_UDP", udp.to_string());
+        let host = Sesion::anfitrion("Anfitrion", mundo_prueba(), 8, 8, 8).unwrap();
+        let destino = SocketAddr::from((Ipv4Addr::LOCALHOST, libre));
+        let cliente = Sesion::unir("Dani", Some(destino)).unwrap();
+        let mut host_vistos = 0;
+        for i in 0..30 {
+            cliente.mueve(&Jugador {
+                id: cliente.id,
+                nombre: "Dani".into(),
+                x: i as f32,
+                y: 0.0,
+                z: 0.0,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            for e in host.eventos() {
+                if let Evento::Mueve(j) = e {
+                    assert_eq!(j.id, 1);
+                    host_vistos += 1;
+                }
+            }
+        }
+        assert!(host_vistos >= 25, "solo llegaron {host_vistos} de 30");
+    }
+
+    #[test]
+    fn mundo_grande_y_latido() {
+        let libre = {
+            let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let udp = {
+            let u = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+            u.local_addr().unwrap().port()
+        };
+        std::env::set_var("RD_RED_PORT", libre.to_string());
+        std::env::set_var("RD_RED_UDP", udp.to_string());
+        let (a, b, c) = (256usize, 64usize, 256usize);
+        let mundo: Vec<u8> = (0..a * b * c).map(|i| ((i / 7) % 5) as u8).collect();
+        let host = Sesion::anfitrion("Anfitrion", mundo.clone(), a, b, c).unwrap();
+        let destino = SocketAddr::from((Ipv4Addr::LOCALHOST, libre));
+        let cliente = Sesion::unir("Dani", Some(destino)).unwrap();
+        let mut host_vistos = 0;
+        for i in 0..40 {
+            cliente.mueve(&Jugador {
+                id: cliente.id,
+                nombre: "Dani".into(),
+                x: i as f32,
+                y: 0.0,
+                z: 0.0,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            for e in host.eventos() {
+                if let Evento::Mueve(_) = e {
+                    host_vistos += 1;
+                }
+            }
+        }
+        assert!(host_vistos >= 30, "solo llegaron {host_vistos} de 40");
     }
 
     #[test]
