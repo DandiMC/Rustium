@@ -5539,6 +5539,16 @@ mod ui {
         Shots,
     }
 
+    /// Las tres pantallas de instancia se pintan en el mismo sitio: lista,
+    /// alta y opciones. Solo puede estar abierta una; antes una transicion
+    /// dejaba dos banderas a la vez y salian dos ventanas.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum PantallaInstancia {
+        Lista,
+        Alta,
+        Opciones,
+    }
+
     /// One PNG saved by F2 in the game, with the instance that took it.
     struct ShotRow {
         path: PathBuf,
@@ -7908,6 +7918,14 @@ mod ui {
             save_config(self.lang, inst.game, &inst.id);
         }
 
+        /// Abre una pantalla de instancia y cierra las otras dos.
+        fn abre_pantalla_instancia(&mut self, p: PantallaInstancia) {
+            self.show_instances = p == PantallaInstancia::Lista;
+            self.show_new = p == PantallaInstancia::Alta;
+            self.show_instance = p == PantallaInstancia::Opciones;
+            self.profile_menu = false;
+        }
+
         fn open_new_instance(&mut self) {
             let game = self
                 .instances
@@ -7929,8 +7947,7 @@ mod ui {
             }
             self.new_inst = NewInstance::fresh(game, name);
             self.new_err = None;
-            self.show_instance = false;
-            self.show_new = true;
+            self.abre_pantalla_instancia(PantallaInstancia::Alta);
         }
 
         fn create_instance(&mut self) {
@@ -7962,7 +7979,9 @@ mod ui {
             save_instances(&self.instances);
             self.select_instance(self.sel);
             self.refresh_worlds();
-            self.show_new = false;
+            // Al crear, la lista vuelve a la vista para que la instancia nueva
+            // aparezca ahi, en vez de saltar a Jugar sin mostrarla.
+            self.abre_pantalla_instancia(PantallaInstancia::Lista);
         }
 
         fn duplicate_instance(&mut self) {
@@ -8135,8 +8154,7 @@ mod ui {
                 self.show_instances = false;
             }
             if options {
-                self.show_instance = true;
-                self.show_instances = false;
+                self.abre_pantalla_instancia(PantallaInstancia::Opciones);
             }
             if nueva {
                 self.open_new_instance();
@@ -9366,9 +9384,7 @@ mod ui {
                 });
             });
             if options {
-                self.profile_menu = false;
-                self.show_new = false;
-                self.show_instance = true;
+                self.abre_pantalla_instancia(PantallaInstancia::Opciones);
             }
             if launch {
                 self.profile_menu = false;
