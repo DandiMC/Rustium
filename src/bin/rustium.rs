@@ -1352,6 +1352,10 @@ fn date_key(s: &str) -> u32 {
                 year = n;
             } else if day == 0 {
                 day = n;
+            } else if month == 0 && (1..=12).contains(&n) {
+                // Fecha numerica `11/12/2026`: el primer numero es el dia y
+                // el segundo el mes.
+                month = n;
             }
             continue;
         }
@@ -3526,11 +3530,41 @@ fn json_field(body: &str, key: &str) -> Option<String> {
     while let Some(c) = chars.next() {
         match c {
             '"' => return Some(out),
-            '\\' => {
-                if let Some(n) = chars.next() {
-                    out.push(n);
+            // Los saltos de linea llegan escapados (`\n`, `\r`) y hay que
+            // devolverlos como saltos: el texto de las releases se lee por
+            // lineas y el separador de idioma es una linea entera.
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('b') => out.push('\u{8}'),
+                Some('f') => out.push('\u{c}'),
+                Some('u') => {
+                    let mut code = 0u32;
+                    for _ in 0..4 {
+                        code = code * 16
+                            + chars.next().and_then(|h| h.to_digit(16)).unwrap_or(0);
+                    }
+                    // Par suplente: dos escapes `\uXXXX` forman un caracter.
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        let mut peek = chars.clone();
+                        if peek.next() == Some('\\') && peek.next() == Some('u') {
+                            let mut bajo = 0u32;
+                            for _ in 0..4 {
+                                bajo = bajo * 16
+                                    + peek.next().and_then(|h| h.to_digit(16)).unwrap_or(0);
+                            }
+                            if (0xDC00..=0xDFFF).contains(&bajo) {
+                                chars = peek;
+                                code = 0x10000 + ((code - 0xD800) << 10) + (bajo - 0xDC00);
+                            }
+                        }
+                    }
+                    out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
                 }
-            }
+                Some(n) => out.push(n),
+                None => {}
+            },
             _ => out.push(c),
         }
     }
@@ -7084,60 +7118,121 @@ mod ui {
         }
     }
 
-    /// Quita el markdown de una linea: negritas, cursivas, codigo y enlaces.
+    /// Quita el markdown de una linea: negritas, cursivas, codigo, enlaces y
+    /// marcas de titulo. Lo que queda es texto plano, tal como se lee.
     fn sin_markdown(linea: &str) -> String {
         let mut s = linea.to_string();
-        // [texto](url) -> texto. Cada vuelta quita un corchete, asi que acaba.
+        // ![texto](url) y [texto](url) -> texto. Cada vuelta quita uno, asi que
+        // el bucle acaba.
         loop {
             let Some(a) = s.find('[') else { break };
             let Some(cierre) = s[a..].find("](").map(|d| a + d) else { break };
             let Some(close_rel) = s[cierre + 2..].find(')') else { break };
             let texto = s[a + 1..cierre].to_string();
+            let ini = if a > 0 && s.as_bytes()[a - 1] == b'!' { a - 1 } else { a };
             let fin = cierre + 2 + close_rel + 1;
-            s = format!("{}{}{}", &s[..a], texto, &s[fin..]);
+            s = format!("{}{}{}", &s[..ini], texto, &s[fin..]);
         }
         for c in ["**", "__", "~~", "`"] {
             s = s.replace(c, "");
         }
-        s.replace('*', "")
+        let s = s.replace('*', "");
+        // Las barras invertidas solo escapan signos en markdown: se quitan.
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(&n) = chars.peek() {
+                    if n.is_ascii_punctuation() {
+                        out.push(n);
+                        chars.next();
+                        continue;
+                    }
+                }
+            }
+            out.push(c);
+        }
+        out.trim().trim_start_matches(['#', '>']).trim().to_string()
+    }
+
+    /// Texto que va despues de una marca de lista (`- `, `* `, `+ ` o `1. `).
+    fn texto_de_lista(l: &str) -> Option<&str> {
+        if let Some(rest) = l.strip_prefix("- ") {
+            return Some(rest);
+        }
+        if let Some(rest) = l.strip_prefix("* ") {
+            return Some(rest);
+        }
+        if let Some(rest) = l.strip_prefix("+ ") {
+            return Some(rest);
+        }
+        let digitos = l.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digitos > 0 {
+            let resto = &l[digitos..];
+            if let Some(rest) = resto.strip_prefix(". ") {
+                return Some(rest);
+            }
+            if let Some(rest) = resto.strip_prefix(") ") {
+                return Some(rest);
+            }
+        }
+        None
     }
 
     /// Parte en espanol de una nota de release: todo lo que va antes de la
-    /// linea `---` que separa la version inglesa.
+    /// linea `---` que separa la version inglesa. Cada punto y cada parrafo
+    /// quedan en una linea propia, ya sin markdown.
     fn nota_espanola(body: &str) -> Vec<String> {
-        let mut parrafos = Vec::new();
+        let mut lineas = Vec::new();
         let mut actual = String::new();
+        let cerrar = |actual: &mut String, lineas: &mut Vec<String>| {
+            let t = actual.trim();
+            if !t.is_empty() {
+                lineas.push(t.to_string());
+            }
+            actual.clear();
+        };
         for line in body.lines() {
             let l = line.trim();
             if l == "---" || l == "***" || l == "___" {
                 break;
             }
             if l.is_empty() {
-                if !actual.is_empty() {
-                    parrafos.push(std::mem::take(&mut actual));
-                }
+                cerrar(&mut actual, &mut lineas);
                 continue;
             }
-            // Los titulos (#, ##, ###) no van al cuerpo: la tarjeta ya enseña
-            // el titulo de la release.
-            if l.starts_with('#') || l.starts_with("```") {
+            let minuscula = l.to_lowercase();
+            if l.starts_with('#') && minuscula.contains("english") {
+                // Sin separador `---`: la version inglesa empieza aqui.
+                break;
+            }
+            if l.starts_with("```") {
                 continue;
             }
-            let l = l.trim_start_matches(['-', '+', '>', ' ']);
-            let l = l.trim_start_matches("- ");
+            // Los titulos no van al cuerpo: la tarjeta ya ensena el titulo de
+            // la release.
+            if l.starts_with('#') {
+                cerrar(&mut actual, &mut lineas);
+                continue;
+            }
+            if let Some(resto) = texto_de_lista(l) {
+                cerrar(&mut actual, &mut lineas);
+                actual.push_str(&sin_markdown(resto));
+                continue;
+            }
             let limpio = sin_markdown(l);
-            if limpio.trim().is_empty() {
+            if limpio.is_empty() {
                 continue;
             }
+            // Una linea partida por el ancho del release sigue en el mismo
+            // punto o parrafo.
             if !actual.is_empty() {
                 actual.push(' ');
             }
-            actual.push_str(limpio.trim());
+            actual.push_str(&limpio);
         }
-        if !actual.is_empty() {
-            parrafos.push(actual);
-        }
-        parrafos
+        cerrar(&mut actual, &mut lineas);
+        lineas
     }
 
     /// Texto de la tarjeta cerrada: el primer parrafo, cortado por palabra.
@@ -7147,10 +7242,11 @@ mod ui {
         cortar_palabra(&primero, 180)
     }
 
-    /// Texto de la tarjeta abierta: la nota entera en espanol, con parrafos.
+    /// Texto de la tarjeta abierta: la nota entera en espanol, una linea por
+    /// punto y sin parrafos largos.
     pub(crate) fn nota_release(body: &str) -> String {
-        let parrafos = nota_espanola(body);
-        let todo = parrafos.join("\n\n");
+        let lineas = nota_espanola(body);
+        let todo = lineas.join("\n");
         cortar_palabra(&todo, 1400)
     }
 
@@ -7192,8 +7288,18 @@ mod ui {
                 .unwrap_or_else(|| tag.clone());
             let date = fecha_release(&json_field(obj, "published_at").unwrap_or_default());
             let crudo = json_field(obj, "body").unwrap_or_default();
-            let short = resumen_release(&crudo);
-            let body = nota_release(&crudo);
+            // La primera linea suele repetir el titulo de la release; la
+            // tarjeta ya lo ensena, asi que no se repite en el cuerpo.
+            let mut lineas = nota_espanola(&crudo);
+            if lineas
+                .first()
+                .map(|l| l.eq_ignore_ascii_case(title.trim()) || l.eq_ignore_ascii_case(tag.trim()))
+                .unwrap_or(false)
+            {
+                lineas.remove(0);
+            }
+            let short = cortar_palabra(lineas.first().map(String::as_str).unwrap_or(""), 180);
+            let body = cortar_palabra(&lineas.join("\n"), 1400);
             out.push(ReleaseCard { title, date, short, body, tag });
         }
         out
@@ -10602,37 +10708,40 @@ mod ui {
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         ui.add_space(2.0);
-                                        // Intro cards, the local extras from
-                                        // news.txt and the version history all go
-                                        // through the same date sort, so the
-                                        // newest news opens the tab.
+                                        // La pagina sale de las releases de
+                                        // GitHub. El historial local es solo
+                                        // el respaldo cuando no hay red.
                                         // (sort date, kind, title, date, summary, body, version tag, art)
-                                        let mut cards: Vec<(u32, NewsKind, String, String, String, String, String, Option<Tab>, Option<Art>)> = vec![
-                                            (
-                                                date_key(u.n2_date),
-                                                NewsKind::Story,
-                                                u.n2_title.to_string(),
-                                                u.n2_date.to_string(),
-                                                u.n2_short.to_string(),
-                                                u.n2_body.to_string(),
-                                                "rd-132211".to_string(),
-                                                None,
-                                                Some(Art::First),
-                                            ),
-                                            (
-                                                date_key(u.n1_date),
-                                                NewsKind::Story,
-                                                u.n1_title.to_string(),
-                                                u.n1_date.to_string(),
-                                                u.n1_short.to_string(),
-                                                u.n1_body.to_string(),
-                                                "v0.1.0".to_string(),
-                                                None,
-                                                Some(Art::Launcher),
-                                            ),
-                                        ];
+                                        let mut cards: Vec<(u32, NewsKind, String, String, String, String, String, Option<Tab>, Option<Art>)> =
+                                            Vec::new();
+                                        if self.releases.is_empty() {
+                                            cards = vec![
+                                                (
+                                                    date_key(u.n2_date),
+                                                    NewsKind::Story,
+                                                    u.n2_title.to_string(),
+                                                    u.n2_date.to_string(),
+                                                    u.n2_short.to_string(),
+                                                    u.n2_body.to_string(),
+                                                    "rd-132211".to_string(),
+                                                    None,
+                                                    Some(Art::First),
+                                                ),
+                                                (
+                                                    date_key(u.n1_date),
+                                                    NewsKind::Story,
+                                                    u.n1_title.to_string(),
+                                                    u.n1_date.to_string(),
+                                                    u.n1_short.to_string(),
+                                                    u.n1_body.to_string(),
+                                                    "v0.1.0".to_string(),
+                                                    None,
+                                                    Some(Art::Launcher),
+                                                ),
+                                            ];
+                                        }
                                         for (lang, title, date, short, body, version, art) in &self.local_news {
-                                            if lang != self.lang.code() {
+                                            if !self.releases.is_empty() || lang != self.lang.code() {
                                                 continue;
                                             }
                                             cards.push((
@@ -12245,6 +12354,36 @@ Esta versión lleva el launcher a la página de instancias.\n\n\
             assert_eq!(ui::resumen_release(cuerpo), esperado);
             assert!(!ui::nota_release(cuerpo).contains('#'));
         }
+    }
+
+    #[test]
+    fn el_cuerpo_json_de_una_release_llega_con_sus_saltos() {
+        // La API de GitHub manda el cuerpo con `\n` escapado. Si se queda asi,
+        // el separador de idioma no es una linea y el markdown no se limpia.
+        let raw = r#"{"tag_name":"v0.4.13","name":"Rustium 0.4.13","body":"Rustium 0.4.13\n\n- Punto uno.\n- Punto dos.\n\n---\n\nRustium 0.4.13\n\n- English point."}"#;
+        let body = json_field(raw, "body").expect("body");
+        assert!(body.contains("\n- Punto uno."), "{body:?}");
+        assert!(!body.contains("\\n"));
+        let nota = ui::nota_release(&body);
+        assert!(nota.contains("Punto uno."), "{nota}");
+        assert!(nota.contains("Punto dos."), "{nota}");
+        assert!(!nota.to_lowercase().contains("english"), "{nota}");
+        assert!(!nota.contains('-'), "quedan guiones de lista: {nota}");
+    }
+
+    #[test]
+    fn el_json_unicode_de_una_release_se_lee_bien() {
+        let raw = r#"{"body":"a\u00f1o, versi\u00f3n"}"#;
+        assert_eq!(json_field(raw, "body").as_deref(), Some("año, versión"));
+    }
+
+    #[test]
+    fn las_fechas_numericas_ordenan_de_mas_nueva_a_mas_vieja() {
+        assert_eq!(date_key("11/12/2026"), 20261211);
+        assert_eq!(date_key("10/12/2026"), 20261210);
+        assert!(date_key("11/12/2026") > date_key("10/12/2026"));
+        // El formato con mes en letras sigue funcionando.
+        assert_eq!(date_key("24 nov 2026"), 20261124);
     }
 
     #[test]
