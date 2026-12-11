@@ -4538,10 +4538,11 @@ impl App {
                 match zona {
                     ZonaTactil::Mirar => {
                         self.mirar_movido += dx.abs() + dy.abs();
-                        // 0.8 grados por pixel: dedo hacia abajo, camara
-                        // hacia abajo, igual que el raton.
-                        self.jugador.y_rot += dx * 0.8;
-                        let dy = dy * 0.8;
+                        // Grados por pixel segun la sensibilidad elegida:
+                        // dedo hacia abajo, camara hacia abajo, como el raton.
+                        let sens = App::sens_tactil();
+                        self.jugador.y_rot += dx * sens;
+                        let dy = dy * sens;
                         self.jugador.x_rot -= if self.invertir_y { -dy } else { dy };
                         self.jugador.x_rot = self.jugador.x_rot.clamp(-90.0, 90.0);
                     }
@@ -4586,6 +4587,16 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Grados de giro por pixel tactil. El menu del telefono guarda el valor
+    /// en `RD_SENS_TACTIL`; sin el, 0.5 en vez de los 0.8 de antes.
+    fn sens_tactil() -> f32 {
+        std::env::var("RD_SENS_TACTIL")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .map(|v| v.clamp(0.05, 2.0))
+            .unwrap_or(0.5)
     }
 
     /// Teclas extra que esta build entiende, para la fila de botones de arriba.

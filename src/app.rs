@@ -78,8 +78,16 @@ struct Toque {
 }
 
 /// Deltas de camara por pixel tactil. El raton ya trae su propia escala; el dedo
-/// recorre la pantalla en mucho menos pixels, asi que se frena.
-const SENS_TACTIL: f32 = 0.6;
+/// recorre la pantalla en mucho menos pixels, asi que se frena. Sale de
+/// `RD_SENS_TACTIL` (0.05..2.0), que el menu del telefono guarda en config.txt;
+/// sin valor queda en 0.35, mas bajo que los 0.6 de antes.
+fn sens_tactil() -> f32 {
+    std::env::var("RD_SENS_TACTIL")
+        .ok()
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .map(|v| v.clamp(0.05, 2.0))
+        .unwrap_or(0.35)
+}
 /// Zona muerta del stick, para que el pulgar apoyado no mueva al jugador.
 const STICK_ZONA_MUERTA: f64 = 0.18;
 
@@ -347,7 +355,8 @@ impl App {
                 };
                 match zona {
                     Zona::Mirar => {
-                        self.player.turn(dx as f32 * SENS_TACTIL, dy as f32 * SENS_TACTIL)
+                        let sens = sens_tactil();
+                        self.player.turn(dx as f32 * sens, dy as f32 * sens)
                     }
                     Zona::Stick => {
                         let g = render::tactil_geometria(ancho as f32, alto as f32);

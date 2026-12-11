@@ -86,6 +86,8 @@ pub struct Launcher {
     info_abierto: bool,
     /// Nombre del jugador, guardado en config.txt.
     nombre: String,
+    /// Sensibilidad tactil (grados por pixel), guardada como `sens=`.
+    sens: f32,
     /// Texto del buscador de builds (no se guarda).
     filtro: String,
     /// Donde quedo el boton Escanear: RD_MENU_CLICK lo pulsa para probarlo.
@@ -121,6 +123,7 @@ impl Launcher {
             scroll_a_seleccion: recordada.is_some(),
             info_abierto: std::env::var_os("RD_MENU_INFO").is_some(),
             nombre: leer_nombre(),
+            sens: leer_sens(),
             filtro: String::new(),
             rect_escanear: None,
             ultimo_frame: std::time::Instant::now(),
@@ -135,6 +138,9 @@ impl Launcher {
             online_rx: None,
             online_t: std::time::Instant::now() - std::time::Duration::from_secs(60),
         };
+        // El juego corre en el mismo proceso: la sensibilidad guardada llega
+        // por entorno a los dos motores tactiles.
+        std::env::set_var("RD_SENS_TACTIL", format!("{:.2}", l.sens));
         l.escanear();
         l.contar_jugadores();
         l
@@ -844,6 +850,7 @@ impl Launcher {
         if self.info_abierto {
             let mut abierto = true;
             let mut nombre = self.nombre.clone();
+            let mut sens = self.sens;
             let raiz = self.raiz_jars.clone();
             let faltan: Vec<&'static str> = versiones::BUILDS
                 .iter()
@@ -904,10 +911,28 @@ impl Launcher {
                             .size(10.5)
                             .color(MUTED),
                     );
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.label(egui::RichText::new("Sensibilidad táctil").size(12.0));
+                    ui.add(
+                        egui::Slider::new(&mut sens, 0.2..=1.5)
+                            .fixed_decimals(2)
+                            .show_value(true),
+                    );
+                    ui.label(
+                        egui::RichText::new("Giro de la cámara por dedo. Menos es más lento.")
+                            .size(10.5)
+                            .color(MUTED),
+                    );
                 });
             if nombre != self.nombre {
                 self.nombre = nombre;
                 guardar_nombre(&self.nombre);
+            }
+            if (sens - self.sens).abs() > 0.001 {
+                self.sens = sens;
+                guardar_clave("sens", &format!("{sens:.2}"));
+                std::env::set_var("RD_SENS_TACTIL", format!("{sens:.2}"));
             }
             self.info_abierto = abierto;
         }
@@ -1192,6 +1217,20 @@ fn leer_nombre() -> String {
 /// Escribe `nombre=` sin tocar las demas lineas del archivo.
 fn guardar_nombre(nombre: &str) {
     guardar_clave("nombre", nombre);
+}
+
+/// Sensibilidad tactil guardada como `sens=` (0.05..2.0). Sin linea, 0.5:
+/// mas baja que los 0.8 que traia antes el motor.
+fn leer_sens() -> f32 {
+    std::fs::read_to_string(ruta_config())
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("sens=").map(|v| v.trim().to_string()))
+        })
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|v| v.clamp(0.05, 2.0))
+        .unwrap_or(0.5)
 }
 
 /// Ultima build elegida en el menu, guardada como `build=<id>`.
