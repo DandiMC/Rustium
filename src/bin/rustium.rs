@@ -4708,6 +4708,471 @@ fn find_game(t: &Texts, game: GameVersion) -> R<PathBuf> {
         .ok_or_else(|| fill(&fill(&t.no_game, "{name}", name), "{version}", ""))
 }
 
+// ------------------------------------------------------- arranque del launcher
+//
+// La R del arranque se define una sola vez, como una lista de piezas. La
+// ventana las pinta con egui y el modo captura las rasteriza a PNG, asi que el
+// fotograma del archivo y el de la pantalla salen de la misma lista. Nada de
+// esto necesita una ventana.
+
+/// Una pieza del arranque, en pixeles del lienzo.
+#[derive(Clone, Copy)]
+enum Pieza {
+    Recto { r: [f32; 4], color: [u8; 4] },
+    Trazo { a: [f32; 2], b: [f32; 2], grosor: f32, color: [u8; 4], redondo: bool },
+    Disco { c: [f32; 2], r: f32, color: [u8; 4] },
+}
+
+/// Segundos que dura el arranque entero.
+const ARRANQUE_TOTAL: f32 = 2.0;
+/// Momento del golpe contra la pared.
+const ARRANQUE_GOLPE: f32 = 0.44;
+
+pub const R_MAGENTA: [f32; 3] = [1.0, 0.239, 0.573];
+pub const R_CLARO: [f32; 3] = [1.0, 0.93, 0.97];
+pub const CHISPA: [f32; 3] = [0.66, 0.92, 1.0];
+const PARED: [f32; 3] = [0.13, 0.115, 0.155];
+
+pub fn rgba(c: [f32; 3], a: f32) -> [u8; 4] {
+    let f = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [
+        f(c[0]),
+        f(c[1]),
+        f(c[2]),
+        (a.clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+fn mezcla(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+fn largo_de(a: [f32; 2], b: [f32; 2]) -> f32 {
+    ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
+}
+
+/// Contorno de la R: una sola linea que se recorre de abajo arriba, por el arco
+/// y bajando por la pata. El brillo corre por este mismo orden.
+fn contorno_r(lado: f32, cx: f32, base: f32) -> Vec<([f32; 2], [f32; 2])> {
+    let u = [
+        [0.18f32, 0.0f32],
+        [0.18, 1.0],
+        [0.62, 1.0],
+        [0.86, 0.80],
+        [0.86, 0.64],
+        [0.62, 0.45],
+        [0.18, 0.45],
+    ];
+    let pata = [[0.52f32, 0.45f32], [0.90, 0.0]];
+    let tr = |q: [f32; 2]| -> [f32; 2] { [cx + (q[0] - 0.5) * lado, base - q[1] * lado] };
+    let mut out = Vec::new();
+    for i in 0..u.len() - 1 {
+        out.push((tr(u[i]), tr(u[i + 1])));
+    }
+    out.push((tr(pata[0]), tr(pata[1])));
+    out
+}
+
+fn base_r(muro_y: f32, lado: f32, escama: f32) -> f32 {
+    muro_y + lado * (1.0 - escama)
+}
+
+/// Pinta la letra: un contorno magenta con su halo, para que se lea en negro.
+fn letra(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
+    for (a, b) in contorno_r(lado, cx, base) {
+        v.push(Pieza::Trazo {
+            a,
+            b,
+            grosor: lado * 0.30,
+            color: rgba(R_MAGENTA, alfa * 0.16),
+            redondo: true,
+        });
+        v.push(Pieza::Trazo {
+            a,
+            b,
+            grosor: lado * 0.20,
+            color: rgba(R_MAGENTA, alfa),
+            redondo: true,
+        });
+    }
+}
+
+/// Chispas del golpe: rayos cortos y quebrados, no dibujos animados.
+fn chispas(v: &mut Vec<Pieza>, centro: [f32; 2], lado: f32, fuerza: f32) {
+    let mut h = 0x2545_f491u32;
+    let mut azar = move || {
+        h ^= h << 13;
+        h ^= h >> 17;
+        h ^= h << 5;
+        (h >> 8) as f32 / 16_777_216.0
+    };
+    for i in 0..9 {
+        let ang = i as f32 * std::f32::consts::TAU / 9.0 + (azar() - 0.5) * 0.7;
+        let largo = lado * (0.22 + 0.34 * azar());
+        let mut p = centro;
+        let mut restante = largo;
+        for k in 0..3 {
+            let r = restante * 0.5;
+            restante -= r;
+            let j = (azar() - 0.5) * r * 1.1;
+            let dy = (azar() - 0.45) * r * 0.8;
+            let q = [p[0] + ang.cos() * r + j, p[1] + ang.sin() * r * 0.75 + dy];
+            let ancho = 2.9 * (1.0 - k as f32 / 3.0) + 1.4;
+            v.push(Pieza::Trazo {
+                a: p,
+                b: q,
+                grosor: ancho * 3.0,
+                color: rgba(CHISPA, fuerza * 0.13),
+                redondo: true,
+            });
+            v.push(Pieza::Trazo {
+                a: p,
+                b: q,
+                grosor: ancho,
+                color: rgba(mezcla(CHISPA, [1.0, 1.0, 1.0], 0.55), (fuerza * 1.6).min(1.0)),
+                redondo: true,
+            });
+            p = q;
+        }
+    }
+}
+
+/// Punto del contorno a distancia `d` del principio, para la bolita de luz.
+fn punto_en_contorno(segs: &[([f32; 2], [f32; 2])], d: f32) -> Option<[f32; 2]> {
+    let mut visto = 0.0f32;
+    for (a, b) in segs {
+        let l = largo_de(*a, *b);
+        if d <= visto + l && l > 0.0 {
+            let t = ((d - visto) / l).clamp(0.0, 1.0);
+            return Some([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+        visto += l;
+    }
+    segs.last().map(|(_, b)| *b)
+}
+
+/// El brillo del contorno: una luz que lo recorre entera y despues se queda
+/// encendida. La cabeza es un cometa de discos; asi no hay tramos que se
+/// solapen y el borde no sale rayado.
+fn brillo(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, frente: f32, quieto: f32, alfa: f32) {
+    let segs = contorno_r(lado, cx, base);
+    let total: f32 = segs.iter().map(|(a, b)| largo_de(*a, *b)).sum();
+    // Contorno entero encendido: primero tenue, luego firme.
+    let encendido = quieto * alfa;
+    if encendido > 0.01 {
+        for (a, b) in &segs {
+            v.push(Pieza::Trazo {
+                a: *a,
+                b: *b,
+                grosor: lado * 0.26,
+                color: rgba(R_MAGENTA, encendido * 0.16),
+                redondo: true,
+            });
+            v.push(Pieza::Trazo {
+                a: *a,
+                b: *b,
+                grosor: lado * 0.10,
+                color: rgba(R_CLARO, encendido * 0.80),
+                redondo: true,
+            });
+        }
+    }
+    // Cometa: la cabeza y su cola, de luz a magenta.
+    if quieto < 0.99 {
+        // Discos muy juntos y pequenos: se leen como una estela continua, no
+        // como una fila de bolas.
+        let pasos = 40;
+        let paso = total * 0.018;
+        for i in 0..pasos {
+            let t = i as f32 / pasos as f32;
+            let d = frente - i as f32 * paso;
+            if d < 0.0 {
+                continue;
+            }
+            let Some(p) = punto_en_contorno(&segs, d) else { continue };
+            let k = 1.0 - t;
+            let col = mezcla(R_CLARO, R_MAGENTA, t);
+            v.push(Pieza::Disco {
+                c: p,
+                r: lado * (0.060 * k + 0.014),
+                color: rgba(col, alfa * k.powf(1.2) * 0.32),
+            });
+            v.push(Pieza::Disco {
+                c: p,
+                r: lado * (0.16 * k + 0.03),
+                color: rgba(R_MAGENTA, alfa * k.powf(2.0) * 0.10),
+            });
+        }
+    }
+}
+
+/// La escena del arranque en el instante `t`, con la opacidad general `out`.
+pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
+    let out = out.clamp(0.0, 1.0);
+    let mut v = Vec::new();
+    v.push(Pieza::Recto {
+        r: [0.0, 0.0, w, h],
+        color: rgba([0.0, 0.0, 0.0], out),
+    });
+    if out <= 0.0 {
+        return v;
+    }
+    let lado = (w.min(h) * 0.34).max(90.0);
+    let muro_alto = h * 0.095;
+    let muro_ancho = w * 0.46;
+    let muro_y = h * 0.66;
+    // El golpe sacude la pared un pelo y se apaga en seguida.
+    let u = (t - ARRANQUE_GOLPE).max(0.0);
+    let temblor = if t >= ARRANQUE_GOLPE {
+        3.0 * (u * 42.0).sin() * (-u * 16.0).exp()
+    } else {
+        0.0
+    };
+    let muro_x = (w - muro_ancho) * 0.5 + temblor;
+    v.push(Pieza::Recto {
+        r: [muro_x, muro_y, muro_ancho, muro_alto],
+        color: rgba(PARED, out),
+    });
+    v.push(Pieza::Recto {
+        r: [muro_x, muro_y, muro_ancho, muro_alto * 0.40],
+        color: rgba([0.165, 0.145, 0.19], out),
+    });
+    // Hiladas de ladrillo: una linea entre hiladas y las juntas a tresbolillo.
+    let filas = 3;
+    for i in 1..filas {
+        let y = muro_y + muro_alto * i as f32 / filas as f32;
+        v.push(Pieza::Recto {
+            r: [muro_x, y, muro_ancho, 1.4],
+            color: rgba([0.06, 0.05, 0.08], out * 0.9),
+        });
+    }
+    for i in 0..filas {
+        let juntas = 6 + (i % 2);
+        let y0 = muro_y + muro_alto * i as f32 / filas as f32;
+        let y1 = muro_y + muro_alto * (i + 1) as f32 / filas as f32;
+        for k in 1..juntas {
+            let desfase = if i % 2 == 0 { 0.0 } else { 0.5 };
+            let x = muro_x + muro_ancho * (k as f32 + desfase) / juntas as f32;
+            if x >= muro_x + muro_ancho - 1.0 {
+                continue;
+            }
+            v.push(Pieza::Recto {
+                r: [x, y0 + 1.0, 1.2, (y1 - y0) - 1.0],
+                color: rgba([0.06, 0.05, 0.08], out * 0.8),
+            });
+        }
+    }
+    // Canto de arriba: la linea donde apoya la letra.
+    v.push(Pieza::Recto {
+        r: [muro_x, muro_y - 1.2, muro_ancho, 2.4],
+        color: rgba([0.44, 0.34, 0.48], out),
+    });
+
+    // Caida: la R baja acelerando desde fuera de cuadro y apoya en la pared.
+    let caida = (t / ARRANQUE_GOLPE).clamp(0.0, 1.0);
+    let alto_inicial = h * 0.95;
+    let mut base = muro_y - alto_inicial * (1.0 - caida) * (1.0 - caida);
+    // Rebote corto, cada vez menor, con el pie en el mismo sitio.
+    if t >= ARRANQUE_GOLPE {
+        base -= 22.0 * (u * std::f32::consts::PI / 0.26).sin().abs() * (-4.0 * u).exp();
+    }
+    let cx = w * 0.5;
+
+    letra(&mut v, lado, cx, base, out);
+
+    // Chispas: solo los primeros 0,18 s tras el golpe, encima de la letra
+    // para que se vean (detras quedaban tapadas por la R).
+    if t >= ARRANQUE_GOLPE && u < 0.18 {
+        let k = 1.0 - (u / 0.18).clamp(0.0, 1.0);
+        let parpadeo = 0.65 + 0.35 * (u * 90.0).sin().abs();
+        chispas(&mut v, [cx, muro_y], lado, out * k.powf(1.5) * parpadeo);
+        v.push(Pieza::Disco {
+            c: [cx, muro_y],
+            r: lado * 0.065 * k,
+            color: rgba([0.92, 1.0, 1.0], out * 0.65 * k),
+        });
+    }
+
+
+    // El brillo recorre el contorno despues del rebote y se queda encendido.
+    let giro = 0.90;
+    if t > giro {
+        let recorrido = ((t - giro) / 0.48).clamp(0.0, 1.0);
+        let segs = contorno_r(lado, cx, base);
+        let total: f32 = segs.iter().map(|(a, b)| largo_de(*a, *b)).sum();
+        let frente = if recorrido < 1.0 {
+            recorrido * total * 1.20
+        } else {
+            total * 3.0
+        };
+        let quieto = ((t - (giro + 0.48)) / 0.12).clamp(0.0, 1.0);
+        brillo(&mut v, lado, cx, base, frente, quieto, out);
+    }
+    v
+}
+
+// ------------------------------------------------- arranque: modo captura PNG
+
+/// Rasteriza las piezas a RGBA con supermuestreo, para que los bordes no
+/// queden escalonados.
+pub fn rasteriza(piezas: &[Pieza], w: u32, h: u32) -> Vec<u8> {
+    let ss = 2usize;
+    let (aw, ah) = (w as usize * ss, h as usize * ss);
+    let mut px = vec![[0.0f32; 4]; aw * ah];
+    let mut pinta = |x: usize, y: usize, c: [f32; 4], cov: f32| {
+        if x >= aw || y >= ah || cov <= 0.0 {
+            return;
+        }
+        let d = &mut px[y * aw + x];
+        let a = c[3] * cov;
+        d[0] = c[0] * a + d[0] * (1.0 - a);
+        d[1] = c[1] * a + d[1] * (1.0 - a);
+        d[2] = c[2] * a + d[2] * (1.0 - a);
+        d[3] = a + d[3] * (1.0 - a);
+    };
+    for p in piezas {
+        match *p {
+            Pieza::Recto { r, color } => {
+                let c = [
+                    color[0] as f32 / 255.0,
+                    color[1] as f32 / 255.0,
+                    color[2] as f32 / 255.0,
+                    color[3] as f32 / 255.0,
+                ];
+                let x0 = (r[0] * ss as f32).floor().max(0.0) as usize;
+                let y0 = (r[1] * ss as f32).floor().max(0.0) as usize;
+                let x1 = ((r[0] + r[2]) * ss as f32).ceil().max(0.0) as usize;
+                let y1 = ((r[1] + r[3]) * ss as f32).ceil().max(0.0) as usize;
+                for y in y0..y1.min(ah) {
+                    for x in x0..x1.min(aw) {
+                        // Cobertura analitica del rectangulo en este pixel.
+                        let cx = (x as f32 + 0.5) / ss as f32;
+                        let cy = (y as f32 + 0.5) / ss as f32;
+                        let cov = (r[2].min(cx - (r[0] - 0.5 / ss as f32)).max(0.0)).min(1.0);
+                        let cov = cov.min((r[3].min(cy - (r[1] - 0.5 / ss as f32))).max(0.0).min(1.0));
+                        pinta(x, y, c, cov);
+                    }
+                }
+            }
+            Pieza::Disco { c, r, color } => {
+                let col = [
+                    color[0] as f32 / 255.0,
+                    color[1] as f32 / 255.0,
+                    color[2] as f32 / 255.0,
+                    color[3] as f32 / 255.0,
+                ];
+                let x0 = ((c[0] - r - 1.0) * ss as f32).floor().max(0.0) as usize;
+                let y0 = ((c[1] - r - 1.0) * ss as f32).floor().max(0.0) as usize;
+                let x1 = ((c[0] + r + 1.0) * ss as f32).ceil().max(0.0) as usize;
+                let y1 = ((c[1] + r + 1.0) * ss as f32).ceil().max(0.0) as usize;
+                for y in y0..y1.min(ah) {
+                    for x in x0..x1.min(aw) {
+                        let dx = (x as f32 + 0.5) / ss as f32 - c[0];
+                        let dy = (y as f32 + 0.5) / ss as f32 - c[1];
+                        let d = (dx * dx + dy * dy).sqrt();
+                        let cov = (r - d + 0.5).clamp(0.0, 1.0);
+                        pinta(x, y, col, cov);
+                    }
+                }
+            }
+            Pieza::Trazo { a, b, grosor, color, redondo } => {
+                let col = [
+                    color[0] as f32 / 255.0,
+                    color[1] as f32 / 255.0,
+                    color[2] as f32 / 255.0,
+                    color[3] as f32 / 255.0,
+                ];
+                let r = grosor * 0.5;
+                let x0 = ((a[0].min(b[0]) - r - 1.0) * ss as f32).floor().max(0.0) as usize;
+                let y0 = ((a[1].min(b[1]) - r - 1.0) * ss as f32).floor().max(0.0) as usize;
+                let x1 = ((a[0].max(b[0]) + r + 1.0) * ss as f32).ceil().max(0.0) as usize;
+                let y1 = ((a[1].max(b[1]) + r + 1.0) * ss as f32).ceil().max(0.0) as usize;
+                let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
+                let l2 = (vx * vx + vy * vy).max(0.0001);
+                for y in y0..y1.min(ah) {
+                    for x in x0..x1.min(aw) {
+                        let qx = (x as f32 + 0.5) / ss as f32;
+                        let qy = (y as f32 + 0.5) / ss as f32;
+                        let t = ((qx - a[0]) * vx + (qy - a[1]) * vy) / l2;
+                        let px_ = a[0] + vx * t.clamp(0.0, 1.0);
+                        let py_ = a[1] + vy * t.clamp(0.0, 1.0);
+                        let d = ((qx - px_).powi(2) + (qy - py_).powi(2)).sqrt();
+                        let cov = if redondo || (t > 0.0 && t < 1.0) {
+                            (r - d + 0.5).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        pinta(x, y, col, cov);
+                    }
+                }
+            }
+        }
+    }
+    // Baja de 2x a 1x promediando, y pasa a bytes.
+    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let mut acc = [0.0f32; 4];
+            for dy in 0..ss {
+                for dx in 0..ss {
+                    let p = px[(y * ss + dy) * aw + x * ss + dx];
+                    for i in 0..4 {
+                        acc[i] += p[i];
+                    }
+                }
+            }
+            let n = (ss * ss) as f32;
+            let o = (y * w as usize + x) * 4;
+            // El fondo es negro solido: el PNG va opaco.
+            for i in 0..3 {
+                let v = (acc[i] / n).clamp(0.0, 1.0);
+                out[o + i] = (v * 255.0).round() as u8;
+            }
+            out[o + 3] = 255;
+        }
+    }
+    out
+}
+
+fn guardar_png(ruta: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
+    if let Some(dir) = ruta.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let f = std::fs::File::create(ruta).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+    wr.write_image_data(rgba).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Modo captura: escribe el arranque a PNG, sin abrir ventana.
+///   RUSTIUM_ARRANQUE_PNG=<carpeta>   [RUSTIUM_ARRANQUE_T=0.3,0.46,...]
+pub fn arranque_a_png(dir: &str, w: u32, h: u32) -> Result<(), String> {
+    let tiempos: Vec<f32> = std::env::var("RUSTIUM_ARRANQUE_T")
+        .map(|v| v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect())
+        .unwrap_or_else(|_| vec![0.30, 0.46, 0.62, 1.12, 1.62, 1.98]);
+    for (i, t) in tiempos.iter().enumerate() {
+        let out = if *t >= ARRANQUE_TOTAL - 0.22 {
+            ((ARRANQUE_TOTAL - *t) / 0.22).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let piezas = escena_arranque(*t, out, w as f32, h as f32);
+        let px = rasteriza(&piezas, w, h);
+        let ruta = std::path::Path::new(dir).join(format!("arranque_{}_t{:04.2}.png", i + 1, t));
+        guardar_png(&ruta, w, h, &px)?;
+        println!("ARRANQUE {} -> {}", t, ruta.display());
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------------- UI
 
 mod ui {
@@ -6203,6 +6668,10 @@ mod ui {
     }
 
     pub fn gui(opts: Options) -> R<()> {
+        // Modo captura del arranque: escribe los PNG y sale sin abrir ventana.
+        if let Ok(dir) = std::env::var("RUSTIUM_ARRANQUE_PNG") {
+            return arranque_a_png(&dir, 1120, 680);
+        }
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title(format!("{NAME} {}", env!("CARGO_PKG_VERSION")))
@@ -6501,6 +6970,8 @@ mod ui {
         foto_err: Option<String>,
         /// When the window opened, for the intro animation.
         t0: std::time::Instant,
+        /// Cuando el jugador salta el arranque con un clic o una tecla.
+        saltado: Option<std::time::Instant>,
         /// Set on the first drawn frame, when the window is allowed to show.
         revealed: bool,
     }
@@ -6650,69 +7121,88 @@ mod ui {
                 shown_tab: Tab::Home,
                 panel_text: "",
                 t0: std::time::Instant::now(),
+                saltado: None,
                 revealed: false,
             }
         }
 
-        /// Opening: black, the Rustium R drops in from above, bounces to a stop
-        /// in the centre, then the letter and the black dissolve together.
-        fn splash(&self, ctx: &egui::Context) {
+        /// Arranque: la R cae sobre una pared, choca, rebota, suelta chispas y
+        /// el brillo recorre su contorno. Un clic o una tecla lo saltan.
+        fn splash(&mut self, ctx: &egui::Context) {
             if std::env::var("RUSTIUM_NOSPLASH").is_ok() {
                 return;
             }
-            // The letter reaches the centre by DROP, bounces until HOLD and by
-            // TOTAL the black and the letter have both gone.
-            const DROP: f32 = 0.46;
-            const HOLD: f32 = 1.70;
-            const TOTAL: f32 = 2.15;
             let e = self.t0.elapsed().as_secs_f32();
-            if e >= TOTAL {
+            // Una tecla cualquiera también lo salta.
+            if self.saltado.is_none() && e < ARRANQUE_TOTAL {
+                let tecla = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. }))
+                });
+                if tecla {
+                    self.saltado = Some(std::time::Instant::now());
+                }
+            }
+            // Al saltar, el negro se va en 0,16 s en vez de cortarse en seco.
+            let out = if let Some(s) = self.saltado {
+                1.0 - (s.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0)
+            } else if e < ARRANQUE_TOTAL - 0.20 {
+                1.0
+            } else {
+                ((ARRANQUE_TOTAL - e) / 0.20).clamp(0.0, 1.0)
+            };
+            if out <= 0.0 {
                 return;
             }
             ctx.request_repaint();
-            let rect = ctx.screen_rect();
-            let p = ctx.layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::new("splash"),
-            ));
-            // One curve drives the black and the letter, so they leave together.
-            let out = if e < HOLD {
-                1.0
-            } else {
-                1.0 - smooth_step((e - HOLD) / (TOTAL - HOLD))
-            };
-            p.rect_filled(
-                rect,
-                0.0,
-                Color32::from_rgba_unmultiplied(0, 0, 0, (255.0 * out).round() as u8),
-            );
-            // The letter keeps its size and falls in from above; after touching
-            // the centre it rebounds a few times with a decaying arc.
-            let size = 176.0;
-            let appear = (e / 0.14).clamp(0.0, 1.0);
-            let alpha = (255.0 * appear * out).round() as u8;
-            if alpha == 0 {
-                return;
+            let pantalla = ctx.screen_rect();
+            let r = egui::Area::new(egui::Id::new("arranque"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pantalla.min)
+                .show(ctx, |ui| {
+                    let (zona, resp) =
+                        ui.allocate_exact_size(pantalla.size(), egui::Sense::click());
+                    let p = ui.painter();
+                    let col = |c: [u8; 4]| {
+                        Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+                    };
+                    for pieza in escena_arranque(e.min(ARRANQUE_TOTAL), out, zona.width(), zona.height()) {
+                        match pieza {
+                            Pieza::Recto { r, color } => {
+                                p.rect_filled(
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(zona.left() + r[0], zona.top() + r[1]),
+                                        egui::vec2(r[2].max(0.0), r[3].max(0.0)),
+                                    ),
+                                    0.0,
+                                    col(color),
+                                );
+                            }
+                            Pieza::Trazo { a, b, grosor, color, redondo } => {
+                                let a = egui::pos2(zona.left() + a[0], zona.top() + a[1]);
+                                let b = egui::pos2(zona.left() + b[0], zona.top() + b[1]);
+                                p.line_segment([a, b], egui::Stroke::new(grosor, col(color)));
+                                if redondo {
+                                    // Extremos redondos, como la capsula del modo captura.
+                                    p.circle_filled(a, grosor * 0.5, col(color));
+                                    p.circle_filled(b, grosor * 0.5, col(color));
+                                }
+                            }
+                            Pieza::Disco { c, r, color } => {
+                                p.circle_filled(
+                                    egui::pos2(zona.left() + c[0], zona.top() + c[1]),
+                                    r,
+                                    col(color),
+                                );
+                            }
+                        }
+                    }
+                    resp.clicked()
+                });
+            if r.inner {
+                self.saltado = Some(std::time::Instant::now());
             }
-            let fall = (e / DROP).clamp(0.0, 1.0);
-            let drop = fall * fall;
-            let bounce = logo_bounce(e - DROP);
-            let from = rect.height() * 0.55 + size;
-            let center = rect.center() + egui::vec2(0.0, -from * (1.0 - drop) - bounce);
-            let tint = |a: u8| {
-                Color32::from_rgba_unmultiplied(MAGENTA.r(), MAGENTA.g(), MAGENTA.b(), a)
-            };
-            // A soft magenta halo that follows the letter down.
-            for (i, base) in [9u8, 7, 5].iter().enumerate() {
-                let a = (*base as f32 * appear * out).round() as u8;
-                if a > 0 {
-                    p.circle_filled(center, size * (0.86 - i as f32 * 0.16), tint(a));
-                }
-            }
-            // Lay the glyph out with the faded colour: egui uses the galley's
-            // own colour, so an opaque glyph would survive the fade and pop out.
-            let g = p.layout_no_wrap("R".to_owned(), pixel(ctx, size), tint(alpha));
-            p.galley(center - g.size() * 0.5, g, tint(alpha));
         }
 
         fn refresh(&mut self) {
