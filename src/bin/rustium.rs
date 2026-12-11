@@ -4753,13 +4753,15 @@ enum Pieza {
 
 /// Segundos que dura el arranque entero.
 const ARRANQUE_TOTAL: f32 = 2.0;
-/// Momento del golpe contra la pared.
+/// Momento del golpe contra el borde de abajo de la ventana.
 const ARRANQUE_GOLPE: f32 = 0.44;
+/// Inicio del barrido de luz y lo que tarda en cruzar la letra.
+const BARRIDO_INICIO: f32 = 0.95;
+const BARRIDO_DURACION: f32 = 0.50;
 
 pub const R_MAGENTA: [f32; 3] = [1.0, 0.239, 0.573];
 pub const R_CLARO: [f32; 3] = [1.0, 0.93, 0.97];
 pub const CHISPA: [f32; 3] = [0.66, 0.92, 1.0];
-const PARED: [f32; 3] = [0.13, 0.115, 0.155];
 
 pub fn rgba(c: [f32; 3], a: f32) -> [u8; 4] {
     let f = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -4778,10 +4780,6 @@ fn mezcla(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
         a[1] + (b[1] - a[1]) * t,
         a[2] + (b[2] - a[2]) * t,
     ]
-}
-
-fn largo_de(a: [f32; 2], b: [f32; 2]) -> f32 {
-    ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
 }
 
 /// Glifo R de PressStart2P, la fuente del wordmark "RUSTIUM": 7x7 pixeles,
@@ -4814,33 +4812,6 @@ fn rejilla_r(lado: f32, cx: f32, base: f32) -> (f32, f32, f32) {
     (cell, x0, y0)
 }
 
-/// Recorrido del brillo por la R, en celdas: sube por el palo, cruza arriba,
-/// baja por el arco, vuelve por el travesano y baja por la pata.
-const R_RECORRIDO: [[f32; 2]; 10] = [
-    [0.5, 6.5],
-    [0.5, 0.5],
-    [5.5, 0.5],
-    [6.5, 1.5],
-    [6.5, 3.5],
-    [5.5, 4.5],
-    [1.5, 4.5],
-    [3.5, 4.5],
-    [3.5, 5.5],
-    [5.5, 6.5],
-];
-
-fn recorrido_r(lado: f32, cx: f32, base: f32) -> Vec<([f32; 2], [f32; 2])> {
-    let (cell, x0, y0) = rejilla_r(lado, cx, base);
-    let p = |q: [f32; 2]| -> [f32; 2] { [x0 + q[0] * cell, y0 + q[1] * cell] };
-    R_RECORRIDO
-        .windows(2)
-        .map(|w| (p(w[0]), p(w[1])))
-        .collect()
-}
-
-fn base_r(muro_y: f32, lado: f32, escama: f32) -> f32 {
-    muro_y + lado * (1.0 - escama)
-}
 
 /// Pinta la letra con la rejilla del glifo: halo de una celda y el glifo
 /// magenta encima, todo en cuadros opacos.
@@ -4878,41 +4849,6 @@ fn letra(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
     }
 }
 
-/// La letra encendida: el mismo glifo, con borde ciruela y nucleo claro.
-fn letra_lit(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
-    let (cell, x0, y0) = rejilla_r(lado, cx, base);
-    let claro = mezcla(R_MAGENTA, R_CLARO, 0.80);
-    for gy in -1..=7 {
-        for gx in -1..=7 {
-            if r_pixel(gx, gy) {
-                continue;
-            }
-            let vecino = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                .iter()
-                .any(|(dx, dy)| r_pixel(gx + dx, gy + dy));
-            if vecino {
-                v.push(Pieza::Pixel {
-                    x: x0 + gx as f32 * cell,
-                    y: y0 + gy as f32 * cell,
-                    lado: cell,
-                    color: rgba([0.50, 0.09, 0.26], alfa),
-                });
-            }
-        }
-    }
-    for gy in 0..7 {
-        for gx in 0..7 {
-            if r_pixel(gx, gy) {
-                v.push(Pieza::Pixel {
-                    x: x0 + gx as f32 * cell,
-                    y: y0 + gy as f32 * cell,
-                    lado: cell,
-                    color: rgba(claro, alfa),
-                });
-            }
-        }
-    }
-}
 
 /// Chispas del golpe: rayos cortos y quebrados, no dibujos animados.
 fn chispas(v: &mut Vec<Pieza>, centro: [f32; 2], lado: f32, fuerza: f32) {
@@ -4954,54 +4890,78 @@ fn chispas(v: &mut Vec<Pieza>, centro: [f32; 2], lado: f32, fuerza: f32) {
     }
 }
 
-/// Punto del contorno a distancia `d` del principio, para la bolita de luz.
-fn punto_en_contorno(segs: &[([f32; 2], [f32; 2])], d: f32) -> Option<[f32; 2]> {
-    let mut visto = 0.0f32;
-    for (a, b) in segs {
-        let l = largo_de(*a, *b);
-        if d <= visto + l && l > 0.0 {
-            let t = ((d - visto) / l).clamp(0.0, 1.0);
-            return Some([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-        }
-        visto += l;
-    }
-    segs.last().map(|(_, b)| *b)
-}
-
-/// El brillo recorre la letra celda a celda, sobre la misma rejilla del glifo:
-/// una cabeza clara y una cola que pasa a magenta. Todo opaco, asi que las
-/// celdas que se solapan no suman alfa ni dejan bolitas.
-fn brillo(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, frente: f32, quieto: f32, alfa: f32) {
-    if quieto >= 0.99 {
-        return;
-    }
+/// Barrido de luz: una franja vertical cruza la letra de izquierda a derecha
+/// y deja encendidas las celdas que ya ha pasado. La cabeza de la franja es
+/// blanca y la franja se pinta encima de la letra, como un reflejo recto.
+fn barrido(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, avance: f32, alfa: f32) {
     let (cell, x0, y0) = rejilla_r(lado, cx, base);
-    let segs = recorrido_r(lado, cx, base);
-    let total: f32 = segs.iter().map(|(a, b)| largo_de(*a, *b)).sum();
-    let pasos = 48;
-    let cola = total * 0.42;
-    let paso = cola / pasos as f32;
-    for i in 0..pasos {
-        let t = i as f32 / pasos as f32;
-        let d = frente - i as f32 * paso;
-        if d <= 0.0 {
-            continue;
+    let ancho = cell * 7.0;
+    let avance = avance.clamp(0.0, 1.0);
+    let frente = x0 + ancho * avance;
+    // Al final del barrido no queda franja: la letra ya esta entera encendida.
+    let banda = if avance >= 1.0 { 0.0 } else { ancho * 0.11 };
+    let lit = mezcla(R_MAGENTA, R_CLARO, 0.80);
+    // El halo de la letra solo se enciende en la parte ya barrida, asi que
+    // crece con la franja y no aparece de golpe al terminar.
+    for gy in -1..=7 {
+        for gx in -1..=7 {
+            if r_pixel(gx, gy) {
+                continue;
+            }
+            let vecino = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                .iter()
+                .any(|(dx, dy)| r_pixel(gx + dx, gy + dy));
+            if !vecino {
+                continue;
+            }
+            let centro = x0 + gx as f32 * cell + cell * 0.5;
+            if centro > frente {
+                continue;
+            }
+            v.push(Pieza::Pixel {
+                x: x0 + gx as f32 * cell,
+                y: y0 + gy as f32 * cell,
+                lado: cell,
+                color: rgba([0.50, 0.09, 0.26], alfa),
+            });
         }
-        let Some(p) = punto_en_contorno(&segs, d) else {
-            continue;
-        };
-        let gx = ((p[0] - x0) / cell).floor();
-        let gy = ((p[1] - y0) / cell).floor();
-        if !r_pixel(gx as i32, gy as i32) {
-            continue;
+    }
+    for gy in 0..7 {
+        for gx in 0..7 {
+            if !r_pixel(gx, gy) {
+                continue;
+            }
+            let px = x0 + gx as f32 * cell;
+            let centro = px + cell * 0.5;
+            if centro > frente {
+                continue;
+            }
+            let d = frente - centro;
+            let col = if banda > 0.0 && d < banda {
+                mezcla(lit, [1.0, 1.0, 1.0], 0.85 * (1.0 - d / banda).powf(0.7))
+            } else {
+                lit
+            };
+            v.push(Pieza::Pixel {
+                x: px,
+                y: y0 + gy as f32 * cell,
+                lado: cell,
+                color: rgba(col, alfa),
+            });
         }
-        let col = mezcla(R_CLARO, R_MAGENTA, t.powf(0.8));
-        v.push(Pieza::Pixel {
-            x: x0 + gx * cell,
-            y: y0 + gy * cell,
-            lado: cell,
-            color: rgba(col, alfa),
-        });
+    }
+    // La franja de luz encima: varias capas cada vez mas juntas y tenues.
+    if banda > 0.0 {
+        let alto = lado + cell * 0.8;
+        let arriba = y0 - cell * 0.4;
+        for i in 0..6 {
+            let t = i as f32 / 5.0;
+            let ancho_b = banda * (1.0 - t) * 2.2 + cell * 0.12;
+            v.push(Pieza::Recto {
+                r: [frente - ancho_b * 0.5, arriba, ancho_b, alto],
+                color: rgba([1.0, 0.62, 0.80], alfa * 0.11 * (1.0 - t)),
+            });
+        }
     }
 }
 
@@ -5017,107 +4977,54 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
         return v;
     }
     let lado = (w.min(h) * 0.34).max(90.0);
-    let muro_alto = h * 0.095;
-    let muro_ancho = w * 0.46;
-    let muro_y = h * 0.66;
-    // El golpe sacude la pared un pelo y se apaga en seguida.
+    // El golpe sacude la letra un pelo y se apaga en seguida.
     let u = (t - ARRANQUE_GOLPE).max(0.0);
     let temblor = if t >= ARRANQUE_GOLPE {
         3.0 * (u * 42.0).sin() * (-u * 16.0).exp()
     } else {
         0.0
     };
-    let muro_x = (w - muro_ancho) * 0.5 + temblor;
-    v.push(Pieza::Recto {
-        r: [muro_x, muro_y, muro_ancho, muro_alto],
-        color: rgba(PARED, out),
-    });
-    v.push(Pieza::Recto {
-        r: [muro_x, muro_y, muro_ancho, muro_alto * 0.40],
-        color: rgba([0.165, 0.145, 0.19], out),
-    });
-    // Hiladas de ladrillo: una linea entre hiladas y las juntas a tresbolillo.
-    let filas = 3;
-    for i in 1..filas {
-        let y = muro_y + muro_alto * i as f32 / filas as f32;
-        v.push(Pieza::Recto {
-            r: [muro_x, y, muro_ancho, 1.4],
-            color: rgba([0.06, 0.05, 0.08], out * 0.9),
-        });
-    }
-    for i in 0..filas {
-        let juntas = 6 + (i % 2);
-        let y0 = muro_y + muro_alto * i as f32 / filas as f32;
-        let y1 = muro_y + muro_alto * (i + 1) as f32 / filas as f32;
-        for k in 1..juntas {
-            let desfase = if i % 2 == 0 { 0.0 } else { 0.5 };
-            let x = muro_x + muro_ancho * (k as f32 + desfase) / juntas as f32;
-            if x >= muro_x + muro_ancho - 1.0 {
-                continue;
-            }
-            v.push(Pieza::Recto {
-                r: [x, y0 + 1.0, 1.2, (y1 - y0) - 1.0],
-                color: rgba([0.06, 0.05, 0.08], out * 0.8),
-            });
-        }
-    }
-    // Canto de arriba: la linea donde apoya la letra.
-    v.push(Pieza::Recto {
-        r: [muro_x, muro_y - 1.2, muro_ancho, 2.4],
-        color: rgba([0.44, 0.34, 0.48], out),
-    });
 
-    // Caida: la R baja acelerando desde fuera de cuadro y apoya en la pared.
+    // Caida: la R baja acelerando desde fuera de cuadro y choca con el borde
+    // de abajo de la ventana. No hay muro: la pantalla entera es la pared.
     let caida = (t / ARRANQUE_GOLPE).clamp(0.0, 1.0);
     let alto_inicial = h * 0.95;
-    // La letra es de cuadros: su fila de abajo apoya justo en el canto.
-    let mut base = muro_y - 1.0 - alto_inicial * (1.0 - caida) * (1.0 - caida);
+    let borde = h - 1.0;
+    // La letra es de cuadros: su fila de abajo apoya justo en el borde.
+    let mut base = borde - alto_inicial * (1.0 - caida) * (1.0 - caida);
     // Rebote corto, cada vez menor, con el pie en el mismo sitio.
     if t >= ARRANQUE_GOLPE {
-        // Un solo rebote: sube y vuelve al canto. No repica.
+        // Un solo rebote: sube y vuelve al borde. No repica.
         let dur = 0.34;
         if u < dur {
             base -= 26.0 * (u * std::f32::consts::PI / dur).sin();
         }
     }
-    let cx = w * 0.5;
+    // El temblor se redondea para no romper la rejilla de pixeles.
+    let cx = w * 0.5 + temblor.round();
 
     letra(&mut v, lado, cx, base, out);
-
-    // Encendido del neon: la letra se enciende entera justo al acabar el
-    // cometa, en 0,12 s y sin parpadeo.
-    let giro = 0.90;
-    let quieto = ((t - (giro + 0.48)) / 0.12).clamp(0.0, 1.0);
-    if quieto > 0.0 {
-        letra_lit(&mut v, lado, cx, base, out * quieto);
-    }
 
     // Chispas: solo los primeros 0,18 s tras el golpe, encima de la letra
     // para que se vean (detras quedaban tapadas por la R).
     if t >= ARRANQUE_GOLPE && u < 0.18 {
         let k = 1.0 - (u / 0.18).clamp(0.0, 1.0);
         let parpadeo = 0.65 + 0.35 * (u * 90.0).sin().abs();
-        chispas(&mut v, [cx, muro_y], lado, out * k.powf(1.5) * parpadeo);
+        chispas(&mut v, [cx, borde], lado, out * k.powf(1.5) * parpadeo);
         v.push(Pieza::Disco {
-            c: [cx, muro_y],
+            c: [cx, borde],
             r: lado * 0.065 * k,
             color: rgba([0.92, 1.0, 1.0], out * 0.65 * k),
         });
     }
 
 
-    // El brillo recorre el contorno despues del rebote.
-    if t > giro {
-        let recorrido = ((t - giro) / 0.48).clamp(0.0, 1.0);
-        let segs = recorrido_r(lado, cx, base);
-        let total: f32 = segs.iter().map(|(a, b)| largo_de(*a, *b)).sum();
-        let frente = if recorrido < 1.0 {
-            recorrido * total * 1.20
-        } else {
-            total * 3.0
-        };
-        let quieto = ((t - (giro + 0.48)) / 0.12).clamp(0.0, 1.0);
-        brillo(&mut v, lado, cx, base, frente, quieto, out);
+    // Barrido de luz: una franja recta cruza la letra de izquierda a derecha
+    // y deja encendido lo que ya ha pasado. Luego el neon queda fijo hasta
+    // que la cortina se desvanece.
+    if t > BARRIDO_INICIO {
+        let avance = ((t - BARRIDO_INICIO) / BARRIDO_DURACION).clamp(0.0, 1.0);
+        barrido(&mut v, lado, cx, base, avance, out);
     }
     v
 }
