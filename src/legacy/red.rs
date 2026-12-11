@@ -130,7 +130,9 @@ impl Sesion {
                         *n += 1;
                         id
                     };
-                    let Ok(escritura) = flujo.try_clone() else { continue };
+                    // El socket aceptado es el de escritura; el de lectura es el
+                    // duplicado. Asi no queda ningun duplicado suelto que cerrar.
+                    let escritura = flujo;
                     let par = Arc::new(Par {
                         id,
                         nombre: nombre.clone(),
@@ -179,14 +181,15 @@ impl Sesion {
                     let tx = tx.clone();
                     let pares = pares.clone();
                     std::thread::spawn(move || {
+                        let mut fin = "eof".to_string();
                         for linea in lector.lines() {
-                            let Ok(linea) = linea else {
-                                if std::env::var_os("RD_RED_DEBUG").is_some() {
+                            let linea = match linea {
+                                Ok(l) => l,
+                                Err(e) => {
+                                    fin = format!("error {e}");
+                                    break;
                                 }
-                                break
                             };
-                            if std::env::var_os("RD_RED_DEBUG").is_some() {
-                            }
                             match leer_linea(&linea) {
                                 Some(Linea::Mueve(j)) => {
                                     difundir(&pares, par.id, &linea, false);
@@ -200,8 +203,7 @@ impl Sesion {
                                 _ => {}
                             }
                         }
-                        if std::env::var_os("RD_RED_DEBUG").is_some() {
-                        }
+                        remsg(format!("anfitrion: fin del lector de {} ({fin})", par.id));
                         quitar(&pares, par.id);
                         let _ = tx.send(Evento::Sale(par.id));
                     });
@@ -227,9 +229,15 @@ impl Sesion {
         let flujo = TcpStream::connect(destino).map_err(|e| format!("no puedo conectar a {destino}: {e}"))?;
         let _ = flujo.set_nodelay(true);
         let nombre = limpiar_nombre(nombre);
-        let mut escritura = flujo.try_clone().map_err(|e| e.to_string())?;
+        // El socket conectado escribe; el de lectura es su duplicado. Antes se
+        // duplicaban los dos y se soltaba el original, y en Windows ese cierre
+        // con datos pendientes mandaba un RST que tiraba la partida.
+        let mut escritura = flujo;
+        escritura
+            .set_nodelay(true)
+            .map_err(|e| e.to_string())?;
         writeln!(escritura, "HOLA {nombre}").map_err(|e| e.to_string())?;
-        let mut lector = BufReader::new(flujo.try_clone().map_err(|e| e.to_string())?);
+        let mut lector = BufReader::new(escritura.try_clone().map_err(|e| e.to_string())?);
         // TU <id>
         let mut linea = String::new();
         lector.read_line(&mut linea).map_err(|e| e.to_string())?;
@@ -269,18 +277,15 @@ impl Sesion {
             let tx = tx.clone();
             let salida = salida.clone();
             std::thread::spawn(move || {
+                let mut fin = "eof".to_string();
                 for linea in lector.lines() {
-                    let Ok(linea) = linea else {
-                        if std::env::var_os("RD_RED_DEBUG").is_some() {
+                    let linea = match linea {
+                        Ok(l) => l,
+                        Err(e) => {
+                            fin = format!("error {e}");
+                            break;
                         }
-                        break
                     };
-                    if std::env::var_os("RD_RED_DEBUG").is_some() {
-                        let ms = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis())
-                            .unwrap_or(0);
-                    }
                     match leer_linea(&linea) {
                         Some(Linea::Entra(j)) => {
                             let _ = tx.send(Evento::Entra(j));
@@ -295,12 +300,7 @@ impl Sesion {
                         _ => {}
                     }
                 }
-                if std::env::var_os("RD_RED_DEBUG").is_some() {
-                    let ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                }
+                remsg(format!("cliente: fin del lector ({fin})"));
                 // Si el anfitrion cierra, el cliente se queda sin partida pero
                 // el juego sigue: no hay error que enseñar.
                 drop(salida);
@@ -356,8 +356,10 @@ impl Sesion {
                         continue;
                     }
                     let mut w = p.escritura.lock().unwrap();
-                    let _ = w.write_all(bytes.as_bytes());
-                    let _ = w.flush();
+                    let r = w.write_all(bytes.as_bytes()).and_then(|_| w.flush());
+                    if let Err(e) = r {
+                        remsg(format!("anfitrion: no pude escribir a {}: {e}", p.id));
+                    }
                 }
             }
         }
@@ -382,8 +384,7 @@ impl Drop for Sesion {
     /// Al cerrar el juego se suelta el socket: si no, el hilo que lee sigue
     /// vivo con su copia y el otro lado nunca ve la desconexion.
     fn drop(&mut self) {
-        if std::env::var_os("RD_RED_DEBUG").is_some() {
-        }
+        remsg(format!("drop de la sesion {:?} id={}", self.rol, self.id));
         let apagar = |flujo: &Mutex<TcpStream>| {
             if let Ok(s) = flujo.lock() {
                 let _ = s.shutdown(std::net::Shutdown::Both);
@@ -397,6 +398,16 @@ impl Drop for Sesion {
                 apagar(&p.escritura);
             }
         }
+    }
+}
+
+fn remsg(txt: String) {
+    if std::env::var_os("RD_RED_DEBUG").is_some() {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        eprintln!("RED {ms} {txt}");
     }
 }
 
@@ -530,8 +541,9 @@ fn difundir(pares: &Arc<Mutex<Vec<Arc<Par>>>>, de: u32, linea: &str, incluir: bo
             continue;
         }
         let mut w = p.escritura.lock().unwrap();
-        let _ = writeln!(w, "{linea}");
-        let _ = w.flush();
+        if let Err(e) = writeln!(w, "{linea}").and_then(|_| w.flush()) {
+            remsg(format!("anfitrion: fallo al pasar a {}: {e}", p.id));
+        }
     }
 }
 

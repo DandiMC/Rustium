@@ -821,6 +821,22 @@ fn paleta_027() -> Vec<u8> {
     v
 }
 
+/// RD_TECLA: nombre de tecla del arnes ("R", "space", "tab", "enter", "escape").
+fn tecla_de(s: &str) -> Option<Key> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    match t.to_ascii_lowercase().as_str() {
+        "space" | "espacio" => Some(Key::Named(NamedKey::Space)),
+        "tab" => Some(Key::Named(NamedKey::Tab)),
+        "enter" | "intro" => Some(Key::Named(NamedKey::Enter)),
+        "escape" | "esc" => Some(Key::Named(NamedKey::Escape)),
+        "f5" => Some(Key::Named(NamedKey::F5)),
+        otra => Some(Key::Character(otra.into())),
+    }
+}
+
 /// Paleta de 0.28-0.30 creativo: la de 0.27 mas la obsidiana (id 49). El jar la
 /// lista en la pantalla "Select block" con el resto de bloques.
 fn paleta_tardia() -> Vec<u8> {
@@ -1431,11 +1447,20 @@ pub struct App {
     red_t: f32,
     /// Ya se intento abrir/entrar una vez: no se repite en cada `resumed`.
     red_probado: bool,
-    /// RD_CAPTURA: ruta del PNG y segundos de espera antes de sacarlo.
-    captura_ruta: Option<String>,
-    captura_seg: f32,
+    /// RD_CAPTURA: lista de PNG con sus segundos (ver `capturas`).
     captura_t: f32,
     captura_pedida: bool,
+    /// RD_CAPTURA admite varias rutas separadas por comas: (segundos, ruta).
+    capturas: Vec<(f32, String)>,
+    captura_i: usize,
+    /// RD_BARRA: la barra ya se lleno (arnes).
+    barra_puesta: bool,
+    /// RD_TECLA: tecla del arnes con su segundo, tratada como la del teclado.
+    tecla_arnes: Option<(Key, f32)>,
+    tecla_hecha: bool,
+    /// Cuanto se mantiene pulsada RD_TECLA, como una tecla de verdad.
+    tecla_dur: f32,
+    tecla_soltada: bool,
     salir: bool,
     /// Rayo del reinicio (1 a 0 en medio segundo).
     rayo_t: f32,
@@ -1886,14 +1911,49 @@ impl App {
             otros: Vec::new(),
             red_t: 0.0,
             red_probado: false,
-            captura_ruta: std::env::var("RD_CAPTURA").ok().filter(|v| !v.trim().is_empty()),
-            captura_seg: std::env::var("RD_CAPTURA_SEGUNDOS")
+            captura_t: 0.0,
+            captura_pedida: false,
+            capturas: {
+                let rutas: Vec<String> = std::env::var("RD_CAPTURA")
+                    .map(|v| {
+                        v.split(',')
+                            .map(|x| x.trim().to_string())
+                            .filter(|x| !x.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let segs: Vec<f32> = std::env::var("RD_CAPTURA_SEGUNDOS")
+                    .map(|v| {
+                        v.split(',')
+                            .filter_map(|x| x.trim().parse::<f32>().ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                rutas
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, r)| (segs.get(i).copied().unwrap_or(3.0), r))
+                    .collect()
+            },
+            captura_i: 0,
+            tecla_arnes: std::env::var("RD_TECLA")
+                .ok()
+                .and_then(|v| tecla_de(&v))
+                .map(|k| {
+                    let seg = std::env::var("RD_TECLA_SEG")
+                        .ok()
+                        .and_then(|v| v.trim().parse::<f32>().ok())
+                        .unwrap_or(3.0);
+                    (k, seg)
+                }),
+            barra_puesta: false,
+            tecla_hecha: false,
+            tecla_dur: std::env::var("RD_TECLA_DUR")
                 .ok()
                 .and_then(|v| v.trim().parse::<f32>().ok())
                 .filter(|v| *v >= 0.0)
-                .unwrap_or(3.0),
-            captura_t: 0.0,
-            captura_pedida: false,
+                .unwrap_or(0.25),
+            tecla_soltada: false,
             salir: false,
             rayo_t: 0.0,
             paseo: std::env::var_os("RD_PASEO").is_some(),
@@ -2337,8 +2397,16 @@ impl App {
         }
         // 0.0.17a: la lista de jugadores aparece mientras se mantiene Tab.
         if self.tab_lista && es_lista_jugadores(self.version) {
+            // Con red, la lista es la partida de verdad: el jugador local y los
+            // demas, con el nombre que mando cada uno.
+            let mut nombres = vec![nombre_jugador()];
+            for otro in &self.otros {
+                if !otro.j.nombre.is_empty() && !nombres.contains(&otro.j.nombre) {
+                    nombres.push(otro.j.nombre.clone());
+                }
+            }
             lineas.push((
-                format!("Jugadores (1): {}", nombre_jugador()),
+                format!("Jugadores ({}): {}", nombres.len(), nombres.join(", ")),
                 2.0,
                 32.0,
             ));
@@ -2350,7 +2418,9 @@ impl App {
             let ancho = self.ancho_hud("Select block");
             lineas.push(("Select block".to_string(), wg / 2.0 - ancho / 2.0, 40.0));
         }
-        if self.inventario_abierto && !es_027_familia(self.version) && !es_tardia(self.version) {
+        // La ayuda de flechas y Enter es de 0.0.20a: 0.24/0.25 no tienen esa
+        // pantalla (el inventario es la barra) y 0.27-0.30 usan Select block.
+        if self.inventario_abierto && es_020a(self.version) {
             lineas.push(("INVENTARIO: flechas + Enter, B cierra".to_string(), 2.0, 42.0));
             lineas.push((
                 format!(
@@ -2642,6 +2712,367 @@ impl App {
     /// - `RD_RED=join` entra; con `RD_RED_IP=192.168.1.40` va a esa IP y sin
     ///   ella busca al anfitrion en la red local.
     /// El nombre es el de siempre (`RD_NOMBRE`, el de la cuenta del launcher).
+    /// Trata una tecla ya interpretada. La llama el teclado real y el arnes
+    /// (RD_TECLA), asi que la tecla entra por el mismo sitio en los dos casos.
+    fn tecla(&mut self, event_loop: &ActiveEventLoop, logical_key: Key, state: ElementState, repeat: bool) {
+        let Some(window) = self.window.clone() else { return };
+                    // Las teclas autorepetidas no deben disparar acciones: mantener G
+                    // generaba un zombi por cada repeticion en vez de uno por pulsacion.
+                    // Solo G puede repetir, y unicamente si la instancia lo pide.
+                    // Windows repite una tecla mantenida con state=Pressed y
+                    // repeat=true. Esas repeticiones no pueden caer en la rama de
+                    // soltar: borraban "w" del conjunto medio segundo despues de
+                    // empezar a andar y el jugador se paraba solo.
+                    if state == ElementState::Released {
+                        match &logical_key {
+                            Key::Character(c) => {
+                                self.keys.remove(c.to_ascii_lowercase().as_str());
+                            }
+                            Key::Named(NamedKey::Space)
+                            | Key::Named(NamedKey::Super)
+                            | Key::Named(NamedKey::Meta) => {
+                                self.keys.remove(" ");
+                            }
+                            Key::Named(NamedKey::ArrowUp) => { self.keys.remove("arrowup"); }
+                            Key::Named(NamedKey::ArrowDown) => { self.keys.remove("arrowdown"); }
+                            Key::Named(NamedKey::ArrowLeft) => { self.keys.remove("arrowleft"); }
+                            Key::Named(NamedKey::ArrowRight) => { self.keys.remove("arrowright"); }
+                            _ => {}
+                        }
+                        if matches!(&logical_key, Key::Named(NamedKey::Tab)) {
+                            self.tab_lista = false;
+                        }
+                        return;
+                    }
+                    // 0.0.16a: con la consola abierta, el teclado escribe en ella.
+                    if state == ElementState::Pressed && !repeat && self.chat_abierto {
+                        match &logical_key {
+                            Key::Named(NamedKey::Escape) => self.chat_abierto = false,
+                            Key::Named(NamedKey::Enter) => {
+                                let linea = std::mem::take(&mut self.chat_texto);
+                                self.chat_abierto = false;
+                                self.ejecutar_comando(&linea);
+                            }
+                            Key::Named(NamedKey::Backspace) => {
+                                self.chat_texto.pop();
+                            }
+                            Key::Named(NamedKey::Space) => {
+                                if self.chat_texto.chars().count() < 100 {
+                                    self.chat_texto.push(' ');
+                                }
+                            }
+                            Key::Character(c) => {
+                                if self.chat_texto.chars().count() < 100 {
+                                    self.chat_texto.push_str(c);
+                                }
+                            }
+                            _ => {}
+                        }
+                        return;
+                    }
+                    // 0.0.23a: Escape abre el menu de opciones. 0.27-0.30 usan
+                    // el mismo Game menu de su jar, no el cierre directo del juego.
+                    if (es_023a(self.version) || es_opciones_largas(self.version))
+                        && !self.inventario_abierto
+                        && state == ElementState::Pressed
+                        && !repeat
+                        && matches!(&logical_key, Key::Named(NamedKey::Escape))
+                    {
+                        if self.pausa {
+                            // En la pantalla de opciones, Escape vuelve al menu de
+                            // pausa; solo desde el menu se sale al juego.
+                            if self.pausa_pagina == 1 || self.pausa_pagina == 3 {
+                                self.pausa_pagina = 0;
+                                self.pausa_sel = 0;
+                            } else {
+                                self.cerrar_pausa();
+                            }
+                        } else {
+                            self.abrir_pausa();
+                        }
+                        return;
+                    }
+                    if self.pausa {
+                        if state == ElementState::Pressed && !repeat {
+                            match &logical_key {
+                                Key::Named(NamedKey::ArrowUp) => self.mover_pausa_sel(-1),
+                                Key::Named(NamedKey::ArrowDown) => self.mover_pausa_sel(1),
+                                Key::Named(NamedKey::Enter) => self.accion_pausa(),
+                                Key::Named(NamedKey::ArrowLeft) => self.mover_pausa_col(-1),
+                                Key::Named(NamedKey::ArrowRight) => self.mover_pausa_col(1),
+                                _ => {}
+                            }
+                        }
+                        return;
+                    }
+                    // 0.0.20a: el inventario se navega con las flechas y Enter; B o
+                    // Escape lo cierran. Desde 0.0.21a se puede andar y cambiar de
+                    // casilla mientras esta abierto.
+                    if self.inventario_abierto {
+                        if state == ElementState::Pressed && !repeat {
+                            let total = self.inventario_ids.len().max(1);
+                            // 0.28-0.30 tienen 44 bloques: cinco filas. El salto
+                            // vertical no puede seguir clavado en las cuatro de
+                            // 0.0.20a.
+                            let filas = ((total + 8) / 9).max(1);
+                            let col = self.inventario_sel % 9;
+                            let row = self.inventario_sel / 9;
+                            match &logical_key {
+                                Key::Named(NamedKey::Escape) => self.cerrar_inventario(),
+                                Key::Character(c) if c.eq_ignore_ascii_case("b") => {
+                                    self.cerrar_inventario()
+                                }
+                                Key::Named(NamedKey::ArrowLeft) => {
+                                    self.inventario_sel = row * 9 + (col + 8) % 9;
+                                }
+                                Key::Named(NamedKey::ArrowRight) => {
+                                    self.inventario_sel = row * 9 + (col + 1) % 9;
+                                }
+                                Key::Named(NamedKey::ArrowUp) => {
+                                    self.inventario_sel = ((row + filas - 1) % filas) * 9 + col;
+                                }
+                                Key::Named(NamedKey::ArrowDown) => {
+                                    self.inventario_sel = ((row + 1) % filas) * 9 + col;
+                                }
+                                Key::Named(NamedKey::Enter) => self.elegir_del_inventario(),
+                                // 0.28-0.30: el bucle de l.java cambia `selected`
+                                // aunque la pantalla Select block este abierta.
+                                Key::Character(c) if es_tardia(self.version) => {
+                                    if let Ok(n) = c.parse::<usize>() {
+                                        self.elegir_casilla(n);
+                                    }
+                                }
+                                Key::Character(c) if es_021a(self.version) => {
+                                    if let Ok(n) = c.parse::<usize>() {
+                                        self.elegir_casilla(n);
+                                    } else if matches!(
+                                        c.to_ascii_lowercase().as_str(),
+                                        "w" | "a" | "s" | "d"
+                                    ) {
+                                        // 0.0.21a deja andar con el inventario abierto.
+                                        self.keys.insert(c.to_ascii_lowercase());
+                                    }
+                                }
+                                _ => {}
+                            }
+                            self.inventario_sel = self.inventario_sel.min(total - 1);
+                        }
+                        return;
+                    }
+                    // 0.0.20a: B abre el inventario de bloques.
+                    if state == ElementState::Pressed
+                        && !repeat
+                        && (es_020a(self.version) || es_tardia(self.version))
+                        && matches!(&logical_key, Key::Character(c) if c.eq_ignore_ascii_case("b"))
+                    {
+                        self.abrir_inventario();
+                        return;
+                    }
+                    // 0.0.16a: T abre la consola de chat.
+                    if state == ElementState::Pressed
+                        && !repeat
+                        && es_chat(self.version)
+                        && matches!(&logical_key, Key::Character(c) if c.eq_ignore_ascii_case("t"))
+                    {
+                        self.chat_abierto = true;
+                        self.chat_texto.clear();
+                        let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                        window.set_cursor_visible(true);
+                        self.grabbed = false;
+                        return;
+                    }
+                    // 0.27: F5 alterna la lluvia, como la tecla 63 del jar
+                    // (LevelRenderer.H). Solo con el juego activo, no en menus.
+                    if state == ElementState::Pressed
+                        && !repeat
+                        && hay_lluvia(self.version)
+                        && matches!(&logical_key, Key::Named(NamedKey::F5))
+                    {
+                        self.lluvia = !self.lluvia;
+                        return;
+                    }
+                    // 0.24/0.25: Tab dispara una flecha (20 al empezar).
+                    if state == ElementState::Pressed
+                        && !repeat
+                        && es_supervivencia(self.version)
+                        && matches!(&logical_key, Key::Named(NamedKey::Tab))
+                    {
+                        self.disparar_jugador();
+                        return;
+                    }
+                    // 0.0.17a: Tab muestra la lista de jugadores mientras se pulsa.
+                    if state == ElementState::Pressed
+                        && !repeat
+                        && es_lista_jugadores(self.version)
+                        && matches!(&logical_key, Key::Named(NamedKey::Tab))
+                    {
+                        self.tab_lista = true;
+                        return;
+                    }
+                    let g_repite = self.g_repeat
+                        && matches!(&logical_key, Key::Character(c) if c.eq_ignore_ascii_case("g"));
+                    if state == ElementState::Pressed && (!repeat || g_repite) {
+                        match &logical_key {
+                            Key::Named(NamedKey::Escape) => {
+                                if self.escape_libera {
+                                    // 0.0.10a: Escape suelta el raton en vez de cerrar.
+                                    let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                                    window.set_cursor_visible(true);
+                                    self.grabbed = false;
+                                } else {
+                                    let _ = self.nivel.save();
+                                    event_loop.exit();
+                                }
+                            }
+                            Key::Named(NamedKey::F3) => {
+                                self.alternar_fps();
+                            }
+                            Key::Named(NamedKey::F2) => {
+                                if self.extra_shots {
+                                    self.pedir_captura = true;
+                                }
+                            }
+                            Key::Named(NamedKey::F11) => {
+                                if self.extra_fullscreen {
+                                    self.fullscreen = !self.fullscreen;
+                                    window.set_fullscreen(if self.fullscreen {
+                                        Some(winit::window::Fullscreen::Borderless(None))
+                                    } else {
+                                        None
+                                    });
+                                }
+                            }
+                            // RubyDung: 1 -> piedra, 2 -> tierra, 3 -> ladrillo,
+                            // 4 -> madera, 6 -> arbusto. El Java usa los keycodes
+                            // 2/3/4/5/7, que en LWJGL son esas teclas fisicas.
+                            Key::Named(NamedKey::Enter) => {
+                                // Desde 0.14a Enter fija el spawn y reaparece ahi;
+                                // antes (0.11a-0.13a) guardaba el nivel.
+                                if enter_fija_spawn(self.version) {
+                                    self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
+                                    self.reinicio_presionado = true;
+                                } else {
+                                    let _ = self.nivel.save();
+                                }
+                            }
+                            Key::Character(c) => {
+                                // 0.0.13a y 0.0.14a: R reaparece. En 0.0.13a el
+                                // punto es al azar; desde 0.0.14a es el fijo del
+                                // mundo (ver el tick).
+                                if c.eq_ignore_ascii_case("r") && tiene_r_reinicio(self.version) {
+                                    self.reinicio_presionado = true;
+                                }
+                                // 0.0.12a: F cicla las cuatro distancias de dibujado
+                                // y N genera un nivel nuevo.
+                                if tiene_f_distancia(self.version) && c.eq_ignore_ascii_case("f") {
+                                    self.vista = (self.vista + 1) & 3;
+                                    self.distancia_corta = self.vista >= 2;
+                                    self.chat(format!(
+                                        "Distancia: {}",
+                                        nombre_distancia_012a(self.vista)
+                                    ));
+                                    return;
+                                }
+                                if es_012a(self.version) && c.eq_ignore_ascii_case("n") {
+                                    self.generar_nivel_nuevo(1);
+                                    return;
+                                }
+                                // Survival Test: H come una seta marron y cura 3.
+                                if c.eq_ignore_ascii_case("h") && es_supervivencia(self.version) {
+                                    if self.setas_marrons > 0 && self.salud < 20 {
+                                        self.setas_marrons -= 1;
+                                        self.salud = (self.salud + 3).min(20);
+                                    } else if self.setas_marrons == 0 {
+                                        self.chat("No tienes setas. Los cerdos sueltan 0-2.".to_string());
+                                    }
+                                    return;
+                                }
+                                // 0.0.22a: M silencia el sonido (no hay musica en el
+                                // port, pero el ajuste se conserva).
+                                if c.eq_ignore_ascii_case("m") && tiene_mute_m(self.version) {
+                                    self.sonido = !self.sonido;
+                                    self.audio.activar(self.sonido);
+                                    self.chat(format!(
+                                        "Sonido {}.",
+                                        if self.sonido { "activado" } else { "desactivado" }
+                                    ));
+                                    return;
+                                }
+                                // 0.0.19a, 0.24/0.25 y 0.28-0.30: las teclas 1-9
+                                // eligen casilla (l.java: inventory.selected = i4,
+                                // tambien con una pantalla abierta).
+                                if es_019a(self.version)
+                                    || es_supervivencia(self.version)
+                                    || es_tardia(self.version)
+                                {
+                                    if let Ok(n) = c.parse::<usize>() {
+                                        if (1..=9).contains(&n) {
+                                            self.elegir_casilla(n);
+                                            return;
+                                        }
+                                    }
+                                }
+                                if let Some(id) = bloque_para_tecla(self.version, c.as_str()) {
+                                    self.pintura = id;
+                                } else if c.eq_ignore_ascii_case("y")
+                                    && (self.eje_y
+                                        || (self.modo == Modo::Clasico
+                                            && tiene_eje_y(self.version)))
+                                {
+                                    // mc-161616: Y invierte el eje del raton. Sigue
+                                    // en todas las Classic con jar.
+                                    self.invertir_y = !self.invertir_y;
+                                } else if c.eq_ignore_ascii_case("g")
+                                    && !es_supervivencia(self.version)
+                                    && (self.modo == Modo::Legacy
+                                        || tiene_g_zombi(self.version))
+                                    && !self.chat_abierto
+                                    && self.zombis.len() < 256
+                                {
+                                    // RubyDung: G suelta un zombi en la posicion del jugador
+                                    // (sin resetPos, a diferencia de los 10 iniciales).
+                                    // La wiki data la tecla en rd-20090515 y sigue en
+                                    // rd-160052, que va despues segun la fecha.
+                                    let mut z = Zombie::new(&self.nivel, self.jugador.x, self.jugador.y, self.jugador.z);
+                                    // El constructor del Java legacy llama a setPos, que
+                                    // recoloca tambien la caja (bb). El constructor
+                                    // compartido solo cambia x/y/z, asi que sin esto el
+                                    // zombi de G conservaba la caja del resetPos aleatorio
+                                    // y saltaba a otro punto en el primer tick.
+                                    z.e.set_pos(self.jugador.x, self.jugador.y, self.jugador.z);
+                                    self.zombis.push(z);
+                                } else {
+                                    // En minusculas: con Mayusculas pulsadas el
+                                    // movimiento tambien tiene que seguir.
+                                    self.keys.insert(c.to_ascii_lowercase());
+                                }
+                            }
+                            // La tecla Windows/Meta tambien salta (keycode 219).
+                            Key::Named(NamedKey::Space)
+                            | Key::Named(NamedKey::Super)
+                            | Key::Named(NamedKey::Meta) => {
+                                self.keys.insert(" ".to_string());
+                                if es_13a(self.version) {
+                                    self.salto_presionado = true;
+                                }
+                            }
+                            Key::Named(NamedKey::ArrowUp) => {
+                                self.keys.insert("arrowup".to_string());
+                            }
+                            Key::Named(NamedKey::ArrowDown) => {
+                                self.keys.insert("arrowdown".to_string());
+                            }
+                            Key::Named(NamedKey::ArrowLeft) => {
+                                self.keys.insert("arrowleft".to_string());
+                            }
+                            Key::Named(NamedKey::ArrowRight) => {
+                                self.keys.insert("arrowright".to_string());
+                            }
+                            _ => {}
+                        }
+                    }
+    }
+
     fn arrancar_red(&mut self) {
         if self.red_probado {
             return;
@@ -5263,361 +5694,8 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event: KeyEvent { logical_key, state, repeat, .. }, .. } => {
-                // Las teclas autorepetidas no deben disparar acciones: mantener G
-                // generaba un zombi por cada repeticion en vez de uno por pulsacion.
-                // Solo G puede repetir, y unicamente si la instancia lo pide.
-                // Windows repite una tecla mantenida con state=Pressed y
-                // repeat=true. Esas repeticiones no pueden caer en la rama de
-                // soltar: borraban "w" del conjunto medio segundo despues de
-                // empezar a andar y el jugador se paraba solo.
-                if state == ElementState::Released {
-                    match &logical_key {
-                        Key::Character(c) => {
-                            self.keys.remove(c.to_ascii_lowercase().as_str());
-                        }
-                        Key::Named(NamedKey::Space)
-                        | Key::Named(NamedKey::Super)
-                        | Key::Named(NamedKey::Meta) => {
-                            self.keys.remove(" ");
-                        }
-                        Key::Named(NamedKey::ArrowUp) => { self.keys.remove("arrowup"); }
-                        Key::Named(NamedKey::ArrowDown) => { self.keys.remove("arrowdown"); }
-                        Key::Named(NamedKey::ArrowLeft) => { self.keys.remove("arrowleft"); }
-                        Key::Named(NamedKey::ArrowRight) => { self.keys.remove("arrowright"); }
-                        _ => {}
-                    }
-                    if matches!(&logical_key, Key::Named(NamedKey::Tab)) {
-                        self.tab_lista = false;
-                    }
-                    return;
-                }
-                // 0.0.16a: con la consola abierta, el teclado escribe en ella.
-                if state == ElementState::Pressed && !repeat && self.chat_abierto {
-                    match &logical_key {
-                        Key::Named(NamedKey::Escape) => self.chat_abierto = false,
-                        Key::Named(NamedKey::Enter) => {
-                            let linea = std::mem::take(&mut self.chat_texto);
-                            self.chat_abierto = false;
-                            self.ejecutar_comando(&linea);
-                        }
-                        Key::Named(NamedKey::Backspace) => {
-                            self.chat_texto.pop();
-                        }
-                        Key::Named(NamedKey::Space) => {
-                            if self.chat_texto.chars().count() < 100 {
-                                self.chat_texto.push(' ');
-                            }
-                        }
-                        Key::Character(c) => {
-                            if self.chat_texto.chars().count() < 100 {
-                                self.chat_texto.push_str(c);
-                            }
-                        }
-                        _ => {}
-                    }
-                    return;
-                }
-                // 0.0.23a: Escape abre el menu de opciones. 0.27-0.30 usan
-                // el mismo Game menu de su jar, no el cierre directo del juego.
-                if (es_023a(self.version) || es_opciones_largas(self.version))
-                    && !self.inventario_abierto
-                    && state == ElementState::Pressed
-                    && !repeat
-                    && matches!(&logical_key, Key::Named(NamedKey::Escape))
-                {
-                    if self.pausa {
-                        // En la pantalla de opciones, Escape vuelve al menu de
-                        // pausa; solo desde el menu se sale al juego.
-                        if self.pausa_pagina == 1 || self.pausa_pagina == 3 {
-                            self.pausa_pagina = 0;
-                            self.pausa_sel = 0;
-                        } else {
-                            self.cerrar_pausa();
-                        }
-                    } else {
-                        self.abrir_pausa();
-                    }
-                    return;
-                }
-                if self.pausa {
-                    if state == ElementState::Pressed && !repeat {
-                        match &logical_key {
-                            Key::Named(NamedKey::ArrowUp) => self.mover_pausa_sel(-1),
-                            Key::Named(NamedKey::ArrowDown) => self.mover_pausa_sel(1),
-                            Key::Named(NamedKey::Enter) => self.accion_pausa(),
-                            Key::Named(NamedKey::ArrowLeft) => self.mover_pausa_col(-1),
-                            Key::Named(NamedKey::ArrowRight) => self.mover_pausa_col(1),
-                            _ => {}
-                        }
-                    }
-                    return;
-                }
-                // 0.0.20a: el inventario se navega con las flechas y Enter; B o
-                // Escape lo cierran. Desde 0.0.21a se puede andar y cambiar de
-                // casilla mientras esta abierto.
-                if self.inventario_abierto {
-                    if state == ElementState::Pressed && !repeat {
-                        let total = self.inventario_ids.len().max(1);
-                        // 0.28-0.30 tienen 44 bloques: cinco filas. El salto
-                        // vertical no puede seguir clavado en las cuatro de
-                        // 0.0.20a.
-                        let filas = ((total + 8) / 9).max(1);
-                        let col = self.inventario_sel % 9;
-                        let row = self.inventario_sel / 9;
-                        match &logical_key {
-                            Key::Named(NamedKey::Escape) => self.cerrar_inventario(),
-                            Key::Character(c) if c.eq_ignore_ascii_case("b") => {
-                                self.cerrar_inventario()
-                            }
-                            Key::Named(NamedKey::ArrowLeft) => {
-                                self.inventario_sel = row * 9 + (col + 8) % 9;
-                            }
-                            Key::Named(NamedKey::ArrowRight) => {
-                                self.inventario_sel = row * 9 + (col + 1) % 9;
-                            }
-                            Key::Named(NamedKey::ArrowUp) => {
-                                self.inventario_sel = ((row + filas - 1) % filas) * 9 + col;
-                            }
-                            Key::Named(NamedKey::ArrowDown) => {
-                                self.inventario_sel = ((row + 1) % filas) * 9 + col;
-                            }
-                            Key::Named(NamedKey::Enter) => self.elegir_del_inventario(),
-                            // 0.28-0.30: el bucle de l.java cambia `selected`
-                            // aunque la pantalla Select block este abierta.
-                            Key::Character(c) if es_tardia(self.version) => {
-                                if let Ok(n) = c.parse::<usize>() {
-                                    self.elegir_casilla(n);
-                                }
-                            }
-                            Key::Character(c) if es_021a(self.version) => {
-                                if let Ok(n) = c.parse::<usize>() {
-                                    self.elegir_casilla(n);
-                                } else if matches!(
-                                    c.to_ascii_lowercase().as_str(),
-                                    "w" | "a" | "s" | "d"
-                                ) {
-                                    // 0.0.21a deja andar con el inventario abierto.
-                                    self.keys.insert(c.to_ascii_lowercase());
-                                }
-                            }
-                            _ => {}
-                        }
-                        self.inventario_sel = self.inventario_sel.min(total - 1);
-                    }
-                    return;
-                }
-                // 0.0.20a: B abre el inventario de bloques.
-                if state == ElementState::Pressed
-                    && !repeat
-                    && (es_020a(self.version) || es_tardia(self.version))
-                    && matches!(&logical_key, Key::Character(c) if c.eq_ignore_ascii_case("b"))
-                {
-                    self.abrir_inventario();
-                    return;
-                }
-                // 0.0.16a: T abre la consola de chat.
-                if state == ElementState::Pressed
-                    && !repeat
-                    && es_chat(self.version)
-                    && matches!(&logical_key, Key::Character(c) if c.eq_ignore_ascii_case("t"))
-                {
-                    self.chat_abierto = true;
-                    self.chat_texto.clear();
-                    let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
-                    window.set_cursor_visible(true);
-                    self.grabbed = false;
-                    return;
-                }
-                // 0.27: F5 alterna la lluvia, como la tecla 63 del jar
-                // (LevelRenderer.H). Solo con el juego activo, no en menus.
-                if state == ElementState::Pressed
-                    && !repeat
-                    && hay_lluvia(self.version)
-                    && matches!(&logical_key, Key::Named(NamedKey::F5))
-                {
-                    self.lluvia = !self.lluvia;
-                    return;
-                }
-                // 0.24/0.25: Tab dispara una flecha (20 al empezar).
-                if state == ElementState::Pressed
-                    && !repeat
-                    && es_supervivencia(self.version)
-                    && matches!(&logical_key, Key::Named(NamedKey::Tab))
-                {
-                    self.disparar_jugador();
-                    return;
-                }
-                // 0.0.17a: Tab muestra la lista de jugadores mientras se pulsa.
-                if state == ElementState::Pressed
-                    && !repeat
-                    && es_lista_jugadores(self.version)
-                    && matches!(&logical_key, Key::Named(NamedKey::Tab))
-                {
-                    self.tab_lista = true;
-                    return;
-                }
-                let g_repite = self.g_repeat
-                    && matches!(&logical_key, Key::Character(c) if c.eq_ignore_ascii_case("g"));
-                if state == ElementState::Pressed && (!repeat || g_repite) {
-                    match &logical_key {
-                        Key::Named(NamedKey::Escape) => {
-                            if self.escape_libera {
-                                // 0.0.10a: Escape suelta el raton en vez de cerrar.
-                                let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
-                                window.set_cursor_visible(true);
-                                self.grabbed = false;
-                            } else {
-                                let _ = self.nivel.save();
-                                event_loop.exit();
-                            }
-                        }
-                        Key::Named(NamedKey::F3) => {
-                            self.alternar_fps();
-                        }
-                        Key::Named(NamedKey::F2) => {
-                            if self.extra_shots {
-                                self.pedir_captura = true;
-                            }
-                        }
-                        Key::Named(NamedKey::F11) => {
-                            if self.extra_fullscreen {
-                                self.fullscreen = !self.fullscreen;
-                                window.set_fullscreen(if self.fullscreen {
-                                    Some(winit::window::Fullscreen::Borderless(None))
-                                } else {
-                                    None
-                                });
-                            }
-                        }
-                        // RubyDung: 1 -> piedra, 2 -> tierra, 3 -> ladrillo,
-                        // 4 -> madera, 6 -> arbusto. El Java usa los keycodes
-                        // 2/3/4/5/7, que en LWJGL son esas teclas fisicas.
-                        Key::Named(NamedKey::Enter) => {
-                            // Desde 0.14a Enter fija el spawn y reaparece ahi;
-                            // antes (0.11a-0.13a) guardaba el nivel.
-                            if enter_fija_spawn(self.version) {
-                                self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
-                                self.reinicio_presionado = true;
-                            } else {
-                                let _ = self.nivel.save();
-                            }
-                        }
-                        Key::Character(c) => {
-                            // 0.0.13a y 0.0.14a: R reaparece. En 0.0.13a el
-                            // punto es al azar; desde 0.0.14a es el fijo del
-                            // mundo (ver el tick).
-                            if c.eq_ignore_ascii_case("r") && tiene_r_reinicio(self.version) {
-                                self.reinicio_presionado = true;
-                            }
-                            // 0.0.12a: F cicla las cuatro distancias de dibujado
-                            // y N genera un nivel nuevo.
-                            if tiene_f_distancia(self.version) && c.eq_ignore_ascii_case("f") {
-                                self.vista = (self.vista + 1) & 3;
-                                self.distancia_corta = self.vista >= 2;
-                                self.chat(format!(
-                                    "Distancia: {}",
-                                    nombre_distancia_012a(self.vista)
-                                ));
-                                return;
-                            }
-                            if es_012a(self.version) && c.eq_ignore_ascii_case("n") {
-                                self.generar_nivel_nuevo(1);
-                                return;
-                            }
-                            // Survival Test: H come una seta marron y cura 3.
-                            if c.eq_ignore_ascii_case("h") && es_supervivencia(self.version) {
-                                if self.setas_marrons > 0 && self.salud < 20 {
-                                    self.setas_marrons -= 1;
-                                    self.salud = (self.salud + 3).min(20);
-                                } else if self.setas_marrons == 0 {
-                                    self.chat("No tienes setas. Los cerdos sueltan 0-2.".to_string());
-                                }
-                                return;
-                            }
-                            // 0.0.22a: M silencia el sonido (no hay musica en el
-                            // port, pero el ajuste se conserva).
-                            if c.eq_ignore_ascii_case("m") && tiene_mute_m(self.version) {
-                                self.sonido = !self.sonido;
-                                self.audio.activar(self.sonido);
-                                self.chat(format!(
-                                    "Sonido {}.",
-                                    if self.sonido { "activado" } else { "desactivado" }
-                                ));
-                                return;
-                            }
-                            // 0.0.19a, 0.24/0.25 y 0.28-0.30: las teclas 1-9
-                            // eligen casilla (l.java: inventory.selected = i4,
-                            // tambien con una pantalla abierta).
-                            if es_019a(self.version)
-                                || es_supervivencia(self.version)
-                                || es_tardia(self.version)
-                            {
-                                if let Ok(n) = c.parse::<usize>() {
-                                    if (1..=9).contains(&n) {
-                                        self.elegir_casilla(n);
-                                        return;
-                                    }
-                                }
-                            }
-                            if let Some(id) = bloque_para_tecla(self.version, c.as_str()) {
-                                self.pintura = id;
-                            } else if c.eq_ignore_ascii_case("y")
-                                && (self.eje_y
-                                    || (self.modo == Modo::Clasico
-                                        && tiene_eje_y(self.version)))
-                            {
-                                // mc-161616: Y invierte el eje del raton. Sigue
-                                // en todas las Classic con jar.
-                                self.invertir_y = !self.invertir_y;
-                            } else if c.eq_ignore_ascii_case("g")
-                                && !es_supervivencia(self.version)
-                                && (self.modo == Modo::Legacy
-                                    || tiene_g_zombi(self.version))
-                                && !self.chat_abierto
-                                && self.zombis.len() < 256
-                            {
-                                // RubyDung: G suelta un zombi en la posicion del jugador
-                                // (sin resetPos, a diferencia de los 10 iniciales).
-                                // La wiki data la tecla en rd-20090515 y sigue en
-                                // rd-160052, que va despues segun la fecha.
-                                let mut z = Zombie::new(&self.nivel, self.jugador.x, self.jugador.y, self.jugador.z);
-                                // El constructor del Java legacy llama a setPos, que
-                                // recoloca tambien la caja (bb). El constructor
-                                // compartido solo cambia x/y/z, asi que sin esto el
-                                // zombi de G conservaba la caja del resetPos aleatorio
-                                // y saltaba a otro punto en el primer tick.
-                                z.e.set_pos(self.jugador.x, self.jugador.y, self.jugador.z);
-                                self.zombis.push(z);
-                            } else {
-                                // En minusculas: con Mayusculas pulsadas el
-                                // movimiento tambien tiene que seguir.
-                                self.keys.insert(c.to_ascii_lowercase());
-                            }
-                        }
-                        // La tecla Windows/Meta tambien salta (keycode 219).
-                        Key::Named(NamedKey::Space)
-                        | Key::Named(NamedKey::Super)
-                        | Key::Named(NamedKey::Meta) => {
-                            self.keys.insert(" ".to_string());
-                            if es_13a(self.version) {
-                                self.salto_presionado = true;
-                            }
-                        }
-                        Key::Named(NamedKey::ArrowUp) => {
-                            self.keys.insert("arrowup".to_string());
-                        }
-                        Key::Named(NamedKey::ArrowDown) => {
-                            self.keys.insert("arrowdown".to_string());
-                        }
-                        Key::Named(NamedKey::ArrowLeft) => {
-                            self.keys.insert("arrowleft".to_string());
-                        }
-                        Key::Named(NamedKey::ArrowRight) => {
-                            self.keys.insert("arrowright".to_string());
-                        }
-                        _ => {}
-                    }
-                }
+                // Mismo camino que la tecla del teclado y que RD_TECLA del arnes.
+                self.tecla(event_loop, logical_key, state, repeat);
             }
             // 0.24/0.25: la rueda cambia de casilla en la barra rapida. El jar
             // llama a Inventory.swapPaint(getEventDWheel()), que resta el signo
@@ -5990,8 +6068,18 @@ impl ApplicationHandler for App {
             && self.captura_t >= self.paseo_ini
             && self.captura_t < self.paseo_ini + self.paseo_seg
         {
-            f = 1.0;
-            s = 0.0;
+            // RD_PASEO_LADO: anda de lado, para que el otro jugador se vea
+            // cruzando la vista en vez de alejarse en linea recta.
+            if std::env::var_os("RD_PASEO_LADO").is_some() {
+                f = 0.0;
+                s = 1.0;
+            } else if std::env::var_os("RD_PASEO_ATRAS").is_some() {
+                f = -1.0;
+                s = 0.0;
+            } else {
+                f = 1.0;
+                s = 0.0;
+            }
         }
         let jump = !bloqueado && self.keys.contains(" ");
         // 0.24/0.25 ya no reinician con R: alli la R es "Save location".
@@ -6023,6 +6111,17 @@ impl ApplicationHandler for App {
         self.captura_t += dt;
         // El rayo dura 0,55 s: potente y corto, sin tocar el movimiento.
         self.rayo_t = (self.rayo_t - dt / 0.55).max(0.0);
+        // Arnés: RD_TECLA mete la tecla por el camino del teclado real.
+        if let Some((clave, seg)) = self.tecla_arnes.clone() {
+            if !self.tecla_hecha && self.captura_t >= seg {
+                self.tecla_hecha = true;
+                self.tecla(event_loop, clave.clone(), ElementState::Pressed, false);
+            }
+            if self.tecla_hecha && !self.tecla_soltada && self.captura_t >= seg + self.tecla_dur {
+                self.tecla_soltada = true;
+                self.tecla(event_loop, clave, ElementState::Released, false);
+            }
+        }
         // Arnés: deja el rayo a la vista para la captura.
         if std::env::var_os("RD_RAYO").is_some() && self.captura_t > 1.5 {
             self.rayo_t = 0.82;
@@ -6031,8 +6130,25 @@ impl ApplicationHandler for App {
         if std::env::var_os("RD_INVENTARIO").is_some()
             && !self.inventario_abierto
             && self.captura_t > 0.5
+            && (es_020a(self.version) || es_tardia(self.version))
         {
             self.abrir_inventario();
+        }
+        // Arnés: RD_BARRA llena la barra como si el jugador hubiera recogido
+        // bloques, para fotografiar el inventario de 0.24/0.25.
+        if std::env::var_os("RD_BARRA").is_some() && !self.barra_puesta && self.captura_t > 0.5 {
+            self.barra_puesta = true;
+            let paleta = paleta_027();
+            let cuenta = [64u32, 64, 32, 16, 8, 4, 12, 3, 64];
+            for i in 0..9 {
+                if let Some(&id) = paleta.get(i) {
+                    self.inv_slots[i] = id as i32;
+                    self.inv_count[i] = cuenta[i];
+                    self.inv_pop[i] = 0;
+                }
+            }
+            self.sincronizar_barra();
+            self.pintura = self.hotbar[self.hotbar_sel];
         }
         if self.plano && !self.despejado && self.captura_t > 0.6 {
             self.despejado = true;
@@ -7107,16 +7223,23 @@ impl ApplicationHandler for App {
             r.pedir_captura = self.pedir_captura;
             self.pedir_captura = false;
             r.rayo = self.rayo_t;
-            // RD_CAPTURA: un PNG a una ruta fija y salida limpia al guardarlo.
-            if let Some(ruta) = &self.captura_ruta {
-                if !self.captura_pedida && self.captura_t >= self.captura_seg {
+            // RD_CAPTURA: uno o varios PNG a rutas fijas; se sale tras el ultimo.
+            if self.captura_i < self.capturas.len() {
+                let (seg, ruta) = self.capturas[self.captura_i].clone();
+                if !self.captura_pedida && self.captura_t >= seg {
                     self.captura_pedida = true;
-                    r.captura_ruta = Some(ruta.clone());
+                    r.captura_ruta = Some(ruta);
                     r.pedir_captura = true;
                 }
             }
             if r.captura_hecha {
-                self.salir = true;
+                r.captura_hecha = false;
+                r.captura_ruta = None;
+                self.captura_i += 1;
+                self.captura_pedida = false;
+                if self.captura_i >= self.capturas.len() {
+                    self.salir = true;
+                }
             }
             // RD_SMOKE_CAPTURA guarda un frame del arnes en screenshots/ para
             // comparar el resaltado con y sin RD_HIT_BIAS (reproduccion del

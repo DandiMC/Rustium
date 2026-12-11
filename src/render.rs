@@ -977,8 +977,9 @@ fn rayo_verts(out: &mut Vec<f32>, t: f32, width: u32, height: u32) {
     let p = 1.0 - t;
     let (w, h) = (width.max(1) as f32, height.max(1) as f32);
     let (cx, cy) = (w * 0.5, h * 0.45);
-    // Velo de luz: entra fuerte y se va en seguida.
-    let flash = (1.0 - p * 1.25).max(0.0);
+    // Velo de luz: el fogonazo va con la reaparicion y se apaga pronto, para
+    // que el mundo se siga viendo detras de los rayos.
+    let flash = ((t - 0.6) / 0.4).clamp(0.0, 1.0);
     // Oscurece los bordes para que los rayos se vean contra el cielo.
     let oscuro = [0.02, 0.04, 0.12, 0.55 * (1.0 - p)];
     let claro = [0.02, 0.04, 0.12, 0.0];
@@ -986,7 +987,7 @@ fn rayo_verts(out: &mut Vec<f32>, t: f32, width: u32, height: u32) {
     ui_rect_grad(out, 0.0, 0.0, w, banda, oscuro, claro, width, height);
     ui_rect_grad(out, 0.0, h - banda, w, banda, claro, oscuro, width, height);
     // Destello azul de la reaparicion.
-    ui_rect(out, 0.0, 0.0, w, h, [0.55, 0.80, 1.0, 0.85 * flash], width, height);
+    ui_rect(out, 0.0, 0.0, w, h, [0.55, 0.80, 1.0, 0.28 * flash], width, height);
     // Ruido barato y estable por fotograma: el rayo tiembla pero no salta.
     let mut semilla = 0x2545_f491u32 ^ ((p * 97.0) as u32).wrapping_mul(2654435761);
     let mut azar = move || {
@@ -3471,7 +3472,7 @@ impl Renderer {
             label: Some("hud vbuf"),
             // Cubo de la esquina + nueve iconos de la barra rapida + 36 del
         // inventario de 0.0.20a.
-        size: (HUD_VERTS * 48 * std::mem::size_of::<Vertex>()) as u64,
+        size: (HUD_VERTS * 64 * std::mem::size_of::<Vertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -5368,7 +5369,7 @@ impl Renderer {
                 self.select_block,
             ));
         }
-        let hud_count = if !hud_verts.is_empty() && hud_verts.len() <= HUD_VERTS * 48 {
+        let hud_count = if !hud_verts.is_empty() && hud_verts.len() <= HUD_VERTS * 64 {
             self.queue.write_buffer(&self.hud_vbuf, 0, unsafe {
                 std::slice::from_raw_parts(
                     hud_verts.as_ptr() as *const u8,
@@ -5989,7 +5990,11 @@ impl Renderer {
             };
             buffer.unmap();
             if guardada {
-                self.toast_inicio = Some(std::time::Instant::now());
+                // Las capturas del arnes (RD_CAPTURA) no llevan el aviso: el
+                // PNG tiene que salir limpio.
+                if self.captura_ruta.is_none() {
+                    self.toast_inicio = Some(std::time::Instant::now());
+                }
                 if self.captura_ruta.is_some() {
                     self.captura_hecha = true;
                 }
