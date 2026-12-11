@@ -8,6 +8,7 @@
 // G suelta un zombi, Enter guarda level.dat, clic derecho rompe (con 64
 // particulas) y el izquierdo coloca el bloque elegido.
 
+use super::red;
 use super::item::Item;
 use super::level::Nivel;
 use super::tnt::Tnt;
@@ -1313,6 +1314,51 @@ enum ZonaTactil {
     Tecla,
 }
 
+/// Otro jugador de la red: su ultimo paquete, su modelo y el avance entre
+/// paquete y paquete para que se mueva suave.
+struct OtroJugador {
+    j: red::Jugador,
+    z: crate::entity::Zombie,
+    /// 0..1 desde el ultimo paquete.
+    a: f32,
+    /// El primer paquete ya coloco al jugador: no se interpola desde (0,0,0).
+    visto: bool,
+}
+
+/// Proyecta un punto del mundo (x, altura, y) a la GUI de 240 de alto, con el
+/// mismo campo de vision (70 grados) y los mismos ejes que `planea`/`render`.
+fn proyectar_nombre(
+    eye: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    p: [f32; 3],
+    aspecto: f32,
+    gui_ancho: f32,
+) -> Option<(f32, f32)> {
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let fwd = [sy * cp, sp, -cy * cp];
+    let der = [cy, 0.0, sy];
+    let arr = [-sy * sp, cp, cy * sp];
+    let d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+    let zc = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
+    if zc < 0.5 {
+        return None;
+    }
+    let xc = d[0] * der[0] + d[1] * der[1] + d[2] * der[2];
+    let yc = d[0] * arr[0] + d[1] * arr[1] + d[2] * arr[2];
+    let f = 1.0 / (35.0f32).to_radians().tan();
+    let nx = (f / aspecto) * xc / zc;
+    let ny = f * yc / zc;
+    if nx.abs() > 1.15 || ny.abs() > 1.15 {
+        return None;
+    }
+    Some((
+        (nx * 0.5 + 0.5) * gui_ancho,
+        (0.5 - ny * 0.5) * 240.0,
+    ))
+}
+
 pub struct App {
     version: &'static str,
     modo: Modo,
@@ -1377,6 +1423,14 @@ pub struct App {
     stick_activo: bool,
     dedo: (f32, f32),
     botones_tactiles: bool,
+    /// Red local: None = un jugador. Se enciende con RD_RED (ver `arrancar_red`).
+    red: Option<red::Sesion>,
+    /// Los demas jugadores de la partida, con su modelo.
+    otros: Vec<OtroJugador>,
+    /// Segundos desde el ultimo paquete de posicion.
+    red_t: f32,
+    /// Ya se intento abrir/entrar una vez: no se repite en cada `resumed`.
+    red_probado: bool,
     reinicio_presionado: bool,
     fullscreen: bool,
     pedir_captura: bool,
@@ -1806,6 +1860,10 @@ impl App {
             dedo: (0.0, 0.0),
             botones_tactiles: cfg!(target_os = "android")
                 || std::env::var_os("RD_TACTIL").is_some(),
+            red: None,
+            otros: Vec::new(),
+            red_t: 0.0,
+            red_probado: false,
             reinicio_presionado: false,
             fullscreen: false,
             pedir_captura: false,
@@ -2523,6 +2581,169 @@ impl App {
                 }
             }
             _ => self.chat(format!("Comando desconocido: /{cmd}.")),
+        }
+    }
+
+    /// Abre o entra a una partida segun `RD_RED`:
+    /// - `RD_RED=host` abre este mundo (el que ya se ha generado);
+    /// - `RD_RED=join` entra; con `RD_RED_IP=192.168.1.40` va a esa IP y sin
+    ///   ella busca al anfitrion en la red local.
+    /// El nombre es el de siempre (`RD_NOMBRE`, el de la cuenta del launcher).
+    fn arrancar_red(&mut self) {
+        if self.red_probado {
+            return;
+        }
+        self.red_probado = true;
+        let Ok(modo) = std::env::var("RD_RED") else {
+            return;
+        };
+        let modo = modo.trim().to_ascii_lowercase();
+        let nombre = nombre_jugador();
+        let sesion = match modo.as_str() {
+            "host" | "anfitrion" => red::Sesion::anfitrion(
+                &nombre,
+                self.nivel.blocks.clone(),
+                self.nivel.ancho,
+                self.nivel.alto,
+                self.nivel.fondo,
+            ),
+            "join" | "cliente" => red::Sesion::unir(&nombre, red::direccion_manual()),
+            _ => {
+                eprintln!("red: RD_RED={modo} no vale (host o join)");
+                return;
+            }
+        };
+        match sesion {
+            Ok(s) => {
+                eprintln!("red: {} como {nombre}", if s.rol == red::Rol::Anfitrion { "anfitrion" } else { "cliente" });
+                self.red = Some(s);
+            }
+            Err(e) => eprintln!("red: {e}"),
+        }
+    }
+
+    /// Aplica lo que llega de la red y manda la posicion propia. Se llama una
+    /// vez por fotograma, antes de los ticks.
+    fn red_paso(&mut self, dt: f32) {
+        let eventos = match &self.red {
+            Some(r) => r.eventos(),
+            None => return,
+        };
+        for e in eventos {
+            match e {
+                red::Evento::Entra(j) => {
+                    if self.otros.iter().any(|o| o.j.id == j.id) {
+                        continue;
+                    }
+                    let mut z = crate::entity::Zombie::new(&self.nivel, j.x, j.y, j.z + 0.1);
+                    z.piel = 0.0;
+                    z.e.set_pos(j.x, j.y, j.z + 0.1);
+                    z.e.xo = j.x;
+                    z.e.yo = j.y;
+                    z.e.zo = j.z + 0.1;
+                    z.yaw = -j.yaw;
+                    z.yaw_cuerpo = -j.yaw;
+                    z.run = 0.0;
+                    z.anim_step = 0.0;
+                    self.otros.push(OtroJugador { j, z, a: 1.0, visto: false });
+                }
+                red::Evento::Mueve(j) => {
+                    if let Some(o) = self.otros.iter_mut().find(|o| o.j.id == j.id) {
+                        if !o.visto {
+                            // Primer paquete: se coloca sin arrastrar desde el origen.
+                            o.visto = true;
+                            o.z.e.set_pos(j.x, j.y, j.z + 0.1);
+                            o.z.e.xo = j.x;
+                            o.z.e.yo = j.y;
+                            o.z.e.zo = j.z + 0.1;
+                            o.z.yaw = -j.yaw;
+                            o.z.yaw_o = -j.yaw;
+                            o.z.yaw_cuerpo = -j.yaw;
+                            o.z.yaw_cuerpo_o = -j.yaw;
+                            o.z.x_rot = j.pitch;
+                            o.z.x_rot_o = j.pitch;
+                            o.j = j;
+                            o.a = 1.0;
+                            continue;
+                        }
+                        o.z.e.xo = o.z.e.x;
+                        o.z.e.yo = o.z.e.y;
+                        o.z.e.zo = o.z.e.z;
+                        o.z.e.x = j.x;
+                        o.z.e.y = j.y;
+                        o.z.e.z = j.z + 0.1;
+                        o.z.yaw_o = o.z.yaw;
+                        o.z.yaw_cuerpo_o = o.z.yaw_cuerpo;
+                        o.z.yaw = -j.yaw;
+                        o.z.yaw_cuerpo = -j.yaw;
+                        o.z.x_rot_o = o.z.x_rot;
+                        o.z.x_rot = j.pitch;
+                        let avance = ((j.x - o.j.x).powi(2) + (j.y - o.j.y).powi(2)).sqrt();
+                        o.z.run_o = o.z.run;
+                        o.z.run = (avance * 6.0).clamp(0.15, 1.0);
+                        o.z.anim_step_o = o.z.anim_step;
+                        o.z.anim_step += 0.4;
+                        o.a = 0.0;
+                        o.j = j;
+                    }
+                }
+                red::Evento::Bloque((x, y, z), id) => {
+                    self.nivel.set(x, y, z, id);
+                }
+                red::Evento::Sale(id) => {
+                    if id == 0 {
+                        // El anfitrion cerro: se limpia la lista sin error.
+                        self.otros.clear();
+                    } else {
+                        self.otros.retain(|o| o.j.id != id);
+                    }
+                }
+                red::Evento::Mundo { ancho, alto, fondo, bloques } => {
+                    if (ancho, alto, fondo)
+                        == (self.nivel.ancho, self.nivel.alto, self.nivel.fondo)
+                        && bloques.len() == self.nivel.blocks.len()
+                    {
+                        self.nivel.blocks.copy_from_slice(&bloques);
+                        self.nivel.calc_light(0, 0, ancho, alto);
+                        self.nivel.dirty.clear();
+                        self.reconstruir_todo();
+                    } else {
+                        eprintln!(
+                            "red: el mundo del anfitrion no encaja ({}x{}x{} de {} bytes)",
+                            ancho, alto, fondo, bloques.len()
+                        );
+                    }
+                }
+            }
+        }
+        // Interpolacion y envio de la posicion propia.
+        for o in self.otros.iter_mut() {
+            o.a = (o.a + dt / 0.12).min(1.0);
+        }
+        self.red_t += dt;
+        if self.red_t >= 0.1 {
+            self.red_t = 0.0;
+            let id = self.red.as_ref().map(|r| r.id).unwrap_or(0);
+            let j = red::Jugador {
+                id,
+                nombre: nombre_jugador(),
+                x: self.jugador.x,
+                y: self.jugador.y,
+                z: self.jugador.z,
+                yaw: self.jugador.y_rot,
+                pitch: self.jugador.x_rot,
+            };
+            if let Some(r) = &self.red {
+                r.mueve(&j);
+            }
+        }
+    }
+
+    /// Manda un bloque propio. El anfitrion lo reparte y el cliente lo manda
+    /// al anfitrion, que es quien manda.
+    fn red_bloque(&self, pos: (i32, i32, i32), id: u8) {
+        if let Some(r) = &self.red {
+            r.bloque(pos, id);
         }
     }
 
@@ -3605,7 +3826,9 @@ impl App {
                     // 0.27: Level.explode llama a Tile.f de cada bloque roto y
                     // la TNT encendida crea otra PrimedTnt (reaccion en cadena).
                     if id == tiles::TNT {
-                        self.nivel.set(bx, by, bz, tiles::AIRE);
+                        if self.nivel.set(bx, by, bz, tiles::AIRE) {
+                            self.red_bloque((bx, by, bz), tiles::AIRE);
+                        }
                         self.tnts.push(Tnt::new(
                             bx as f32 + 0.5,
                             by as f32 + 0.5,
@@ -3615,7 +3838,11 @@ impl App {
                     }
                     // Level.explode: `Tile.a(this, x, y, z, 0.3f)`, es decir un
                     // 30 % de probabilidad y el mismo punto al azar del bloque.
-                    if self.nivel.set(bx, by, bz, tiles::AIRE) && randf() < 0.3 {
+                    let quitado = self.nivel.set(bx, by, bz, tiles::AIRE);
+                    if quitado {
+                        self.red_bloque((bx, by, bz), tiles::AIRE);
+                    }
+                    if quitado && randf() < 0.3 {
                         let (fx, fy, fz) = (
                             randf() * 0.7 + 0.15,
                             randf() * 0.7 + 0.15,
@@ -3723,6 +3950,9 @@ impl App {
             }
         }
         let puesto = self.nivel.set(x, y, z, id);
+        if puesto {
+            self.red_bloque((x, y, z), id);
+        }
         if puesto {
         }
         puesto
@@ -4949,6 +5179,7 @@ impl ApplicationHandler for App {
         }
         self.window = Some(window);
         self.reconstruir_todo();
+        self.arrancar_red();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -5703,6 +5934,7 @@ impl ApplicationHandler for App {
         };
         if steps > 100 { steps = 100; }
         self.tick_acc -= steps as f32 / TPS;
+        self.red_paso(dt);
         for _ in 0..steps {
             self.nivel.tick();
             // Contadores de Mob.tick que usa el HUD (parpadeo y temblor).
@@ -6364,6 +6596,12 @@ impl ApplicationHandler for App {
                 mano_bloque(self.mano_tile, &cam, eye_gl, der, arr, fwd, luz, &mut pv, &mut pi);
             }
         }
+        // Los demas jugadores de la red, con el modelo humanoide y su piel.
+        for o in self.otros.iter() {
+            let claro = self.nivel.is_lit(o.z.e.x as i32, o.z.e.y as i32, o.z.e.z as i32);
+            let destino = if claro { &mut mv } else { &mut mv_fondo };
+            o.z.vertices(o.a, destino);
+        }
         // 0.24/0.25 dibujan el modelo del jar (Mob.render + d/h, d/d, d/c, d/k);
         // las preclasicas conservan la ruta de siempre.
         let superv = es_supervivencia(self.version);
@@ -6440,6 +6678,26 @@ impl ApplicationHandler for App {
         // tienen que seguir al jugador, no esperar al contador de medio segundo.
         if self.modo == Modo::Clasico {
             self.actualizar_hud();
+        }
+        // Nombre de cada jugador de la red encima de su cabeza.
+        if !self.otros.is_empty() {
+            if let Some(r) = &mut self.renderer {
+                let ww = r.config.width.max(1) as f32;
+                let hh = r.config.height.max(1) as f32;
+                let gui_ancho = ww * 240.0 / hh;
+                let eye = [self.jugador.x, self.jugador.z, self.jugador.y];
+                let yaw = self.jugador.y_rot.to_radians();
+                let pitch = self.jugador.x_rot.to_radians();
+                for o in &self.otros {
+                    let p = [o.z.e.x, o.z.e.z + 2.0, o.z.e.y];
+                    if let Some((gx, gy)) =
+                        proyectar_nombre(eye, yaw, pitch, p, ww / hh, gui_ancho)
+                    {
+                        let ancho = r.ancho_texto_gui(&o.j.nombre);
+                        r.hud_lineas.push((o.j.nombre.clone(), gx - ancho * 0.5, gy));
+                    }
+                }
+            }
         }
         // Botones del telefono: la geometria es la misma que usa `toque`, para
         // que el dedo pulse justo lo que se ve.
@@ -8548,5 +8806,25 @@ mod tests_casillas_y_pila {
         app.recoger_items();
         assert_eq!(app.inv_count[0], 99);
         assert_eq!(app.bloques[tiles::PIEDRA as usize], 1);
+    }
+}
+
+#[cfg(test)]
+mod red_tests {
+    use super::proyectar_nombre;
+
+    #[test]
+    fn el_nombre_de_frente_cae_en_el_centro() {
+        // Mirando al norte (-y en el port), un jugador 4 bloques delante y a la
+        // altura de los ojos debe salir en el centro de la pantalla.
+        let p = [0.0, 1.62, -4.0];
+        let (x, y) = proyectar_nombre([0.0, 1.62, 0.0], 0.0, 0.0, p, 4.0 / 3.0, 320.0).unwrap();
+        assert!((x - 160.0).abs() < 0.5, "x = {x}");
+        assert!((y - 120.0).abs() < 0.5, "y = {y}");
+        // Algo mas alto sale mas arriba en la GUI (y menor).
+        let (_, arriba) = proyectar_nombre([0.0, 1.62, 0.0], 0.0, 0.0, [0.0, 3.6, -4.0], 4.0 / 3.0, 320.0).unwrap();
+        assert!(arriba < 120.0);
+        // Detras de la camara no se dibuja nada.
+        assert!(proyectar_nombre([0.0, 1.62, 0.0], 0.0, 0.0, [0.0, 1.62, 4.0], 4.0 / 3.0, 320.0).is_none());
     }
 }

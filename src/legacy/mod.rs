@@ -13,6 +13,7 @@ pub mod mesh;
 pub mod particula;
 pub mod sonido;
 pub mod perlin;
+pub mod red;
 pub mod tiles;
 pub mod tnt;
 
