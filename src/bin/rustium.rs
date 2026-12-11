@@ -4746,18 +4746,19 @@ fn find_game(t: &Texts, game: GameVersion) -> R<PathBuf> {
 enum Pieza {
     Recto { r: [f32; 4], color: [u8; 4] },
     Trazo { a: [f32; 2], b: [f32; 2], grosor: f32, color: [u8; 4], redondo: bool },
-    Disco { c: [f32; 2], r: f32, color: [u8; 4] },
     /// Cuadro de pixel art: se pinta sin suavizado, alineado a la rejilla.
     Pixel { x: f32, y: f32, lado: f32, color: [u8; 4] },
 }
 
 /// Segundos que dura el arranque entero.
 const ARRANQUE_TOTAL: f32 = 2.0;
-/// Momento del golpe contra el borde de abajo de la ventana.
-const ARRANQUE_GOLPE: f32 = 0.44;
-/// Inicio del barrido de luz y lo que tarda en cruzar la letra.
-const BARRIDO_INICIO: f32 = 0.95;
-const BARRIDO_DURACION: f32 = 0.50;
+/// Lo que tarda la letra en asentarse desde su tamano de entrada al final.
+const ASIENTO_DURACION: f32 = 0.18;
+/// Destello y chispas del golpe de entrada.
+const DESTELLO_DURACION: f32 = 0.13;
+/// Inicio del glow diagonal y lo que tarda en cruzar la letra.
+const BARRIDO_INICIO: f32 = 0.92;
+const BARRIDO_DURACION: f32 = 0.60;
 
 pub const R_MAGENTA: [f32; 3] = [1.0, 0.239, 0.573];
 pub const R_CLARO: [f32; 3] = [1.0, 0.93, 0.97];
@@ -4862,59 +4863,136 @@ fn letra(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
 }
 
 
-/// Chispas del golpe: rayos cortos y quebrados, no dibujos animados.
-fn chispas(v: &mut Vec<Pieza>, centro: [f32; 2], lado: f32, fuerza: f32) {
-    let mut h = 0x2545_f491u32;
+/// Capa casi blanca encima de la letra: el destello del golpe de entrada.
+fn letra_clara(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
+    if alfa <= 0.0 {
+        return;
+    }
+    let (cell, x0, y0) = rejilla_r(lado, cx, base);
+    for gy in 0..7 {
+        for gx in 0..7 {
+            if r_pixel(gx, gy) {
+                v.push(Pieza::Pixel {
+                    x: x0 + gx as f32 * cell,
+                    y: y0 + gy as f32 * cell,
+                    lado: cell,
+                    color: rgba([1.0, 0.94, 0.98], alfa),
+                });
+            }
+        }
+    }
+}
+
+/// Destello del borde: rayos cortos que salen del contorno de la letra hacia
+/// fuera, como el golpe de un rotulo contra la pantalla.
+fn destello_borde(v: &mut Vec<Pieza>, centro: [f32; 2], lado: f32, fuerza: f32) {
+    if fuerza <= 0.0 {
+        return;
+    }
+    let mut h = 0x9e37_79b9u32;
     let mut azar = move || {
         h ^= h << 13;
         h ^= h >> 17;
         h ^= h << 5;
         (h >> 8) as f32 / 16_777_216.0
     };
-    for i in 0..9 {
-        let ang = i as f32 * std::f32::consts::TAU / 9.0 + (azar() - 0.5) * 0.7;
-        let largo = lado * (0.22 + 0.34 * azar());
-        let mut p = centro;
-        let mut restante = largo;
-        for k in 0..3 {
-            let r = restante * 0.5;
-            restante -= r;
-            let j = (azar() - 0.5) * r * 1.1;
-            let dy = (azar() - 0.45) * r * 0.8;
-            let q = [p[0] + ang.cos() * r + j, p[1] + ang.sin() * r * 0.75 + dy];
-            let ancho = 2.9 * (1.0 - k as f32 / 3.0) + 1.4;
-            v.push(Pieza::Trazo {
-                a: p,
-                b: q,
-                grosor: ancho * 3.0,
-                color: rgba(CHISPA, fuerza * 0.13),
-                redondo: true,
-            });
-            v.push(Pieza::Trazo {
-                a: p,
-                b: q,
-                grosor: ancho,
-                color: rgba(mezcla(CHISPA, [1.0, 1.0, 1.0], 0.55), (fuerza * 1.6).min(1.0)),
-                redondo: true,
-            });
-            p = q;
-        }
+    let radio = lado * 0.5;
+    for i in 0..14 {
+        let ang = i as f32 * std::f32::consts::TAU / 14.0 + (azar() - 0.5) * 0.30;
+        let a = [centro[0] + ang.cos() * radio, centro[1] + ang.sin() * radio];
+        let largo = radio * (0.10 + 0.22 * azar());
+        let b = [a[0] + ang.cos() * largo, a[1] + ang.sin() * largo];
+        let fino = 1.6 + 1.2 * azar();
+        v.push(Pieza::Trazo {
+            a,
+            b,
+            grosor: fino * 3.2,
+            color: rgba(mezcla(R_MAGENTA, [1.0, 1.0, 1.0], 0.45), fuerza * 0.15),
+            redondo: true,
+        });
+        v.push(Pieza::Trazo {
+            a,
+            b,
+            grosor: fino,
+            color: rgba(R_CLARO, (fuerza * 0.95).min(1.0)),
+            redondo: true,
+        });
     }
 }
 
-/// Barrido de luz: una franja vertical cruza la letra de izquierda a derecha
-/// y deja encendidas las celdas que ya ha pasado. La cabeza de la franja es
-/// blanca y la franja se pinta encima de la letra, como un reflejo recto.
-fn barrido(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, avance: f32, alfa: f32) {
+/// Recorta un segmento contra una caja [x, y, ancho, alto] (Liang-Barsky).
+fn recorta(a: [f32; 2], b: [f32; 2], caja: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
+    let (x0, y0) = (caja[0], caja[1]);
+    let (x1, y1) = (caja[0] + caja[2], caja[1] + caja[3]);
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+    let p = [-dx, dx, -dy, dy];
+    let q = [a[0] - x0, x1 - a[0], a[1] - y0, y1 - a[1]];
+    for i in 0..4 {
+        if p[i].abs() < 1e-6 {
+            if q[i] < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q[i] / p[i];
+            if p[i] < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    Some((
+        [a[0] + dx * t0, a[1] + dy * t0],
+        [a[0] + dx * t1, a[1] + dy * t1],
+    ))
+}
+
+/// Glow diagonal: una franja ancha y suave, a 45 grados, va de la esquina de
+/// abajo a la izquierda a la de arriba a la derecha y cruza la letra de
+/// esquina a esquina. No lleva cabeza blanca ni borde marcado: el brillo se
+/// apaga con una curva suave en los dos lados. La letra queda encendida por
+/// donde ya paso.
+fn glow_diagonal(
+    v: &mut Vec<Pieza>,
+    lado: f32,
+    cx: f32,
+    base: f32,
+    avance: f32,
+    alfa: f32,
+    w: f32,
+    h: f32,
+) {
     let (cell, x0, y0) = rejilla_r(lado, cx, base);
-    let ancho = cell * 7.0;
+    let lado_letra = cell * 7.0;
     let avance = avance.clamp(0.0, 1.0);
-    let frente = x0 + ancho * avance;
-    // Al final del barrido no queda franja: la letra ya esta entera encendida.
-    let banda = if avance >= 1.0 { 0.0 } else { ancho * 0.11 };
-    let lit = mezcla(R_MAGENTA, R_CLARO, 0.80);
-    // El halo de la letra solo se enciende en la parte ya barrida, asi que
-    // crece con la franja y no aparece de golpe al terminar.
+    // Proyeccion sobre la diagonal de la letra: 0 en la esquina de abajo a la
+    // izquierda y 1 en la de arriba a la derecha.
+    let s_de = |px: f32, py: f32| {
+        (((px - x0) + (y0 + lado_letra - py)) / (2.0 * lado_letra)).clamp(0.0, 1.0)
+    };
+    let n = std::f32::consts::FRAC_1_SQRT_2;
+    // La banda viaja en diagonal: su centro barre la diagonal de la letra mas
+    // su propio ancho a los dos lados, asi entra y sale entera.
+    let mitad = lado * 0.42;
+    let diagonal = lado_letra * std::f32::consts::SQRT_2;
+    let centro_letra = [x0 + lado_letra * 0.5, y0 + lado_letra * 0.5];
+    let q_c = (centro_letra[0] + centro_letra[1]) * n - diagonal * 0.5 - mitad
+        + (diagonal + 2.0 * mitad) * avance;
+    let q_centro = (centro_letra[0] + centro_letra[1]) * n;
+    let desplazo = q_c - q_centro;
+    // Frente de la luz: lo que queda por debajo ya esta encendido. Sin
+    // recortar, para saber cuando la banda ha salido entera de la letra.
+    let s_frente = (diagonal * 0.5 + desplazo + mitad) / diagonal;
+
+    let lit = mezcla(R_MAGENTA, R_CLARO, 0.25);
     for gy in -1..=7 {
         for gx in -1..=7 {
             if r_pixel(gx, gy) {
@@ -4926,15 +5004,16 @@ fn barrido(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, avance: f32, alfa:
             if !vecino {
                 continue;
             }
-            let centro = x0 + gx as f32 * cell + cell * 0.5;
-            if centro > frente {
+            let px = x0 + gx as f32 * cell + cell * 0.5;
+            let py = y0 + gy as f32 * cell + cell * 0.5;
+            if s_de(px, py) > s_frente {
                 continue;
             }
             v.push(Pieza::Pixel {
                 x: x0 + gx as f32 * cell,
                 y: y0 + gy as f32 * cell,
                 lado: cell,
-                color: rgba([0.50, 0.09, 0.26], alfa),
+                color: rgba([0.50, 0.08, 0.28], alfa),
             });
         }
     }
@@ -4944,36 +5023,53 @@ fn barrido(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, avance: f32, alfa:
                 continue;
             }
             let px = x0 + gx as f32 * cell;
-            let centro = px + cell * 0.5;
-            if centro > frente {
+            let py = y0 + gy as f32 * cell;
+            if s_de(px + cell * 0.5, py + cell * 0.5) > s_frente {
                 continue;
             }
-            let d = frente - centro;
-            let col = if banda > 0.0 && d < banda {
-                mezcla(lit, [1.0, 1.0, 1.0], 0.85 * (1.0 - d / banda).powf(0.7))
-            } else {
-                lit
-            };
             v.push(Pieza::Pixel {
                 x: px,
-                y: y0 + gy as f32 * cell,
+                y: py,
                 lado: cell,
-                color: rgba(col, alfa),
+                color: rgba(lit, alfa),
             });
         }
     }
-    // La franja de luz encima: varias capas cada vez mas juntas y tenues.
-    if banda > 0.0 {
-        let alto = lado + cell * 0.8;
-        let arriba = y0 - cell * 0.4;
-        for i in 0..6 {
-            let t = i as f32 / 5.0;
-            let ancho_b = banda * (1.0 - t) * 2.2 + cell * 0.12;
-            v.push(Pieza::Recto {
-                r: [frente - ancho_b * 0.5, arriba, ancho_b, alto],
-                color: rgba([1.0, 0.62, 0.80], alfa * 0.11 * (1.0 - t)),
-            });
+
+    // La franja: muchas lineas diagonales finas y tenues, cada una con la
+    // opacidad de una gaussiana. Juntas dan un brillo ancho y sin escalones.
+    // Las lineas cruzan la pantalla entera, asi que no tienen borde cortado.
+    let caja = [0.0, 0.0, w, h];
+    let dir = [n, -n];
+    let paso = 1.5f32;
+    // Cuando la banda ya ha salido de la letra se apaga: el neon queda fijo.
+    let salida = if s_frente >= 1.0 {
+        1.0 - ((s_frente - 1.0) / 0.30).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let pico = 0.15f32 * alfa * salida;
+    let largo = w + h;
+    let mut d = -mitad;
+    while d <= mitad {
+        let x = d / mitad;
+        let a = (1.0 - x * x).powf(1.8) * pico;
+        if a > 0.002 {
+            let o = desplazo + d;
+            let c = [centro_letra[0] + n * o, centro_letra[1] + n * o];
+            let p0 = [c[0] - dir[0] * largo, c[1] - dir[1] * largo];
+            let p1 = [c[0] + dir[0] * largo, c[1] + dir[1] * largo];
+            if let Some((aa, bb)) = recorta(p0, p1, caja) {
+                v.push(Pieza::Trazo {
+                    a: aa,
+                    b: bb,
+                    grosor: paso * 2.4,
+                    color: rgba(mezcla(R_MAGENTA, [1.0, 1.0, 1.0], 0.35), a),
+                    redondo: false,
+                });
+            }
         }
+        d += paso;
     }
 }
 
@@ -4988,62 +5084,42 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
     if out <= 0.0 {
         return v;
     }
-    let lado = (w.min(h) * 0.34).max(90.0);
-    let cell = celda_r(lado);
-    // El golpe sacude la letra un pelo y se apaga en seguida. El temblor va en
-    // vertical: en horizontal romperia el centrado.
-    let u = (t - ARRANQUE_GOLPE).max(0.0);
-    let temblor = if t >= ARRANQUE_GOLPE {
-        3.0 * (u * 42.0).sin() * (-u * 16.0).exp()
+    // Entrada: la R aparece ya en el centro de la pantalla, grande de mas
+    // (un 30 % mas), y en 0,18 s se asienta en su tamano final. El golpe es
+    // ahi mismo: no hay recorrido por la pantalla.
+    let lado_final = (w.min(h) * 0.40).max(120.0);
+    let asentar = (t / ASIENTO_DURACION).clamp(0.0, 1.0);
+    let escala = 1.0 + 0.30 * (1.0 - asentar).powi(3);
+    let lado = lado_final * escala;
+    // Centro exacto de la ventana: la rejilla se alinea por el centro.
+    let cx = w * 0.5;
+    // Temblor corto del golpe: 2-3 px, solo en vertical, y se apaga en 0,3 s.
+    // Se redondea para no romper la rejilla de pixeles.
+    let temblor = if t < 0.30 {
+        (2.5 * (t * 58.0).sin() * (-t * 20.0).exp()).round()
     } else {
         0.0
     };
-
-    // Caida: la R entra desde fuera del borde de arriba y baja por toda la
-    // ventana hasta tocar el borde de abajo. No hay muro ni suelo dibujado:
-    // la pantalla entera es la pared.
-    let caida = (t / ARRANQUE_GOLPE).clamp(0.0, 1.0);
-    let borde = h - 1.0;
-    // Arranca con el pie de la letra una celda por encima del borde superior,
-    // asi que el primer fotograma no se ve nada y luego entra cayendo.
-    let base_inicial = -cell;
-    // La letra es de cuadros: su fila de abajo apoya justo en el borde.
-    let mut base = borde + (base_inicial - borde) * (1.0 - caida) * (1.0 - caida);
-    // Rebote corto, cada vez menor, con el pie en el mismo sitio.
-    if t >= ARRANQUE_GOLPE {
-        // Un solo rebote: sube y vuelve al borde. No repica.
-        let dur = 0.34;
-        if u < dur {
-            base -= 26.0 * (u * std::f32::consts::PI / dur).sin();
-        }
-    }
-    // El temblor se redondea para no romper la rejilla de pixeles.
-    base += temblor.round();
-    // Centro exacto de la ventana: la rejilla se alinea por el centro.
-    let cx = w * 0.5;
+    // La letra queda centrada en los dos ejes. Se usa el lado real de la
+    // rejilla (celdas enteras), no el pedido, para que los margenes de arriba
+    // y de abajo midan lo mismo.
+    let base = (h * 0.5 + celda_r(lado) * 3.5 + temblor).round();
 
     letra(&mut v, lado, cx, base, out);
 
-    // Chispas: solo los primeros 0,18 s tras el golpe, encima de la letra
-    // para que se vean (detras quedaban tapadas por la R).
-    if t >= ARRANQUE_GOLPE && u < 0.18 {
-        let k = 1.0 - (u / 0.18).clamp(0.0, 1.0);
-        let parpadeo = 0.65 + 0.35 * (u * 90.0).sin().abs();
-        chispas(&mut v, [cx, borde], lado, out * k.powf(1.5) * parpadeo);
-        v.push(Pieza::Disco {
-            c: [cx, borde],
-            r: lado * 0.065 * k,
-            color: rgba([0.92, 1.0, 1.0], out * 0.65 * k),
-        });
+    // Destello del golpe: la letra se enciende casi blanca un instante y el
+    // borde suelta rayos cortos. Se apaga en 0,16 s.
+    if t < DESTELLO_DURACION {
+        let k = 1.0 - (t / DESTELLO_DURACION).clamp(0.0, 1.0);
+        letra_clara(&mut v, lado, cx, base, out * 0.48 * k * k);
+        destello_borde(&mut v, [cx, base - lado * 0.5], lado, out * k);
     }
 
-
-    // Barrido de luz: una franja recta cruza la letra de izquierda a derecha
-    // y deja encendido lo que ya ha pasado. Luego el neon queda fijo hasta
-    // que la cortina se desvanece.
+    // Glow diagonal: cruza la letra de una esquina a la contraria y deja el
+    // neon encendido por detras hasta que la cortina se desvanece.
     if t > BARRIDO_INICIO {
         let avance = ((t - BARRIDO_INICIO) / BARRIDO_DURACION).clamp(0.0, 1.0);
-        barrido(&mut v, lado, cx, base, avance, out);
+        glow_diagonal(&mut v, lado, cx, base, avance, out, w, h);
     }
     v
 }
@@ -5106,27 +5182,6 @@ pub fn rasteriza(piezas: &[Pieza], w: u32, h: u32) -> Vec<u8> {
                 for yy in y0..y1.min(ah) {
                     for xx in x0..x1.min(aw) {
                         pinta(xx, yy, col, 1.0);
-                    }
-                }
-            }
-            Pieza::Disco { c, r, color } => {
-                let col = [
-                    color[0] as f32 / 255.0,
-                    color[1] as f32 / 255.0,
-                    color[2] as f32 / 255.0,
-                    color[3] as f32 / 255.0,
-                ];
-                let x0 = ((c[0] - r - 1.0) * ss as f32).floor().max(0.0) as usize;
-                let y0 = ((c[1] - r - 1.0) * ss as f32).floor().max(0.0) as usize;
-                let x1 = ((c[0] + r + 1.0) * ss as f32).ceil().max(0.0) as usize;
-                let y1 = ((c[1] + r + 1.0) * ss as f32).ceil().max(0.0) as usize;
-                for y in y0..y1.min(ah) {
-                    for x in x0..x1.min(aw) {
-                        let dx = (x as f32 + 0.5) / ss as f32 - c[0];
-                        let dy = (y as f32 + 0.5) / ss as f32 - c[1];
-                        let d = (dx * dx + dy * dy).sqrt();
-                        let cov = (r - d + 0.5).clamp(0.0, 1.0);
-                        pinta(x, y, col, cov);
                     }
                 }
             }
@@ -7310,8 +7365,9 @@ mod ui {
             ctx.request_repaint();
         }
 
-        /// Arranque: la R cae sobre una pared, choca, rebota, suelta chispas y
-        /// el brillo recorre su contorno. Un clic o una tecla lo saltan.
+        /// Arranque: la R aparece en el centro, golpea con un destello y un
+        /// temblor corto, y un glow diagonal la cruza. Un clic o una tecla lo
+        /// saltan.
         fn splash(&mut self, ctx: &egui::Context) {
             if std::env::var("RUSTIUM_NOSPLASH").is_ok() {
                 return;
@@ -7388,13 +7444,6 @@ mod ui {
                                     p.circle_filled(a, grosor * 0.5, col(color));
                                     p.circle_filled(b, grosor * 0.5, col(color));
                                 }
-                            }
-                            Pieza::Disco { c, r, color } => {
-                                p.circle_filled(
-                                    egui::pos2(zona.left() + c[0], zona.top() + c[1]),
-                                    r,
-                                    col(color),
-                                );
                             }
                             Pieza::Pixel { x, y, lado, color } => {
                                 // Alineado al pixel fisico: ni un borde suave.
