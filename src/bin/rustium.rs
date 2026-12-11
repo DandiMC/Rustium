@@ -2837,13 +2837,35 @@ fn save_config(l: Lang, game: GameVersion, instance: &str) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let out = format!(
-        "lang={}\ngame={}\ninst={}\n",
-        l.code(),
-        game.id(),
-        instance.replace(['\n', '\r'], "")
-    );
-    let _ = std::fs::write(&p, out);
+    let previo = std::fs::read_to_string(&p).unwrap_or_default();
+    escribir_atomico(&p, &config_texto(&previo, l, game, instance));
+}
+
+/// Nuevo contenido de config.txt: cambia `lang`, `game` e `inst` y conserva el
+/// resto de lineas (`nombre=`, `sens=`, lo que escriba otra version). Antes se
+/// reescribia solo este trio y se perdia lo demas.
+fn config_texto(previo: &str, l: Lang, game: GameVersion, instance: &str) -> String {
+    let mut lineas: Vec<String> = previo.lines().map(str::to_string).collect();
+    lineas.retain(|linea| {
+        let clave = linea.trim_start().split('=').next().unwrap_or("");
+        clave != "lang" && clave != "game" && clave != "inst"
+    });
+    lineas.push(format!("lang={}", l.code()));
+    lineas.push(format!("game={}", game.id()));
+    lineas.push(format!("inst={}", instance.replace(['\n', '\r'], "")));
+    lineas.join("\n") + "\n"
+}
+
+/// Escribe un archivo de configuracion sin dejar media escritura si el proceso
+/// se corta: primero el temporal y luego el renombrado. Si el renombrado falla
+/// (otro programa con el archivo abierto), cae a la escritura directa.
+fn escribir_atomico(path: &Path, texto: &str) {
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, texto).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+        return;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::write(path, texto);
 }
 
 fn instances_path() -> Option<PathBuf> {
@@ -2997,7 +3019,7 @@ fn save_instances_to(path: &Path, instances: &[Instance]) {
             i.alt_mobs as u8
         ));
     }
-    let _ = std::fs::write(path, out);
+    escribir_atomico(path, &out);
 }
 
 fn clean_token(s: &str) -> String {
@@ -3441,7 +3463,7 @@ fn install_id() -> Option<String> {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(&p, &id);
+    escribir_atomico(&p, &id);
     Some(id)
 }
 
@@ -3812,8 +3834,12 @@ mod sha256 {
 
 // ----------------------------------------------------------------------- main
 
+/// Reloj del proceso: el arnes mide desde aqui hasta el primer cuadro.
+static T_INICIO: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 fn main() {
     crash::install();
+    let _ = T_INICIO.set(std::time::Instant::now());
     let opts = match options() {
         Ok(o) => o,
         Err(e) => {
@@ -6707,15 +6733,30 @@ mod ui {
         if let Ok(dir) = std::env::var("RUSTIUM_ARRANQUE_PNG") {
             return arranque_a_png(&dir, 1120, 680);
         }
+        // Arnes: tamano interior y posicion en puntos, para probar recortes de
+        // layout sin depender del monitor. `RUSTIUM_OCULTA=1` deja la ventana
+        // oculta: las capturas del arnes siguen saliendo del framebuffer.
+        let tam = std::env::var("RUSTIUM_TAM").ok().and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some([w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?])
+        });
+        let pos = std::env::var("RUSTIUM_POS").ok().and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some([x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?])
+        });
+        let mut viewport = egui::ViewportBuilder::default()
+            .with_title(format!("{NAME} {}", env!("CARGO_PKG_VERSION")))
+            .with_inner_size(tam.unwrap_or([1120.0, 680.0]))
+            .with_min_inner_size([1000.0, 600.0])
+            .with_icon(app_icon())
+            // Shown once the first frame is drawn, so the light background
+            // Windows paints on a fresh window never flashes at the user.
+            .with_visible(false);
+        if let Some(p) = pos {
+            viewport = viewport.with_position(p);
+        }
         let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_title(format!("{NAME} {}", env!("CARGO_PKG_VERSION")))
-                .with_inner_size([1120.0, 680.0])
-                .with_min_inner_size([1000.0, 600.0])
-                .with_icon(app_icon())
-                // Shown once the first frame is drawn, so the light background
-                // Windows paints on a fresh window never flashes at the user.
-                .with_visible(false),
+            viewport,
             ..Default::default()
         };
         eframe::run_native(
@@ -7025,6 +7066,10 @@ mod ui {
         arranque_fin: Option<f32>,
         /// Set on the first drawn frame, when the window is allowed to show.
         revealed: bool,
+        /// Arranque medido: instancias y construccion de la ventana, en ms.
+        ms_arranque: (f64, f64),
+        /// El tamano de la ventana se imprime una vez, no en cada cuadro.
+        cap_anunciado: bool,
     }
 
     impl Window {
@@ -7074,7 +7119,9 @@ mod ui {
                 .iter()
                 .map(|v| version_textures(&opts.dir_minecraft, *v))
                 .collect();
+            let t_inst = std::time::Instant::now();
             let instances = load_instances();
+            let ms_inst = t_inst.elapsed().as_secs_f64() * 1000.0;
             if instances_path().map_or(false, |p| !p.exists()) {
                 save_instances(&instances);
             }
@@ -7205,6 +7252,8 @@ mod ui {
                 dt_n: 0,
                 arranque_fin: None,
                 revealed: false,
+                ms_arranque: (ms_inst, T_INICIO.get().map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)),
+                cap_anunciado: false,
             }
         }
 
@@ -7216,7 +7265,8 @@ mod ui {
             if !self.revealed {
                 return;
             }
-            if self.dt_n <= 1 && self.cap_i == 0 && self.cap_espera.is_empty() {
+            if !self.cap_anunciado {
+                self.cap_anunciado = true;
                 if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
                     println!("VENTANA rect={r:?} escala={}", ctx.pixels_per_point());
                 }
@@ -7263,8 +7313,9 @@ mod ui {
                 }
             }
             let ultimo = self.cap_t.last().copied().unwrap_or(0.0);
-            if self.cap_i >= self.cap_t.len() && e >= ultimo + 0.6 {
+            if self.cap_i >= self.cap_t.len() && e >= ultimo + 0.6 && self.cap_dir.is_some() {
                 println!("CIERRA");
+                self.cap_dir = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint();
@@ -9762,11 +9813,20 @@ mod ui {
                                 let meta = meta_parts.join(" · ");
 
                                 // En ventanas bajas el hero se encoge para que las tres
-                                // tarjetas quepan enteras en la pagina.
-                                let cover_w = (content_w * 0.44)
-                                    .clamp(240.0, 340.0)
-                                    .min(((home_h - 220.0).max(150.0)) * 16.0 / 9.0);
-                                let cover_h = (cover_w * 9.0 / 16.0).round();
+                                // tarjetas quepan enteras. El suelo de 150 puntos se
+                                // saltaba el area visible por abajo cuando la ventana
+                                // media menos de ~180: la portada salia cortada. Ahora
+                                // la altura sale del hueco real y nunca pasa del alto
+                                // del propio scroll.
+                                let ancho_tope = (content_w * 0.44).clamp(240.0, 340.0);
+                                let cover_h = (home_h - 205.0)
+                                    .clamp(100.0, 191.0)
+                                    // El renglon de 150 no cabe si la ventana mide
+                                    // menos de ~182 puntos: se queda en lo que deja
+                                    // el propio scroll y la portada no se corta.
+                                    .min((home_h - 32.0).max(90.0))
+                                    .min((ancho_tope * 9.0 / 16.0).round());
+                                let cover_w = (cover_h * 16.0 / 9.0).round();
                                 panel(ui, content_w, egui::vec2(22.0, 16.0), |ui| {
                                     ui.multiply_opacity(0.3 + 0.7 * self.hero_fade);
                                     ui.add_space((1.0 - smooth_step(self.hero_fade)) * 4.0);
@@ -10351,7 +10411,18 @@ mod ui {
             // curtain and all) is on its way to the screen.
             if !self.revealed {
                 self.revealed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                if std::env::var_os("RUSTIUM_OCULTA").is_none() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                }
+                if std::env::var_os("RUSTIUM_TIEMPO").is_some() {
+                    let total = T_INICIO
+                        .get()
+                        .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                    println!(
+                        "TIEMPO primer_cuadro={total:.0}ms ventana={:.0}ms instancias={:.0}ms",
+                        self.ms_arranque.1, self.ms_arranque.0
+                    );
+                }
                 ctx.request_repaint();
             }
         }
@@ -11438,6 +11509,37 @@ mod tests {
             assert!(news.iter().all(|n| !n.0.is_empty() && !n.3.is_empty()));
             assert!(!beta_note(l).is_empty());
         }
+    }
+
+    #[test]
+    fn config_keeps_the_keys_of_other_versions() {
+        let texto = config_texto(
+            "lang=en\nnombre=Ana\ngame=c0.0.11a\nsens=0.70\n",
+            Lang::Es,
+            GameVersion::C0011a,
+            "mi-mundo",
+        );
+        assert!(texto.contains("lang=es\n"));
+        assert!(texto.contains("game=c0.0.11a\n"));
+        assert!(texto.contains("inst=mi-mundo\n"));
+        // Lo que escribio el juego o una version vieja sigue ahi.
+        assert!(texto.contains("nombre=Ana\n"));
+        assert!(texto.contains("sens=0.70\n"));
+        assert!(!texto.contains("lang=en"));
+        assert_eq!(texto.matches("game=").count(), 1);
+    }
+
+    #[test]
+    fn atomic_write_replaces_the_file_and_leaves_no_temp() {
+        let base = std::env::temp_dir().join(format!("rustium-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("config.txt");
+        std::fs::write(&file, "viejo").unwrap();
+        escribir_atomico(&file, "nuevo\n");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "nuevo\n");
+        assert!(!file.with_extension("tmp").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

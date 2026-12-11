@@ -48,7 +48,9 @@ impl JavaRandom {
             loop {
                 let bits = self.next(31) as i32;
                 let val = bits % bound;
-                if bits - val + (bound - 1) >= 0 {
+                // Java envuelve el int en esta comprobacion; sin envolver,
+                // con bits altos y un limite grande, la version debug peta.
+                if bits.wrapping_sub(val).wrapping_add(bound - 1) >= 0 {
                     return val;
                 }
             }
@@ -143,5 +145,18 @@ mod tests {
         let r = read(0, 256, 256, 777);
         assert_eq!(r.iter().map(|&v| v as i64).sum::<i64>(), 5795910);
         assert_eq!(&r[..8], &[129, 128, 129, 128, 128, 129, 130, 130]);
+    }
+
+    // La comprobacion de rechazo de nextInt desborda el int de Java (que
+    // envuelve): con limites grandes no debe petar en debug.
+    #[test]
+    fn next_int_no_desborda_con_limites_grandes() {
+        for seed in 0..2000i64 {
+            let mut r = JavaRandom::new(seed);
+            for _ in 0..20 {
+                let v = r.next_int(1_000_000_007);
+                assert!((0..1_000_000_007).contains(&v));
+            }
+        }
     }
 }
