@@ -11,7 +11,7 @@
 ; also where the launcher keeps its config (lang=...) and downloaded updates.
 
 #define MyAppName "Rustium"
-#define MyAppVersion "0.4.15"
+#define MyAppVersion "0.4.13"
 #define MyAppPublisher "DandiMC"
 #define MyAppExeName "Rustium.exe"
 
