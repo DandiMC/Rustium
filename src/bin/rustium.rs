@@ -4783,20 +4783,52 @@ fn base_r(muro_y: f32, lado: f32, escama: f32) -> f32 {
 }
 
 /// Pinta la letra: un contorno magenta con su halo, para que se lea en negro.
+/// Trazo fino con extremos redondos; el grosor va con la letra de pixeles del
+/// launcher sin llegar a dibujarla a cuadros.
 fn letra(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
-    for (a, b) in contorno_r(lado, cx, base) {
+    let segs = contorno_r(lado, cx, base);
+    let ancho = lado * 0.16;
+    for (a, b) in &segs {
         v.push(Pieza::Trazo {
-            a,
-            b,
-            grosor: lado * 0.30,
-            color: rgba(R_MAGENTA, alfa * 0.16),
+            a: *a,
+            b: *b,
+            grosor: ancho * 1.55,
+            color: rgba([0.19, 0.02, 0.09], alfa),
             redondo: true,
         });
+    }
+    for (a, b) in &segs {
         v.push(Pieza::Trazo {
-            a,
-            b,
-            grosor: lado * 0.20,
+            a: *a,
+            b: *b,
+            grosor: ancho,
             color: rgba(R_MAGENTA, alfa),
+            redondo: true,
+        });
+    }
+}
+
+/// La letra encendida: el mismo trazo, algo mas ancho y claro, y opaco. Al
+/// pintarse en una pasada los codos no se aclaran (eso salia como bolitas).
+fn letra_lit(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
+    let segs = contorno_r(lado, cx, base);
+    let ancho = lado * 0.16;
+    let claro = mezcla(R_MAGENTA, R_CLARO, 0.80);
+    for (a, b) in &segs {
+        v.push(Pieza::Trazo {
+            a: *a,
+            b: *b,
+            grosor: ancho * 2.2,
+            color: rgba([0.50, 0.09, 0.26], alfa),
+            redondo: true,
+        });
+    }
+    for (a, b) in &segs {
+        v.push(Pieza::Trazo {
+            a: *a,
+            b: *b,
+            grosor: ancho,
+            color: rgba(claro, alfa),
             redondo: true,
         });
     }
@@ -4862,50 +4894,40 @@ fn punto_en_contorno(segs: &[([f32; 2], [f32; 2])], d: f32) -> Option<[f32; 2]> 
 fn brillo(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, frente: f32, quieto: f32, alfa: f32) {
     let segs = contorno_r(lado, cx, base);
     let total: f32 = segs.iter().map(|(a, b)| largo_de(*a, *b)).sum();
-    // Contorno entero encendido: primero tenue, luego firme.
-    let encendido = quieto * alfa;
-    if encendido > 0.01 {
-        for (a, b) in &segs {
+    // Cometa: la cabeza y su cola, de luz a magenta.
+    if quieto < 0.99 {
+        // Cola del cometa: trocitos opacos (alfa entero) para que al solaparse
+        // no se sumen y no queden bolitas ni abultamientos en los tramos rectos.
+        let pasos = 90;
+        let cola = total * 0.42;
+        let paso = cola / pasos as f32;
+        for i in 0..pasos {
+            let t = i as f32 / pasos as f32;
+            let d1 = frente - i as f32 * paso;
+            if d1 <= 0.0 {
+                continue;
+            }
+            let d0 = (d1 - paso).max(0.0);
+            let (Some(p0), Some(p1)) = (punto_en_contorno(&segs, d0), punto_en_contorno(&segs, d1))
+            else {
+                continue;
+            };
+            let col = mezcla(R_CLARO, R_MAGENTA, t.powf(0.8));
+            let grosor = lado * (0.095 * (1.0 - t * 0.75));
             v.push(Pieza::Trazo {
-                a: *a,
-                b: *b,
-                grosor: lado * 0.26,
-                color: rgba(R_MAGENTA, encendido * 0.16),
-                redondo: true,
-            });
-            v.push(Pieza::Trazo {
-                a: *a,
-                b: *b,
-                grosor: lado * 0.10,
-                color: rgba(R_CLARO, encendido * 0.80),
+                a: p0,
+                b: p1,
+                grosor,
+                color: rgba(col, alfa),
                 redondo: true,
             });
         }
-    }
-    // Cometa: la cabeza y su cola, de luz a magenta.
-    if quieto < 0.99 {
-        // Discos muy juntos y pequenos: se leen como una estela continua, no
-        // como una fila de bolas.
-        let pasos = 40;
-        let paso = total * 0.018;
-        for i in 0..pasos {
-            let t = i as f32 / pasos as f32;
-            let d = frente - i as f32 * paso;
-            if d < 0.0 {
-                continue;
-            }
-            let Some(p) = punto_en_contorno(&segs, d) else { continue };
-            let k = 1.0 - t;
-            let col = mezcla(R_CLARO, R_MAGENTA, t);
+        // Cabeza: un punto limpio, sin halo que abulte.
+        if let Some(p) = punto_en_contorno(&segs, frente) {
             v.push(Pieza::Disco {
                 c: p,
-                r: lado * (0.060 * k + 0.014),
-                color: rgba(col, alfa * k.powf(1.2) * 0.32),
-            });
-            v.push(Pieza::Disco {
-                c: p,
-                r: lado * (0.16 * k + 0.03),
-                color: rgba(R_MAGENTA, alfa * k.powf(2.0) * 0.10),
+                r: lado * 0.060,
+                color: rgba(R_CLARO, alfa),
             });
         }
     }
@@ -4976,14 +4998,28 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
     // Caida: la R baja acelerando desde fuera de cuadro y apoya en la pared.
     let caida = (t / ARRANQUE_GOLPE).clamp(0.0, 1.0);
     let alto_inicial = h * 0.95;
-    let mut base = muro_y - alto_inicial * (1.0 - caida) * (1.0 - caida);
+    // El trazo tiene el pie redondeado: se sube media pluma para que apoye
+    // en el canto y no se hunda en el ladrillo.
+    let mut base = muro_y - lado * 0.08 - alto_inicial * (1.0 - caida) * (1.0 - caida);
     // Rebote corto, cada vez menor, con el pie en el mismo sitio.
     if t >= ARRANQUE_GOLPE {
-        base -= 22.0 * (u * std::f32::consts::PI / 0.26).sin().abs() * (-4.0 * u).exp();
+        // Un solo rebote: sube y vuelve al canto. No repica.
+        let dur = 0.34;
+        if u < dur {
+            base -= 26.0 * (u * std::f32::consts::PI / dur).sin();
+        }
     }
     let cx = w * 0.5;
 
     letra(&mut v, lado, cx, base, out);
+
+    // Encendido del neon: la letra se enciende entera justo al acabar el
+    // cometa, en 0,12 s y sin parpadeo.
+    let giro = 0.90;
+    let quieto = ((t - (giro + 0.48)) / 0.12).clamp(0.0, 1.0);
+    if quieto > 0.0 {
+        letra_lit(&mut v, lado, cx, base, out * quieto);
+    }
 
     // Chispas: solo los primeros 0,18 s tras el golpe, encima de la letra
     // para que se vean (detras quedaban tapadas por la R).
@@ -4999,8 +5035,7 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
     }
 
 
-    // El brillo recorre el contorno despues del rebote y se queda encendido.
-    let giro = 0.90;
+    // El brillo recorre el contorno despues del rebote.
     if t > giro {
         let recorrido = ((t - giro) / 0.48).clamp(0.0, 1.0);
         let segs = contorno_r(lado, cx, base);
@@ -6972,6 +7007,22 @@ mod ui {
         t0: std::time::Instant,
         /// Cuando el jugador salta el arranque con un clic o una tecla.
         saltado: Option<std::time::Instant>,
+        /// Arnes de ventana: carpeta, tiempos y capturas pedidas.
+        cap_dir: Option<std::path::PathBuf>,
+        cap_t: Vec<f32>,
+        cap_i: usize,
+        cap_espera: Vec<String>,
+        /// Salto automatico del arnes: (es_tecla, segundo).
+        salto_auto: Option<(bool, f32)>,
+        salto_auto_hecho: bool,
+        /// Abre el perfil solo, para la captura.
+        abre_perfil: bool,
+        /// Medidor de fluidez del arranque.
+        dt_min: f32,
+        dt_max: f32,
+        dt_suma: f32,
+        dt_n: u32,
+        arranque_fin: Option<f32>,
         /// Set on the first drawn frame, when the window is allowed to show.
         revealed: bool,
     }
@@ -7122,8 +7173,101 @@ mod ui {
                 panel_text: "",
                 t0: std::time::Instant::now(),
                 saltado: None,
+                cap_dir: std::env::var_os("RUSTIUM_CAPTURA_VENTANA").map(std::path::PathBuf::from),
+                cap_t: std::env::var("RUSTIUM_CAPTURA_T")
+                    .map(|v| {
+                        v.split(',')
+                            .filter_map(|x| x.trim().parse::<f32>().ok())
+                            .collect()
+                    })
+                    .unwrap_or_else(|_| vec![0.22, 0.44, 0.60, 0.95, 1.15, 1.66, 2.20]),
+                cap_i: 0,
+                cap_espera: Vec::new(),
+                salto_auto: std::env::var("RUSTIUM_SALTO").ok().and_then(|v| {
+                    let v = v.trim().to_string();
+                    let (modo, t) = match v.split_once('@') {
+                        Some((m, t)) => (m.to_string(), t.trim().parse::<f32>().ok().unwrap_or(0.6)),
+                        None => (v, 0.6),
+                    };
+                    if modo.starts_with("clic") {
+                        Some((false, t))
+                    } else if modo.starts_with("tecla") {
+                        Some((true, t))
+                    } else {
+                        None
+                    }
+                }),
+                salto_auto_hecho: false,
+                abre_perfil: std::env::var_os("RUSTIUM_PERFIL").is_some(),
+                dt_min: 0.0,
+                dt_max: 0.0,
+                dt_suma: 0.0,
+                dt_n: 0,
+                arranque_fin: None,
                 revealed: false,
             }
+        }
+
+        /// Arnes de ventana: pide capturas reales del cuadro ya pintado
+        /// (`ViewportCommand::Screenshot`), abre el perfil si toca y cierra al
+        /// terminar. Sin `RUSTIUM_CAPTURA_VENTANA` no hace nada.
+        fn arnes_ventana(&mut self, ctx: &egui::Context) {
+            let Some(dir) = self.cap_dir.clone() else { return };
+            if !self.revealed {
+                return;
+            }
+            if self.dt_n <= 1 && self.cap_i == 0 && self.cap_espera.is_empty() {
+                if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+                    println!("VENTANA rect={r:?} escala={}", ctx.pixels_per_point());
+                }
+            }
+            if self.abre_perfil && !self.show_profile && self.cap_i >= 1 {
+                self.open_profile();
+                println!("PERFIL abierto");
+            }
+            let e = self.t0.elapsed().as_secs_f32();
+            while self.cap_i < self.cap_t.len() && e >= self.cap_t[self.cap_i] {
+                let t = self.cap_t[self.cap_i];
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(t)));
+                self.cap_espera.push(format!("t{t:04.2}"));
+                self.cap_i += 1;
+            }
+            let llegadas: Vec<(f32, egui::ColorImage)> = ctx.input(|i| {
+                i.raw
+                    .events
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        egui::Event::Screenshot { user_data, image, .. } => {
+                            let t = user_data
+                                .data
+                                .as_ref()
+                                .and_then(|d| d.clone().downcast::<f32>().ok())
+                                .map(|b| *b)
+                                .unwrap_or(-1.0);
+                            Some((t, (**image).clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for (t, img) in llegadas {
+                let (w, h) = (img.size[0], img.size[1]);
+                let mut rgba = Vec::with_capacity(w * h * 4);
+                for c in &img.pixels {
+                    rgba.extend_from_slice(&c.to_array());
+                }
+                let ruta = dir.join(format!("ventana_t{t:04.2}.png"));
+                match guardar_png(&ruta, w as u32, h as u32, &rgba) {
+                    Ok(()) => println!("CAPTURA guardada {} ({w}x{h})", ruta.display()),
+                    Err(err) => println!("CAPTURA fallo {err}"),
+                }
+            }
+            let ultimo = self.cap_t.last().copied().unwrap_or(0.0);
+            if self.cap_i >= self.cap_t.len() && e >= ultimo + 0.6 {
+                println!("CIERRA");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint();
         }
 
         /// Arranque: la R cae sobre una pared, choca, rebota, suelta chispas y
@@ -7133,6 +7277,22 @@ mod ui {
                 return;
             }
             let e = self.t0.elapsed().as_secs_f32();
+            let dt = ctx.input(|i| i.stable_dt);
+            if dt > 0.0 {
+                if self.dt_n == 0 || dt < self.dt_min {
+                    self.dt_min = dt;
+                }
+                if dt > self.dt_max {
+                    self.dt_max = dt;
+                }
+                self.dt_suma += dt;
+                self.dt_n += 1;
+            }
+            let medio = if self.dt_n > 0 { self.dt_suma / self.dt_n as f32 } else { 0.0 };
+            // Diagnostico de fluidez: solo en las pruebas con arnes.
+            if self.cap_dir.is_some() {
+                println!("SALTO t={e:.3} saltado={:?} dt={:.1}ms medio={:.1}ms max={:.1}ms", self.saltado.is_some(), dt * 1000.0, medio * 1000.0, self.dt_max * 1000.0);
+            }
             // Una tecla cualquiera también lo salta.
             if self.saltado.is_none() && e < ARRANQUE_TOTAL {
                 let tecla = ctx.input(|i| {
@@ -7200,7 +7360,10 @@ mod ui {
                     }
                     resp.clicked()
                 });
-            if r.inner {
+            // Clic en cualquier sitio del arranque, aunque caiga fuera del
+            // rectangulo que responde.
+            let clic = ctx.input(|i| i.pointer.any_pressed());
+            if (r.inner || clic) && self.saltado.is_none() {
                 self.saltado = Some(std::time::Instant::now());
             }
         }
@@ -10182,6 +10345,7 @@ mod ui {
             }
             self.instance_options(ctx);
             self.profile_modal(ctx);
+            self.arnes_ventana(ctx);
             self.splash(ctx);
             // The window was created hidden; show it now that this frame (black
             // curtain and all) is on its way to the screen.
