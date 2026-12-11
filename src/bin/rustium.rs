@@ -2868,6 +2868,274 @@ fn escribir_atomico(path: &Path, texto: &str) {
     let _ = std::fs::write(path, texto);
 }
 
+// ------------------------------------------------------------ la ventana
+
+/// Pasadas del ajuste de ventana antes de darlo por hecho.
+const PASADAS_VENTANA: u8 = 4;
+
+/// Area util de un monitor (sin barra de tareas), en pixeles fisicos.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Area {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+/// Tamano interior y posicion exterior de la ventana, en pixeles fisicos.
+/// `tam` en (0, 0) quiere decir que no hay tamano guardado.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Geometria {
+    tam: (u32, u32),
+    pos: Option<(i32, i32)>,
+}
+
+/// Area util del monitor mas cercano a `punto`, en pixeles fisicos de pantalla.
+/// En otros sistemas no hay area util: se deja la ventana como la ponga el
+/// sistema.
+#[cfg(windows)]
+fn area_util(punto: (i32, i32)) -> Option<Area> {
+    #[repr(C)]
+    struct Punto {
+        x: i32,
+        y: i32,
+    }
+    #[repr(C)]
+    struct Rect {
+        l: i32,
+        t: i32,
+        r: i32,
+        b: i32,
+    }
+    #[repr(C)]
+    struct Info {
+        cb: u32,
+        monitor: Rect,
+        trabajo: Rect,
+        flags: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn MonitorFromPoint(punto: Punto, flags: u32) -> *mut std::ffi::c_void;
+        fn GetMonitorInfoW(monitor: *mut std::ffi::c_void, info: *mut Info) -> i32;
+    }
+    let mut info = Info {
+        cb: std::mem::size_of::<Info>() as u32,
+        monitor: Rect {
+            l: 0,
+            t: 0,
+            r: 0,
+            b: 0,
+        },
+        trabajo: Rect {
+            l: 0,
+            t: 0,
+            r: 0,
+            b: 0,
+        },
+        flags: 0,
+    };
+    unsafe {
+        // 2 = MONITOR_DEFAULTTONEAREST
+        let monitor = MonitorFromPoint(Punto { x: punto.0, y: punto.1 }, 2);
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+    }
+    Some(Area {
+        x: info.trabajo.l,
+        y: info.trabajo.t,
+        w: (info.trabajo.r - info.trabajo.l).max(1) as u32,
+        h: (info.trabajo.b - info.trabajo.t).max(1) as u32,
+    })
+}
+
+#[cfg(not(windows))]
+fn area_util(_punto: (i32, i32)) -> Option<Area> {
+    None
+}
+
+/// Mete la ventana en `area`: el tamano no pasa del area (quitando lo que ocupa
+/// el marco, `marco`) y la posicion se queda dentro. Sin posicion guardada, se
+/// centra. Devuelve tamano, posicion y si hubo que cambiar algo.
+fn ajusta_ventana(
+    tam: (u32, u32),
+    pos: Option<(i32, i32)>,
+    area: Area,
+    marco: (u32, u32),
+    minimo: (u32, u32),
+) -> ((u32, u32), (i32, i32), bool) {
+    // Lo que cabe de ventana dentro del area util.
+    let sitio_w = area.w.saturating_sub(marco.0).max(1);
+    let sitio_h = area.h.saturating_sub(marco.1).max(1);
+    let w = tam.0.clamp(minimo.0.min(sitio_w), sitio_w);
+    let h = tam.1.clamp(minimo.1.min(sitio_h), sitio_h);
+    let max_x = area.x + (sitio_w - w) as i32;
+    let max_y = area.y + (sitio_h - h) as i32;
+    let (x, y) = match pos {
+        None => (
+            area.x + (sitio_w - w) as i32 / 2,
+            area.y + (sitio_h - h) as i32 / 2,
+        ),
+        Some((x, y)) => (x.clamp(area.x, max_x), y.clamp(area.y, max_y)),
+    };
+    let cambio = (w, h) != tam || Some((x, y)) != pos;
+    ((w, h), (x, y), cambio)
+}
+
+/// Rectangulo de Win32, en pixeles fisicos.
+#[cfg(windows)]
+#[repr(C)]
+struct RectWin {
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+}
+
+/// Ventana propia: handle, tamano interior, posicion exterior y marco, en
+/// pixeles fisicos, leidos del sistema (asi el escalado de Windows ya va dentro).
+#[cfg(windows)]
+fn ventana_fisica() -> Option<(isize, (u32, u32), (i32, i32), (u32, u32))> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            cb: extern "system" fn(*mut std::ffi::c_void, isize) -> i32,
+            p: isize,
+        ) -> i32;
+        fn GetWindowThreadProcessId(w: *mut std::ffi::c_void, pid: *mut u32) -> u32;
+        fn GetWindowRect(w: *mut std::ffi::c_void, r: *mut RectWin) -> i32;
+        fn GetClientRect(w: *mut std::ffi::c_void, r: *mut RectWin) -> i32;
+    }
+    extern "system" fn busca(w: *mut std::ffi::c_void, p: isize) -> i32 {
+        unsafe {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(w, &mut pid);
+            if pid != std::process::id() {
+                return 1;
+            }
+            let mut fuera = RectWin { l: 0, t: 0, r: 0, b: 0 };
+            let mut dentro = RectWin { l: 0, t: 0, r: 0, b: 0 };
+            if GetWindowRect(w, &mut fuera) == 0 || GetClientRect(w, &mut dentro) == 0 {
+                return 1;
+            }
+            let (w0, h0) = (dentro.r - dentro.l, dentro.b - dentro.t);
+            let (ow, oh) = (fuera.r - fuera.l, fuera.b - fuera.t);
+            // Solo la ventana del launcher: cliente util y marco de ventana.
+            if w0 < 100 || h0 < 100 || ow <= w0 || oh <= h0 {
+                return 1;
+            }
+            let salida = &mut *(p as *mut Option<(isize, (u32, u32), (i32, i32), (u32, u32))>);
+            *salida = Some((
+                w as isize,
+                (w0 as u32, h0 as u32),
+                (fuera.l, fuera.t),
+                ((ow - w0) as u32, (oh - h0) as u32),
+            ));
+            0
+        }
+    }
+    let mut salida: Option<(isize, (u32, u32), (i32, i32), (u32, u32))> = None;
+    unsafe {
+        EnumWindows(busca, &mut salida as *mut _ as isize);
+    }
+    salida
+}
+
+/// Pone el marco de la ventana propia en `pos`, con el cliente de `tam`. Todo
+/// en pixeles fisicos; Windows se encarga del escalado.
+#[cfg(windows)]
+fn coloca_ventana(tam: (u32, u32), pos: (i32, i32)) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            w: *mut std::ffi::c_void,
+            after: *mut std::ffi::c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    let Some((hwnd, _, _, marco)) = ventana_fisica() else { return };
+    unsafe {
+        // 0x0004 = SWP_NOZORDER, 0x0010 = SWP_NOACTIVATE
+        SetWindowPos(
+            hwnd as *mut std::ffi::c_void,
+            std::ptr::null_mut(),
+            pos.0,
+            pos.1,
+            (tam.0 + marco.0) as i32,
+            (tam.1 + marco.1) as i32,
+            0x0004 | 0x0010,
+        );
+    }
+}
+
+/// Lee `win=WxH` y `winpos=X,Y` de config.txt. Las dos lineas son opcionales,
+/// asi que un archivo con solo una sigue valiendo.
+fn parse_geometria(txt: &str) -> Geometria {
+    let mut tam = (0, 0);
+    let mut pos = None;
+    for linea in txt.lines() {
+        let linea = linea.trim();
+        if let Some(v) = linea.strip_prefix("win=") {
+            if let Some((w, h)) = v.split_once('x') {
+                if let (Ok(w), Ok(h)) = (w.trim().parse::<u32>(), h.trim().parse::<u32>()) {
+                    if w > 0 && h > 0 {
+                        tam = (w, h);
+                    }
+                }
+            }
+        } else if let Some(v) = linea.strip_prefix("winpos=") {
+            if let Some((x, y)) = v.split_once(',') {
+                if let (Ok(x), Ok(y)) = (x.trim().parse::<i32>(), y.trim().parse::<i32>()) {
+                    pos = Some((x, y));
+                }
+            }
+        }
+    }
+    Geometria { tam, pos }
+}
+
+fn geometria_guardada() -> Geometria {
+    let nada = Geometria {
+        tam: (0, 0),
+        pos: None,
+    };
+    config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| parse_geometria(&t))
+        .unwrap_or(nada)
+}
+
+/// Nuevo texto de config.txt con la ventana; el resto de claves se queda.
+fn geometria_a_texto(previo: &str, tam: (u32, u32), pos: (i32, i32)) -> String {
+    let mut lineas: Vec<String> = previo.lines().map(str::to_string).collect();
+    lineas.retain(|linea| {
+        let clave = linea.trim_start().split('=').next().unwrap_or("");
+        clave != "win" && clave != "winpos"
+    });
+    lineas.push(format!("win={}x{}", tam.0, tam.1));
+    lineas.push(format!("winpos={},{}", pos.0, pos.1));
+    lineas.join("\n") + "\n"
+}
+
+/// Deja el tamano y la posicion corregidos, sin tocar lo que haya escrito el
+/// juego u otra version. Escribe solo si cambia algo.
+fn guarda_geometria(tam: (u32, u32), pos: (i32, i32)) {
+    let Some(p) = config_path() else { return };
+    let previo = std::fs::read_to_string(&p).unwrap_or_default();
+    let texto = geometria_a_texto(&previo, tam, pos);
+    if texto != previo {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        escribir_atomico(&p, &texto);
+    }
+}
+
 fn instances_path() -> Option<PathBuf> {
     Some(config_path()?.parent()?.join("instances.txt"))
 }
@@ -7047,6 +7315,12 @@ mod ui {
         arranque_fin: Option<f32>,
         /// Set on the first drawn frame, when the window is allowed to show.
         revealed: bool,
+        /// Pasadas del ajuste de ventana: 0 sin empezar, `PASADAS` ya esta.
+        geo: u8,
+        /// Lo pedido al sistema, para saber si ya lo ha aplicado.
+        geo_obj: Option<((u32, u32), (i32, i32))>,
+        /// La geometria ya se guardo al cerrar.
+        geo_guardada: bool,
         /// Arranque medido: instancias y construccion de la ventana, en ms.
         ms_arranque: (f64, f64),
         /// El tamano de la ventana se imprime una vez, no en cada cuadro.
@@ -7233,8 +7507,180 @@ mod ui {
                 dt_n: 0,
                 arranque_fin: None,
                 revealed: false,
+                geo: 0,
+                geo_obj: None,
+                geo_guardada: false,
                 ms_arranque: (ms_inst, T_INICIO.get().map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)),
                 cap_anunciado: false,
+            }
+        }
+
+        /// Tamano interior, posicion exterior y marco de la ventana ahora mismo,
+        /// en pixeles fisicos, y la escala para mandar ordenes en puntos. En
+        /// Windows lo dice el sistema, que ya aplica el escalado.
+        #[cfg(windows)]
+        fn ventana_px(ctx: &egui::Context) -> Option<((u32, u32), (i32, i32), (u32, u32), f32)> {
+            let ppp = ctx.input(|i| {
+                i.viewport()
+                    .native_pixels_per_point
+                    .unwrap_or_else(|| i.pixels_per_point())
+            });
+            ventana_fisica().map(|(_, tam, pos, marco)| (tam, pos, marco, ppp.max(0.1)))
+        }
+
+        #[cfg(not(windows))]
+        fn ventana_px(ctx: &egui::Context) -> Option<((u32, u32), (i32, i32), (u32, u32), f32)> {
+            let (inner, outer, ppp) = ctx.input(|i| {
+                let v = i.viewport();
+                (
+                    v.inner_rect,
+                    v.outer_rect,
+                    v.native_pixels_per_point.unwrap_or_else(|| i.pixels_per_point()),
+                )
+            });
+            let (inner, outer) = (inner?, outer?);
+            let ppp = if ppp > 0.0 { ppp } else { 1.0 };
+            let px = |v: f32| (v * ppp).round();
+            let tam = (px(inner.width()) as u32, px(inner.height()) as u32);
+            let pos = (px(outer.left()) as i32, px(outer.top()) as i32);
+            let marco = (
+                px(outer.width() - inner.width()) as u32,
+                px(outer.height() - inner.height()) as u32,
+            );
+            Some((tam, pos, marco, ppp))
+        }
+
+        /// Pide al sistema un tamano y una posicion, en pixeles fisicos. Si la
+        /// pantalla no da para el minimo de 1000x600, el minimo baja tambien.
+        #[cfg(windows)]
+        fn pide_ventana(
+            ctx: &egui::Context,
+            tam: (u32, u32),
+            pos: (i32, i32),
+            _ppp: f32,
+            minimo: (u32, u32),
+        ) {
+            if tam.0 < minimo.0 || tam.1 < minimo.1 {
+                let ppp = ctx.input(|i| {
+                    i.viewport()
+                        .native_pixels_per_point
+                        .unwrap_or_else(|| i.pixels_per_point())
+                });
+                let ppp = if ppp > 0.0 { ppp } else { 1.0 };
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+                    tam.0 as f32 / ppp,
+                    tam.1 as f32 / ppp,
+                )));
+            }
+            coloca_ventana(tam, pos);
+        }
+
+        #[cfg(not(windows))]
+        fn pide_ventana(
+            ctx: &egui::Context,
+            tam: (u32, u32),
+            pos: (i32, i32),
+            ppp: f32,
+            minimo: (u32, u32),
+        ) {
+            let punto = |v: u32| v as f32 / ppp;
+            if tam.0 < minimo.0 || tam.1 < minimo.1 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+                    punto(tam.0).max(100.0),
+                    punto(tam.1).max(100.0),
+                )));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                punto(tam.0),
+                punto(tam.1),
+            )));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                pos.0 as f32 / ppp,
+                pos.1 as f32 / ppp,
+            )));
+        }
+
+        /// Deja la ventana dentro del area util del monitor antes de mostrarla y
+        /// apunta el tamano y la posicion en config.txt. Primero manda lo
+        /// guardado (o el centro, si no hay nada) y despues comprueba que el
+        /// sistema lo ha puesto asi.
+        fn limita_ventana(&mut self, ctx: &egui::Context) {
+            if self.geo >= PASADAS_VENTANA {
+                return;
+            }
+            // El arnes fija tamano y posicion: no se tocan.
+            if std::env::var_os("RUSTIUM_TAM").is_some()
+                || std::env::var_os("RUSTIUM_POS").is_some()
+            {
+                self.geo = PASADAS_VENTANA;
+                return;
+            }
+            let Some((ahora_tam, ahora_pos, marco, ppp)) = Self::ventana_px(ctx) else {
+                self.geo = PASADAS_VENTANA;
+                return;
+            };
+            let minimo = ((1000.0 * ppp) as u32, (600.0 * ppp) as u32);
+            let cerca = |a: (u32, u32), b: (u32, u32)| {
+                a.0.abs_diff(b.0) <= 2 && a.1.abs_diff(b.1) <= 2
+            };
+            let cerca_pos = |a: (i32, i32), b: (i32, i32)| {
+                (a.0 - b.0).abs() <= 2 && (a.1 - b.1).abs() <= 2
+            };
+
+            let objetivo = match self.geo_obj {
+                Some(o) => o,
+                None => {
+                    // Primera pasada: lo guardado manda. Sin nada guardado se
+                    // centra en el monitor donde ha salido la ventana.
+                    let guardada = geometria_guardada();
+                    let centro = (
+                        ahora_pos.0 + ahora_tam.0 as i32 / 2,
+                        ahora_pos.1 + ahora_tam.1 as i32 / 2,
+                    );
+                    let Some(area) = area_util(guardada.pos.unwrap_or(centro)) else {
+                        guarda_geometria(ahora_tam, ahora_pos);
+                        self.geo = PASADAS_VENTANA;
+                        return;
+                    };
+                    let base = if guardada.tam.0 > 0 && guardada.tam.1 > 0 {
+                        guardada.tam
+                    } else {
+                        ahora_tam
+                    };
+                    let (tam, pos, _) = ajusta_ventana(base, guardada.pos, area, marco, minimo);
+                    self.geo_obj = Some((tam, pos));
+                    (tam, pos)
+                }
+            };
+
+            if cerca(objetivo.0, ahora_tam) && cerca_pos(objetivo.1, ahora_pos) {
+                guarda_geometria(objetivo.0, objetivo.1);
+                self.geo = PASADAS_VENTANA;
+                return;
+            }
+            self.geo += 1;
+            if self.geo >= PASADAS_VENTANA {
+                // El sistema no acepta ese sitio: se guarda lo que hay, que ya
+                // esta dentro de la pantalla.
+                guarda_geometria(ahora_tam, ahora_pos);
+                return;
+            }
+            Self::pide_ventana(ctx, objetivo.0, objetivo.1, ppp, minimo);
+        }
+
+        /// Guarda donde esta la ventana ahora mismo. Se llama al cerrar.
+        fn guarda_ventana(&mut self, ctx: &egui::Context) {
+            if self.geo_guardada {
+                return;
+            }
+            self.geo_guardada = true;
+            if std::env::var_os("RUSTIUM_TAM").is_some()
+                || std::env::var_os("RUSTIUM_POS").is_some()
+            {
+                return;
+            }
+            if let Some((tam, pos, _, _)) = Self::ventana_px(ctx) {
+                guarda_geometria(tam, pos);
             }
         }
 
@@ -9477,7 +9923,8 @@ mod ui {
             // replace the executables.
             if self.dl_done.is_some() && !self.starting_setup {
                 self.starting_setup = true;
-                if let Some(p) = &self.dl_done {
+                if let Some(p) = self.dl_done.clone() {
+                    self.guarda_ventana(ctx);
                     let _ = std::process::Command::new(p).spawn();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -9494,6 +9941,11 @@ mod ui {
 
         fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
             ctx.set_visuals(egui::Visuals::dark());
+            // Hidden until the size and the position are inside the monitor.
+            self.limita_ventana(ctx);
+            if ctx.input(|i| i.viewport().close_requested()) {
+                self.guarda_ventana(ctx);
+            }
             // The window is created hidden while fonts and the GPU wake up. The
             // intro clock starts with the first paint, not with construction, so
             // the fall is never half over before the window is on screen.
@@ -10412,8 +10864,9 @@ mod ui {
             self.arnes_ventana(ctx);
             self.splash(ctx);
             // The window was created hidden; show it now that this frame (black
-            // curtain and all) is on its way to the screen.
-            if !self.revealed {
+            // curtain and all) is on its way to the screen, and without the
+            // window hanging off the monitor.
+            if !self.revealed && self.geo >= PASADAS_VENTANA {
                 self.revealed = true;
                 if std::env::var_os("RUSTIUM_OCULTA").is_none() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -11531,6 +11984,64 @@ mod tests {
         assert!(texto.contains("sens=0.70\n"));
         assert!(!texto.contains("lang=en"));
         assert_eq!(texto.matches("game=").count(), 1);
+    }
+
+    #[test]
+    fn la_ventana_cabe_siempre_en_la_pantalla() {
+        let area = Area {
+            x: 0,
+            y: 0,
+            w: 1536,
+            h: 816,
+        };
+        let marco = (16, 38);
+        let minimo = (1000, 600);
+
+        // Cae por debajo del area util (barra de tareas): sube hasta el fondo.
+        let (tam, pos, cambio) =
+            ajusta_ventana((1120, 680), Some((128, 500)), area, marco, minimo);
+        assert_eq!(tam, (1120, 680));
+        assert_eq!(pos, (128, 98));
+        assert!(cambio);
+
+        // Mas grande que la pantalla y con la esquina fuera: se recorta y se
+        // pega a la esquina del area util.
+        let (tam, pos, cambio) =
+            ajusta_ventana((2000, 1400), Some((-50, 0)), area, marco, minimo);
+        assert_eq!(tam, (1520, 778));
+        assert_eq!(pos, (0, 0));
+        assert!(cambio);
+
+        // Un caso que ya cabe no se toca.
+        let (tam, pos, cambio) =
+            ajusta_ventana((1120, 680), Some((50, 40)), area, marco, minimo);
+        assert_eq!(tam, (1120, 680));
+        assert_eq!(pos, (50, 40));
+        assert!(!cambio);
+
+        // Sin posicion guardada se centra.
+        let (tam, pos, cambio) = ajusta_ventana((1120, 680), None, area, marco, minimo);
+        assert_eq!(tam, (1120, 680));
+        assert_eq!(pos, (200, 49));
+        assert!(cambio);
+    }
+
+    #[test]
+    fn la_ventana_se_guarda_por_su_clave_en_config() {
+        let previo = "lang=es\ngame=0.30-s\nwin=800x600\nwinpos=10,20\n";
+        let texto = geometria_a_texto(&previo, (1120, 680), (5, 6));
+        // El resto de claves se queda y `win=` sale una sola vez.
+        assert!(texto.contains("game=0.30-s\n"));
+        assert!(texto.contains("lang=es\n"));
+        assert_eq!(texto.matches("win=").count(), 1);
+        assert_eq!(texto.matches("winpos=").count(), 1);
+        let leida = parse_geometria(&texto);
+        assert_eq!(leida.tam, (1120, 680));
+        assert_eq!(leida.pos, Some((5, 6)));
+        // Un config sin geometria da cero y sin posicion.
+        let vacia = parse_geometria("lang=en\n");
+        assert_eq!(vacia.tam, (0, 0));
+        assert_eq!(vacia.pos, None);
     }
 
     #[test]
