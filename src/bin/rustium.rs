@@ -4920,156 +4920,90 @@ fn destello_borde(v: &mut Vec<Pieza>, centro: [f32; 2], lado: f32, fuerza: f32) 
     }
 }
 
-/// Recorta un segmento contra una caja [x, y, ancho, alto] (Liang-Barsky).
-fn recorta(a: [f32; 2], b: [f32; 2], caja: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
-    let (x0, y0) = (caja[0], caja[1]);
-    let (x1, y1) = (caja[0] + caja[2], caja[1] + caja[3]);
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let mut t0 = 0.0f32;
-    let mut t1 = 1.0f32;
-    let p = [-dx, dx, -dy, dy];
-    let q = [a[0] - x0, x1 - a[0], a[1] - y0, y1 - a[1]];
-    for i in 0..4 {
-        if p[i].abs() < 1e-6 {
-            if q[i] < 0.0 {
-                return None;
-            }
-        } else {
-            let r = q[i] / p[i];
-            if p[i] < 0.0 {
-                if r > t1 {
-                    return None;
-                }
-                t0 = t0.max(r);
-            } else {
-                if r < t0 {
-                    return None;
-                }
-                t1 = t1.min(r);
-            }
-        }
-    }
-    Some((
-        [a[0] + dx * t0, a[1] + dy * t0],
-        [a[0] + dx * t1, a[1] + dy * t1],
-    ))
-}
-
-/// Glow diagonal: una franja ancha y suave, a 45 grados, va de la esquina de
-/// abajo a la izquierda a la de arriba a la derecha y cruza la letra de
-/// esquina a esquina. No lleva cabeza blanca ni borde marcado: el brillo se
-/// apaga con una curva suave en los dos lados. La letra queda encendida por
-/// donde ya paso.
-fn glow_diagonal(
-    v: &mut Vec<Pieza>,
-    lado: f32,
-    cx: f32,
-    base: f32,
-    avance: f32,
-    alfa: f32,
-    w: f32,
-    h: f32,
-) {
+/// Shine diagonal recortado a la letra. La rejilla del glifo hace de mascara:
+/// cada trozo de franja se pinta solo si la celda es parte de la R, asi que
+/// fuera de la letra el fondo sigue negro. La franja va a 45 grados, es
+/// estrecha, tiene caida suave y un punto mas brillante en el centro; lo que
+/// ya paso queda un poco mas claro, sin borde marcado.
+fn glow_diagonal(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, avance: f32, alfa: f32) {
     let (cell, x0, y0) = rejilla_r(lado, cx, base);
     let lado_letra = cell * 7.0;
     let avance = avance.clamp(0.0, 1.0);
-    // Proyeccion sobre la diagonal de la letra: 0 en la esquina de abajo a la
-    // izquierda y 1 en la de arriba a la derecha.
-    let s_de = |px: f32, py: f32| {
-        (((px - x0) + (y0 + lado_letra - py)) / (2.0 * lado_letra)).clamp(0.0, 1.0)
-    };
     let n = std::f32::consts::FRAC_1_SQRT_2;
-    // La banda viaja en diagonal: su centro barre la diagonal de la letra mas
-    // su propio ancho a los dos lados, asi entra y sale entera.
-    let mitad = lado * 0.42;
+    // Coordenada a lo largo del barrido: p = (x + y) * n. Vale p_lo en la
+    // esquina de arriba a la izquierda y crece hasta la de abajo a la derecha.
+    // Las lineas de la franja van a 45 grados, de abajo-izquierda a
+    // arriba-derecha.
+    let p_lo = (x0 + y0) * n;
     let diagonal = lado_letra * std::f32::consts::SQRT_2;
-    let centro_letra = [x0 + lado_letra * 0.5, y0 + lado_letra * 0.5];
-    let q_c = (centro_letra[0] + centro_letra[1]) * n - diagonal * 0.5 - mitad
-        + (diagonal + 2.0 * mitad) * avance;
-    let q_centro = (centro_letra[0] + centro_letra[1]) * n;
-    let desplazo = q_c - q_centro;
-    // Frente de la luz: lo que queda por debajo ya esta encendido. Sin
-    // recortar, para saber cuando la banda ha salido entera de la letra.
-    let s_frente = (diagonal * 0.5 + desplazo + mitad) / diagonal;
-
-    let lit = mezcla(R_MAGENTA, R_CLARO, 0.25);
-    for gy in -1..=7 {
-        for gx in -1..=7 {
-            if r_pixel(gx, gy) {
-                continue;
+    // Franja estrecha: 34 % del lado de la letra, 17 % a cada lado del centro.
+    let mitad = lado * 0.17;
+    let media_s = mitad / diagonal;
+    // El centro entra desde fuera y sale por el otro lado, asi la franja no
+    // aparece cortada ni antes ni despues.
+    let s_centro = -media_s + (1.0 + 2.0 * media_s) * avance;
+    let s_frente = s_centro + media_s;
+    let brillo = 0.82 * alfa;
+    let subido = 0.16 * alfa;
+    let color = [1.0, 0.965, 0.995];
+    // Lo que ya paso queda un poco mas claro: una capa tenue por celda del
+    // glifo, con el frente suavizado para que el escalon no se note.
+    if subido > 0.004 {
+        for gy in 0..7 {
+            for gx in 0..7 {
+                if !r_pixel(gx, gy) {
+                    continue;
+                }
+                let px = x0 + gx as f32 * cell + cell * 0.5;
+                let py = y0 + gy as f32 * cell + cell * 0.5;
+                let s = ((px + py) * n - p_lo) / diagonal;
+                let barrido = ((s_frente - s) / 0.045).clamp(0.0, 1.0);
+                let a = barrido * subido;
+                if a > 0.004 {
+                    v.push(Pieza::Recto {
+                        r: [x0 + gx as f32 * cell, y0 + gy as f32 * cell, cell, cell],
+                        color: rgba(color, a),
+                    });
+                }
             }
-            let vecino = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                .iter()
-                .any(|(dx, dy)| r_pixel(gx + dx, gy + dy));
-            if !vecino {
-                continue;
-            }
-            let px = x0 + gx as f32 * cell + cell * 0.5;
-            let py = y0 + gy as f32 * cell + cell * 0.5;
-            if s_de(px, py) > s_frente {
-                continue;
-            }
-            v.push(Pieza::Pixel {
-                x: x0 + gx as f32 * cell,
-                y: y0 + gy as f32 * cell,
-                lado: cell,
-                color: rgba([0.50, 0.08, 0.28], alfa),
-            });
         }
     }
-    for gy in 0..7 {
-        for gx in 0..7 {
-            if !r_pixel(gx, gy) {
-                continue;
+    // Filas de 1 px cortadas por la rejilla del glifo: el brillo se pinta por
+    // dentro de la letra y con la caida de la franja.
+    let paso = 2.0f32;
+    let mut y = y0;
+    while y < y0 + lado_letra {
+        let gy = ((y - y0) / cell).floor() as i32;
+        let yc = y + 0.5;
+        let x_centro = p_lo / n + s_centro * diagonal / n - yc;
+        let ancho = mitad / n;
+        let mut x = (x_centro - ancho).max(x0).floor();
+        let x_fin = (x_centro + ancho).min(x0 + lado_letra);
+        while x < x_fin {
+            let trozo = (x_fin - x).min(paso);
+            let gx = ((x - x0) / cell).floor() as i32;
+            let gxd = ((x + trozo - 0.5 - x0) / cell).floor() as i32;
+            // Mascara: el trozo solo se pinta si toda su anchura cae dentro de
+            // celdas del glifo. Asi no se sale ni un pixel de la letra.
+            if r_pixel(gx, gy) && r_pixel(gxd, gy) {
+                let pv = (x + trozo * 0.5 + yc) * n;
+                let d = (pv - p_lo) / diagonal - s_centro;
+                let banda = if d.abs() < media_s {
+                    (1.0 - (d / media_s).powi(2)).powf(1.6)
+                } else {
+                    0.0
+                };
+                let a = (banda * brillo).min(alfa);
+                if a > 0.004 {
+                    v.push(Pieza::Recto {
+                        r: [x, y, trozo, 1.0],
+                        color: rgba(color, a),
+                    });
+                }
             }
-            let px = x0 + gx as f32 * cell;
-            let py = y0 + gy as f32 * cell;
-            if s_de(px + cell * 0.5, py + cell * 0.5) > s_frente {
-                continue;
-            }
-            v.push(Pieza::Pixel {
-                x: px,
-                y: py,
-                lado: cell,
-                color: rgba(lit, alfa),
-            });
+            x += paso;
         }
-    }
-
-    // La franja: muchas lineas diagonales finas y tenues, cada una con la
-    // opacidad de una gaussiana. Juntas dan un brillo ancho y sin escalones.
-    // Las lineas cruzan la pantalla entera, asi que no tienen borde cortado.
-    let caja = [0.0, 0.0, w, h];
-    let dir = [n, -n];
-    let paso = 1.5f32;
-    // Cuando la banda ya ha salido de la letra se apaga: el neon queda fijo.
-    let salida = if s_frente >= 1.0 {
-        1.0 - ((s_frente - 1.0) / 0.30).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    let pico = 0.15f32 * alfa * salida;
-    let largo = w + h;
-    let mut d = -mitad;
-    while d <= mitad {
-        let x = d / mitad;
-        let a = (1.0 - x * x).powf(1.8) * pico;
-        if a > 0.002 {
-            let o = desplazo + d;
-            let c = [centro_letra[0] + n * o, centro_letra[1] + n * o];
-            let p0 = [c[0] - dir[0] * largo, c[1] - dir[1] * largo];
-            let p1 = [c[0] + dir[0] * largo, c[1] + dir[1] * largo];
-            if let Some((aa, bb)) = recorta(p0, p1, caja) {
-                v.push(Pieza::Trazo {
-                    a: aa,
-                    b: bb,
-                    grosor: paso * 2.4,
-                    color: rgba(mezcla(R_MAGENTA, [1.0, 1.0, 1.0], 0.35), a),
-                    redondo: false,
-                });
-            }
-        }
-        d += paso;
+        y += 1.0;
     }
 }
 
@@ -5119,7 +5053,7 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
     // neon encendido por detras hasta que la cortina se desvanece.
     if t > BARRIDO_INICIO {
         let avance = ((t - BARRIDO_INICIO) / BARRIDO_DURACION).clamp(0.0, 1.0);
-        glow_diagonal(&mut v, lado, cx, base, avance, out, w, h);
+        glow_diagonal(&mut v, lado, cx, base, avance, out);
     }
     v
 }
@@ -5161,8 +5095,11 @@ pub fn rasteriza(piezas: &[Pieza], w: u32, h: u32) -> Vec<u8> {
                         // Cobertura analitica del rectangulo en este pixel.
                         let cx = (x as f32 + 0.5) / ss as f32;
                         let cy = (y as f32 + 0.5) / ss as f32;
-                        let cov = (r[2].min(cx - (r[0] - 0.5 / ss as f32)).max(0.0)).min(1.0);
-                        let cov = cov.min((r[3].min(cy - (r[1] - 0.5 / ss as f32))).max(0.0).min(1.0));
+                        // Cobertura real: solape del subpixel con el rectangulo.
+                        let hw = 0.5 / ss as f32;
+                        let ox = ((r[0] + r[2]).min(cx + hw) - r[0].max(cx - hw)).max(0.0);
+                        let oy = ((r[1] + r[3]).min(cy + hw) - r[1].max(cy - hw)).max(0.0);
+                        let cov = (ox * ss as f32).min(1.0) * (oy * ss as f32).min(1.0);
                         pinta(x, y, c, cov);
                     }
                 }
@@ -7426,10 +7363,20 @@ mod ui {
                     for pieza in escena_arranque(e.min(ARRANQUE_TOTAL), out, zona.width(), zona.height()) {
                         match pieza {
                             Pieza::Recto { r, color } => {
+                                // Alineado al pixel fisico: los trozos del shine se
+                                // tocan sin dejar rendijas.
+                                let ppp = ctx.pixels_per_point();
+                                let s = |v: f32| (v * ppp).round() / ppp;
                                 p.rect_filled(
-                                    egui::Rect::from_min_size(
-                                        egui::pos2(zona.left() + r[0], zona.top() + r[1]),
-                                        egui::vec2(r[2].max(0.0), r[3].max(0.0)),
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(
+                                            s(zona.left() + r[0]),
+                                            s(zona.top() + r[1]),
+                                        ),
+                                        egui::pos2(
+                                            s(zona.left() + r[0] + r[2].max(0.0)),
+                                            s(zona.top() + r[1] + r[3].max(0.0)),
+                                        ),
                                     ),
                                     0.0,
                                     col(color),
