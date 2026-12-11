@@ -1162,6 +1162,11 @@ struct ProfileTexts {
     skin_clear: &'static str,
     skin_hint: &'static str,
     skin_bad: &'static str,
+    foto_label: &'static str,
+    foto_choose: &'static str,
+    foto_clear: &'static str,
+    foto_hint: &'static str,
+    foto_bad: &'static str,
 }
 
 fn profile_texts(l: Lang) -> ProfileTexts {
@@ -1183,6 +1188,11 @@ fn profile_texts(l: Lang) -> ProfileTexts {
             skin_clear: "Use default",
             skin_hint: "64×32 or 64×64 PNG (classic model, top half is used).",
             skin_bad: "That file is not a 64×32 or 64×64 PNG under 1 MB.",
+            foto_label: "Profile photo",
+            foto_choose: "Choose PNG…",
+            foto_clear: "Remove photo",
+            foto_hint: "Square PNG, up to 4 MB. It is saved in the launcher's data folder.",
+            foto_bad: "That file is not a PNG of up to 4 MB.",
         },
         Lang::Es => ProfileTexts {
             title: "Perfil",
@@ -1201,6 +1211,11 @@ fn profile_texts(l: Lang) -> ProfileTexts {
             skin_clear: "Usar la de por defecto",
             skin_hint: "PNG de 64×32 o 64×64 (modelo clásico, se usa la mitad superior).",
             skin_bad: "Ese archivo no es un PNG de 64×32 o 64×64 de menos de 1 MB.",
+            foto_label: "Foto de perfil",
+            foto_choose: "Elegir PNG…",
+            foto_clear: "Quitar foto",
+            foto_hint: "PNG cuadrado, hasta 4 MB. Se guarda en la carpeta de datos del launcher.",
+            foto_bad: "Ese archivo no es un PNG de hasta 4 MB.",
         },
         Lang::Pt => ProfileTexts {
             title: "Perfil",
@@ -1219,6 +1234,11 @@ fn profile_texts(l: Lang) -> ProfileTexts {
             skin_clear: "Usar a predefinida",
             skin_hint: "PNG de 64×32 ou 64×64 (modelo clássico, usa-se a metade de cima).",
             skin_bad: "Esse ficheiro não é um PNG de 64×32 ou 64×64 com menos de 1 MB.",
+            foto_label: "Foto de perfil",
+            foto_choose: "Escolher PNG…",
+            foto_clear: "Remover foto",
+            foto_hint: "PNG quadrado, até 4 MB. Fica na pasta de dados do launcher.",
+            foto_bad: "Esse ficheiro não é um PNG de até 4 MB.",
         },
         Lang::Fr => ProfileTexts {
             title: "Profil",
@@ -1237,6 +1257,11 @@ fn profile_texts(l: Lang) -> ProfileTexts {
             skin_clear: "Utiliser celle par défaut",
             skin_hint: "PNG 64×32 ou 64×64 (modèle classique, la moitié supérieure est utilisée).",
             skin_bad: "Ce fichier n'est pas un PNG 64×32 ou 64×64 de moins de 1 Mo.",
+            foto_label: "Photo de profil",
+            foto_choose: "Choisir un PNG…",
+            foto_clear: "Retirer la photo",
+            foto_hint: "PNG carré, jusqu'à 4 Mo. Enregistré dans le dossier de données du launcher.",
+            foto_bad: "Ce fichier n'est pas un PNG de 4 Mo maximum.",
         },
         Lang::De => ProfileTexts {
             title: "Profil",
@@ -1255,6 +1280,11 @@ fn profile_texts(l: Lang) -> ProfileTexts {
             skin_clear: "Standard verwenden",
             skin_hint: "PNG mit 64×32 oder 64×64 (klassisches Modell, obere Hälfte wird genutzt).",
             skin_bad: "Diese Datei ist kein PNG mit 64×32 oder 64×64 unter 1 MB.",
+            foto_label: "Profilbild",
+            foto_choose: "PNG wählen…",
+            foto_clear: "Foto entfernen",
+            foto_hint: "Quadratisches PNG, bis 4 MB. Wird im Datenordner des Launchers gespeichert.",
+            foto_bad: "Diese Datei ist kein PNG bis 4 MB.",
         },
     }
 }
@@ -5030,6 +5060,39 @@ mod ui {
         dialog.pick_folder()
     }
 
+    /// `perfil.png` dentro de la carpeta de datos del launcher.
+    fn foto_perfil_path() -> Option<PathBuf> {
+        data_dir().map(|d| d.join("perfil.png"))
+    }
+
+    /// PNG a ColorImage para el avatar, encogido a 512 px como mucho: una foto
+    /// de movil ocupa megas y el avatar solo mide 84 px.
+    fn leer_foto(bytes: &[u8]) -> Option<egui::ColorImage> {
+        let img = png_color_image(bytes)?;
+        if img.size[0] > 512 || img.size[1] > 512 {
+            Some(shrink_image(&img, 512, 512))
+        } else {
+            Some(img)
+        }
+    }
+
+    fn cargar_foto_perfil(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        let p = foto_perfil_path()?;
+        let bytes = std::fs::read(p).ok()?;
+        if bytes.len() > 4 * 1024 * 1024 {
+            return None;
+        }
+        let img = leer_foto(&bytes)?;
+        Some(ctx.load_texture("perfil-foto", img, egui::TextureOptions::LINEAR))
+    }
+
+    /// Selector nativo de la foto de perfil (PNG).
+    fn elegir_skinn() -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .pick_file()
+    }
+
     /// Native PNG picker for a custom skin. The file is only read to check its
     /// size, so a wrong image is rejected in the dialog and never reaches the
     /// instance.
@@ -5440,7 +5503,33 @@ mod ui {
     /// Square account tile, the spot where the official launcher shows the
     /// player's head. Our identities have no skin, so it carries the initial of
     /// the chosen name, which updates as the field is typed.
-    fn paint_avatar(p: &egui::Painter, rect: egui::Rect, name: Option<&str>) {
+    fn paint_avatar(
+        p: &egui::Painter,
+        rect: egui::Rect,
+        name: Option<&str>,
+        foto: Option<&egui::TextureHandle>,
+    ) {
+        let radio = (rect.width() * 0.22).round();
+        if let Some(t) = foto {
+            // La foto cubre el marco cuadrado; el borde magenta la separa del
+            // fondo igual que el aro del avatar con la inicial.
+            let lado = rect.width().min(rect.height());
+            let dst = egui::Rect::from_center_size(rect.center(), egui::vec2(lado, lado));
+            p.image(
+                t.id(),
+                dst,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            p.rect(
+                rect,
+                radio,
+                Color32::TRANSPARENT,
+                egui::Stroke::new(1.5_f32, MAGENTA),
+                egui::StrokeKind::Inside,
+            );
+            return;
+        }
         let stroke = if name.is_some() {
             Color32::from_rgba_unmultiplied(255, 61, 146, 130)
         } else {
@@ -5463,9 +5552,24 @@ mod ui {
         p.galley(at, galley, color);
     }
 
-    fn profile_avatar(ui: &mut egui::Ui, name: Option<&str>, size: f32) {
+    fn profile_avatar(
+        ui: &mut egui::Ui,
+        name: Option<&str>,
+        foto: Option<&egui::TextureHandle>,
+        size: f32,
+    ) {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-        paint_avatar(ui.painter(), rect, name);
+        // Un halo magenta detras del avatar; la seccion del perfil gana cuerpo
+        // sin cambiar el resto de la ventana.
+        let halo = rect.expand(6.0);
+        ui.painter().rect(
+            halo,
+            (halo.width() * 0.26).round(),
+            Color32::from_rgba_unmultiplied(255, 61, 146, 26),
+            egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 61, 146, 70)),
+            egui::StrokeKind::Inside,
+        );
+        paint_avatar(ui.painter(), rect, name, foto);
     }
 
     /// El glyph de una pestana del rail. Se dibuja con trazo, sin fuente de
@@ -5697,7 +5801,12 @@ mod ui {
 
     /// La esquina del jugador: avatar, nombre y la flecha que abre el perfil,
     /// arriba a la derecha como la cuenta del launcher.
-    fn top_account(ui: &mut egui::Ui, name: Option<&str>, unnamed: &str) -> egui::Response {
+    fn top_account(
+        ui: &mut egui::Ui,
+        name: Option<&str>,
+        foto: Option<&egui::TextureHandle>,
+        unnamed: &str,
+    ) -> egui::Response {
         let shown = name.unwrap_or(unnamed).to_string();
         let font = egui::FontId::new(12.5, egui::FontFamily::Proportional);
         let galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), TEXT);
@@ -5719,7 +5828,7 @@ mod ui {
             egui::pos2(rect.left() + 6.0, rect.center().y - 13.0),
             egui::vec2(26.0, 26.0),
         );
-        paint_avatar(p, av, name);
+        paint_avatar(p, av, name, foto);
         let mut label = shown;
         if galley.size().x > tw {
             label = label.chars().take(16).collect::<String>() + "…";
@@ -6171,28 +6280,86 @@ mod ui {
         }
     }
 
-    /// Primer trozo legible del cuerpo markdown de una release.
-    fn resumen_release(body: &str) -> String {
-        let mut plano = String::new();
+    /// Quita el markdown de una linea: negritas, cursivas, codigo y enlaces.
+    fn sin_markdown(linea: &str) -> String {
+        let mut s = linea.to_string();
+        // [texto](url) -> texto. Cada vuelta quita un corchete, asi que acaba.
+        loop {
+            let Some(a) = s.find('[') else { break };
+            let Some(cierre) = s[a..].find("](").map(|d| a + d) else { break };
+            let Some(close_rel) = s[cierre + 2..].find(')') else { break };
+            let texto = s[a + 1..cierre].to_string();
+            let fin = cierre + 2 + close_rel + 1;
+            s = format!("{}{}{}", &s[..a], texto, &s[fin..]);
+        }
+        for c in ["**", "__", "~~", "`"] {
+            s = s.replace(c, "");
+        }
+        s.replace('*', "")
+    }
+
+    /// Parte en espanol de una nota de release: todo lo que va antes de la
+    /// linea `---` que separa la version inglesa.
+    fn nota_espanola(body: &str) -> Vec<String> {
+        let mut parrafos = Vec::new();
+        let mut actual = String::new();
         for line in body.lines() {
             let l = line.trim();
-            if l.is_empty() || l.starts_with('#') || l.starts_with("```") {
-                continue;
-            }
-            let l = l.trim_start_matches(['-', '*', '>', ' ']);
-            if !plano.is_empty() {
-                plano.push(' ');
-            }
-            plano.push_str(l);
-            if plano.chars().count() > 260 {
+            if l == "---" || l == "***" || l == "___" {
                 break;
             }
+            if l.is_empty() {
+                if !actual.is_empty() {
+                    parrafos.push(std::mem::take(&mut actual));
+                }
+                continue;
+            }
+            // Los titulos (#, ##, ###) no van al cuerpo: la tarjeta ya enseña
+            // el titulo de la release.
+            if l.starts_with('#') || l.starts_with("```") {
+                continue;
+            }
+            let l = l.trim_start_matches(['-', '+', '>', ' ']);
+            let l = l.trim_start_matches("- ");
+            let limpio = sin_markdown(l);
+            if limpio.trim().is_empty() {
+                continue;
+            }
+            if !actual.is_empty() {
+                actual.push(' ');
+            }
+            actual.push_str(limpio.trim());
         }
-        let plano = plano.replace(['*', '`', '[', ']'], "");
-        let mut out: String = plano.chars().take(240).collect();
-        if plano.chars().count() > 240 {
-            out.push('…');
+        if !actual.is_empty() {
+            parrafos.push(actual);
         }
+        parrafos
+    }
+
+    /// Texto de la tarjeta cerrada: el primer parrafo, cortado por palabra.
+    pub(crate) fn resumen_release(body: &str) -> String {
+        let parrafos = nota_espanola(body);
+        let primero = parrafos.first().cloned().unwrap_or_default();
+        cortar_palabra(&primero, 180)
+    }
+
+    /// Texto de la tarjeta abierta: la nota entera en espanol, con parrafos.
+    pub(crate) fn nota_release(body: &str) -> String {
+        let parrafos = nota_espanola(body);
+        let todo = parrafos.join("\n\n");
+        cortar_palabra(&todo, 1400)
+    }
+
+    /// Corta en el ultimo espacio antes del limite, para no partir palabras.
+    fn cortar_palabra(texto: &str, limite: usize) -> String {
+        if texto.chars().count() <= limite {
+            return texto.to_string();
+        }
+        let mut out: String = texto.chars().take(limite).collect();
+        if let Some(corte) = out.rfind(' ') {
+            out.truncate(corte);
+        }
+        out.push('…');
         out
     }
 
@@ -6220,8 +6387,10 @@ mod ui {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| tag.clone());
             let date = fecha_release(&json_field(obj, "published_at").unwrap_or_default());
-            let body = resumen_release(&json_field(obj, "body").unwrap_or_default());
-            out.push(ReleaseCard { title, date, body, tag });
+            let crudo = json_field(obj, "body").unwrap_or_default();
+            let short = resumen_release(&crudo);
+            let body = nota_release(&crudo);
+            out.push(ReleaseCard { title, date, short, body, tag });
         }
         out
     }
@@ -6244,6 +6413,9 @@ mod ui {
     struct ReleaseCard {
         title: String,
         date: String,
+        /// Primer parrafo limpio (tarjeta cerrada).
+        short: String,
+        /// Nota completa en espanol, sin markdown (tarjeta abierta).
         body: String,
         tag: String,
     }
@@ -6323,6 +6495,10 @@ mod ui {
         profile_text: String,
         profile_err: Option<String>,
         profile_saving: bool,
+        /// Foto de perfil elegida a mano (`perfil.png` en la carpeta de datos).
+        foto_perfil: Option<egui::TextureHandle>,
+        foto_intentada: bool,
+        foto_err: Option<String>,
         /// When the window opened, for the intro animation.
         t0: std::time::Instant,
         /// Set on the first drawn frame, when the window is allowed to show.
@@ -6446,6 +6622,9 @@ mod ui {
                 profile_text: String::new(),
                 profile_err: None,
                 profile_saving: false,
+                foto_perfil: None,
+                foto_intentada: false,
+                foto_err: None,
                 bench: None,
                 bench_fps: None,
                 bench_java: None,
@@ -7099,6 +7278,13 @@ mod ui {
             }
         }
 
+        /// Lee `perfil.png` de la carpeta de datos la primera vez que hay un
+        /// contexto de egui, y cuando el usuario elige otra foto.
+        fn recargar_foto(&mut self, ctx: &egui::Context) {
+            self.foto_intentada = true;
+            self.foto_perfil = cargar_foto_perfil(ctx);
+        }
+
         fn profile_modal(&mut self, ctx: &egui::Context) {
             if !self.show_profile {
                 return;
@@ -7124,7 +7310,7 @@ mod ui {
                     };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = GAP_M;
-                        profile_avatar(ui, head, 84.0);
+                        profile_avatar(ui, head, self.foto_perfil.as_ref(), 84.0);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 3.0;
                             ui.add_space(GAP_S);
@@ -7178,6 +7364,58 @@ mod ui {
                     if let Some(e) = self.profile_err.as_deref() {
                         ui.add_space(4.0);
                         ui.label(RichText::new(e).size(11.0).color(AMBER));
+                    }
+                    ui.add_space(GAP_M);
+                    ui.label(RichText::new(pt.foto_label).size(10.5).color(MUTED).strong());
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if plain_button(ui, pt.foto_choose, 130.0, true).clicked() {
+                            if let Some(p) = elegir_skinn() {
+                                match std::fs::read(&p) {
+                                    Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 => {
+                                        match leer_foto(&bytes) {
+                                            Some(_) => match foto_perfil_path() {
+                                                Some(dst) => {
+                                                    if let Some(dir) = dst.parent() {
+                                                        let _ = std::fs::create_dir_all(dir);
+                                                    }
+                                                    match std::fs::write(&dst, &bytes) {
+                                                        Ok(_) => {
+                                                            self.foto_err = None;
+                                                            self.recargar_foto(ctx);
+                                                        }
+                                                        Err(_) => {
+                                                            self.foto_err =
+                                                                Some(pt.foto_bad.to_string())
+                                                        }
+                                                    }
+                                                }
+                                                None => {
+                                                    self.foto_err = Some(pt.foto_bad.to_string())
+                                                }
+                                            },
+                                            None => self.foto_err = Some(pt.foto_bad.to_string()),
+                                        }
+                                    }
+                                    _ => self.foto_err = Some(pt.foto_bad.to_string()),
+                                }
+                            }
+                        }
+                        if self.foto_perfil.is_some()
+                            && plain_button(ui, pt.foto_clear, 120.0, false).clicked()
+                        {
+                            if let Some(p) = foto_perfil_path() {
+                                let _ = std::fs::remove_file(p);
+                            }
+                            self.foto_perfil = None;
+                            self.foto_err = None;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(pt.foto_hint).size(10.0).color(MUTED));
+                    if let Some(e) = self.foto_err.as_deref() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(e).size(10.5).color(AMBER));
                     }
                     ui.add_space(GAP_L);
                     ui.label(RichText::new(pt.disclaimer).size(10.0).color(MUTED));
@@ -7857,7 +8095,7 @@ mod ui {
             let pt = profile_texts(self.lang);
             ui.horizontal_centered(|ui| {
                 let name = self.profile.as_ref().and_then(|p| p.name.clone());
-                if top_account(ui, name.as_deref(), pt.no_name).clicked() {
+                if top_account(ui, name.as_deref(), self.foto_perfil.as_ref(), pt.no_name).clicked() {
                     self.open_profile();
                 }
                 ui.add_space(16.0);
@@ -9292,8 +9530,8 @@ mod ui {
                                                 NewsKind::Launcher,
                                                 r.title.clone(),
                                                 r.date.clone(),
+                                                r.short.clone(),
                                                 r.body.clone(),
-                                                String::new(),
                                                 r.tag.clone(),
                                                 None,
                                                 Some(Art::LauncherShot),
@@ -9449,6 +9687,9 @@ mod ui {
 
                         });
                 });
+            if !self.foto_intentada {
+                self.recargar_foto(ctx);
+            }
             self.instance_options(ctx);
             self.profile_modal(ctx);
             self.splash(ctx);
@@ -10671,6 +10912,60 @@ mod tests {
         assert!(is_loopback("127.0.0.1"));
         assert!(is_loopback("LOCALHOST:8000/x"));
         assert!(is_loopback("user:pw@[::1]:8099/x"));
+    }
+
+    #[test]
+    fn la_nota_de_release_solo_toma_el_espanol_y_sin_markdown() {
+        // Forma real de las releases 0.4.x: titulo `##`, parrafo, lista con
+        // negritas y `---` antes de la version inglesa.
+        let body = "## Rustium 0.4.12 — el launcher y la barra rápida\n\n\
+Esta versión lleva el launcher a la página de instancias.\n\n\
+### Escritorio\n\n\
+- **Página de instancias**, con su lista.\n\
+- **Teclas 1-9** en `0.28`-`0.30c`: cambian de casilla.\n\n\
+---\n\n## Rustium 0.4.12 — the launcher\n\nThis version brings...";
+        let nota = ui::nota_release(body);
+        assert!(!nota.contains("**"), "quedan negritas: {nota}");
+        assert!(!nota.contains('#'), "quedan titulos: {nota}");
+        assert!(!nota.contains("This version"), "se colo el ingles: {nota}");
+        assert!(nota.starts_with("Esta versión lleva el launcher"), "{nota}");
+        assert!(nota.contains("Página de instancias"), "{nota}");
+        assert!(nota.contains("Teclas 1-9"), "{nota}");
+        // La tarjeta cerrada se queda en el primer parrafo.
+        let corto = ui::resumen_release(body);
+        assert_eq!(corto, "Esta versión lleva el launcher a la página de instancias.");
+    }
+
+    #[test]
+    fn las_releases_reales_dejan_su_primer_parrafo_limpio() {
+        // Copiado de la API de GitHub (0.4.12, 0.4.11 y 0.4.10): cada nota
+        // empieza con el titulo, un parrafo corto y luego la lista.
+        let casos = [
+            (
+                "## Rustium 0.4.12 — el launcher y la barra rápida\n\nEsta versión lleva el launcher a la página de instancias y cierra el careo de la barra rápida contra los jars.\n\n### Escritorio\n\n- **Página de instancias**\n\n---\n\n## Rustium 0.4.12 — the launcher",
+                "Esta versión lleva el launcher a la página de instancias y cierra el careo de la barra rápida contra los jars.",
+            ),
+            (
+                "## Rustium 0.4.11 — teclas que faltaban o sobraban\n\nEsta versión ajusta tres teclas de las Classic para que hagan lo mismo que su jar.\n\n### Escritorio\n\n- **R solo donde el jar la tiene.**\n",
+                "Esta versión ajusta tres teclas de las Classic para que hagan lo mismo que su jar.",
+            ),
+            (
+                "## Rustium 0.4.10 — las teclas de las Classic salen del jar\n\nEsta versión sigue el careo de las Classic contra los jars instalados.\n\n### Escritorio\n",
+                "Esta versión sigue el careo de las Classic contra los jars instalados.",
+            ),
+        ];
+        for (cuerpo, esperado) in casos {
+            assert_eq!(ui::resumen_release(cuerpo), esperado);
+            assert!(!ui::nota_release(cuerpo).contains('#'));
+        }
+    }
+
+    #[test]
+    fn la_nota_larga_corta_por_palabra() {
+        let body = format!("{}\n", "palabra ".repeat(300));
+        let nota = ui::nota_release(&body);
+        assert!(nota.ends_with('…'), "{nota}");
+        assert!(!nota.contains("palabr…"), "corta a mitad de palabra: {nota}");
     }
 
     #[test]
