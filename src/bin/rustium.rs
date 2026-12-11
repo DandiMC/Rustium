@@ -4802,10 +4802,22 @@ fn r_pixel(x: i32, y: i32) -> bool {
     R_GLIFO[y as usize].as_bytes()[x as usize] == b'#'
 }
 
+/// Tamano de celda del glifo: entero y par. El glifo mide 7 celdas, asi que
+/// con celda par el ancho tambien es par y el centro cae en un pixel: los dos
+/// margenes laterales miden lo mismo, tambien en el impacto.
+fn celda_r(lado: f32) -> f32 {
+    let mut cell = (lado / 7.0).round().max(1.0);
+    if (cell as i64) % 2 != 0 {
+        cell += 1.0;
+    }
+    cell
+}
+
 /// Rejilla de la letra en el lienzo: tamano de celda entero y esquina alineada,
-/// para que cada cuadro caiga en pixeles enteros y no se suavice.
+/// para que cada cuadro caiga en pixeles enteros y no se suavice. `x0` se saca
+/// del centro del lienzo, no de un borde.
 fn rejilla_r(lado: f32, cx: f32, base: f32) -> (f32, f32, f32) {
-    let cell = (lado / 7.0).round().max(1.0);
+    let cell = celda_r(lado);
     let lado = cell * 7.0;
     let x0 = (cx - lado * 0.5).round();
     let y0 = (base - lado).round();
@@ -4977,7 +4989,9 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
         return v;
     }
     let lado = (w.min(h) * 0.34).max(90.0);
-    // El golpe sacude la letra un pelo y se apaga en seguida.
+    let cell = celda_r(lado);
+    // El golpe sacude la letra un pelo y se apaga en seguida. El temblor va en
+    // vertical: en horizontal romperia el centrado.
     let u = (t - ARRANQUE_GOLPE).max(0.0);
     let temblor = if t >= ARRANQUE_GOLPE {
         3.0 * (u * 42.0).sin() * (-u * 16.0).exp()
@@ -4985,13 +4999,16 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
         0.0
     };
 
-    // Caida: la R baja acelerando desde fuera de cuadro y choca con el borde
-    // de abajo de la ventana. No hay muro: la pantalla entera es la pared.
+    // Caida: la R entra desde fuera del borde de arriba y baja por toda la
+    // ventana hasta tocar el borde de abajo. No hay muro ni suelo dibujado:
+    // la pantalla entera es la pared.
     let caida = (t / ARRANQUE_GOLPE).clamp(0.0, 1.0);
-    let alto_inicial = h * 0.95;
     let borde = h - 1.0;
+    // Arranca con el pie de la letra una celda por encima del borde superior,
+    // asi que el primer fotograma no se ve nada y luego entra cayendo.
+    let base_inicial = -cell;
     // La letra es de cuadros: su fila de abajo apoya justo en el borde.
-    let mut base = borde - alto_inicial * (1.0 - caida) * (1.0 - caida);
+    let mut base = borde + (base_inicial - borde) * (1.0 - caida) * (1.0 - caida);
     // Rebote corto, cada vez menor, con el pie en el mismo sitio.
     if t >= ARRANQUE_GOLPE {
         // Un solo rebote: sube y vuelve al borde. No repica.
@@ -5001,7 +5018,9 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
         }
     }
     // El temblor se redondea para no romper la rejilla de pixeles.
-    let cx = w * 0.5 + temblor.round();
+    base += temblor.round();
+    // Centro exacto de la ventana: la rejilla se alinea por el centro.
+    let cx = w * 0.5;
 
     letra(&mut v, lado, cx, base, out);
 
