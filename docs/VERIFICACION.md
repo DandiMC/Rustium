@@ -689,3 +689,29 @@ la misma que usa el mundo: icono y bloque ya no pueden discrepar.
 **Comprobado:** `cargo test --lib legacy::tiles` (9 pasan) y
 `cargo test --bin rustium` (19 pasan). No se ha visto la barra en pantalla:
 requiere abrir la ventana del juego.
+
+## Launcher: novedades y foto de perfil (11-12-2026)
+
+**Novedades.** Las tarjetas salen de `GET /releases` de GitHub. La nota se
+corta en la primera linea `---` (el separador con la version inglesa) y se
+quitan los titulos `#`/`##`/`###` y el markdown (`**`, `` ` ``, `[..](..)`,
+guiones de lista). La tarjeta cerrada enseña el primer parrafo y la abierta la
+nota entera; los dos cortes son por palabra. Orden: la fecha mas nueva arriba.
+
+Comprobado con el texto real de 0.4.12, 0.4.11 y 0.4.10 (API de GitHub) en
+`las_releases_reales_dejan_su_primer_parrafo_limpio`.
+
+**Foto de perfil.** Boton "Elegir PNG…" en el perfil. El archivo se copia a
+`perfil.png` en la carpeta de datos del launcher (512 px como mucho) y sale en
+el avatar del dialogo y en la esquina de la cuenta. "Quitar foto" borra el
+archivo. No se manda al servidor: el perfil sigue siendo solo el nombre.
+
+## Sensibilidad tactil (11-12-2026)
+
+`RD_SENS_TACTIL` (0.05..2.0) manda en los dos motores tactiles. Sin valor, 0.35
+en el motor RubyDung y 0.5 en el clasico; antes eran 0.6 y 0.8 fijos. El menu
+del telefono (`launcher.rs`) tiene el deslizador en el panel de informacion,
+guarda `sens=` en `config.txt` y pasa el valor al juego en el mismo proceso.
+
+**Comprobado:** `cargo check --lib` y `cargo check --lib --features movil`.
+No se ha probado en un telefono.
