@@ -657,3 +657,35 @@ casilla 0, nueve iconos a 20 px y la misma geometria en las cuatro. En 0.19a la
 esponja y el cristal salen magenta porque el `terrain.png` de `c0.0.19a_04` no
 trae los tiles 48/49: es lo que hace el jar. `cargo test --lib` y
 `cargo test --bin rustium`.
+
+## Indice de tile por build: agua y plantas (11-12-2026)
+
+**Fuente.** El `terrain.png` de cada jar instalado, leido pixel a pixel con
+`analisis/herramientas/atlas_por_build.py` (saca el PNG del jar y clasifica
+cada tile por su alfa y su color) y mirado en grande con
+`analisis/herramientas/montaje_tiles.py`.
+
+**El agua cambia de tile en `0.0.20a`.** Medido en los jars:
+
+| Builds | Tile del agua | Aspecto |
+|---|---|---|
+| `0.0.12a_03` - `0.0.13a_03` | 13 | azul plano y opaco (alfa 255) |
+| `0.0.14a_08` - `0.0.19a_06` | 13 | el mismo azul, opaco; el tile 14 es una segunda cara de agua semitransparente |
+| `0.0.20a_01` - `0.30_01c` | 14 | azul translucido (alfa 138); el 13 pasa a ser el diente de leon |
+
+Antes el port trataba `0.0.20a`-`0.0.23a` con el atlas de `0.0.14a`, asi que
+el agua salia con el tile 13: **la flor**. Ahora `tiles::usar_atlas_020()` lo
+mueve al 14, como el jar (`App::new`, versiones de `es_020a`).
+
+**Plantas y setas.** El indice es el mismo en todos los jars que las tienen:
+rosa 12, diente de leon 13, sapling/arbusto 15, hojas 22, seta roja 28 y seta
+marron 29. El 12 y el 13 solo son plantas desde `0.0.20a`; en `0.0.14a`-
+`0.0.19a` el 12 esta vacio (magenta) y el 13 es agua.
+
+**Iconos de la barra y del inventario.** `render::hud_textura` llevaba su propia
+tabla fija (agua 8, sin caso de atlas). Ahora llama a `tiles::textura`, que es
+la misma que usa el mundo: icono y bloque ya no pueden discrepar.
+
+**Comprobado:** `cargo test --lib legacy::tiles` (9 pasan) y
+`cargo test --bin rustium` (19 pasan). No se ha visto la barra en pantalla:
+requiere abrir la ventana del juego.

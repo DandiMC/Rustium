@@ -1482,6 +1482,10 @@ impl App {
             // 0.26/0.27/0.28 usan el atlas de 0.25: bedrock 17, agua 14 y lava 30.
             tiles::usar_atlas_014();
         }
+        if es_020a(version) {
+            // 0.0.20a..0.0.23a: el agua pasa al tile 14 y el 13 es la flor.
+            tiles::usar_atlas_020();
+        }
         if es_familia_014(version) {
             tiles::usar_atlas_014();
             mesh::usar_sombras_liquidos(version != "c0.0.14a");

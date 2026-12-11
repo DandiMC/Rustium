@@ -1615,63 +1615,11 @@ fn hud_proyecta_en(p: [f32; 3], sw: f32, sh: f32, tx: f32, ty: f32, escala: f32)
 // como estan en rd-160052/rd-20090515 (los que usa el motor de legacy::tiles;
 // se repite aqui para que este archivo siga sirviendo a los binarios viejos).
 fn hud_textura(id: u8, cara: usize) -> u32 {
-    match id {
-        1 => 1,              // piedra
-        2 if cara == 1 => 0, // cesped: hierba arriba
-        2 if cara == 0 => 2, // cesped: tierra abajo
-        2 => 3,              // cesped: lados con fleco
-        3 => 2,              // tierra
-        4 => 16,             // adoquin (ladrillo en 0.0.11a)
-        5 => 4,              // tablones
-        6 => 15,             // arbusto/sapling
-        7 => 7,              // bedrock de c0.0.12a
-        8 => 8,              // agua
-        9 => 9,              // lava
-        // 0.0.14a: el preview del bloque elegido usa los tiles nuevos. El
-        // bedrock, el agua y la lava no están en la paleta, así que no
-        // necesitan el atlas nuevo aquí.
-        10 => 18,            // arena
-        11 => 19,            // grava
-        12 => 32,            // mena de oro
-        13 => 33,            // mena de hierro
-        14 => 34,            // mena de carbón
-        15 if cara == 0 || cara == 1 => 21, // tronco: anillos
-        15 => 20,            // tronco: corteza
-        16 => 22,            // hojas
-        // 0.0.19a-0.0.20a: los tiles nuevos del atlas de 0.0.20a (careado tile a
-        // tile contra su terrain.png: esponja 48, cristal 49, oro 40 y las
-        // telas 64-79, de la roja a la blanca). Antes se usaban los indices del
-        // atlas moderno y el cristal salia como tela roja y la esponja naranja.
-        17 => 49,            // cristal
-        18 => 48,            // esponja
-        19 => 40,            // bloque de oro
-        20 => 79,            // tela blanca
-        21 => 78,            // tela gris clara
-        22 => 77,            // tela gris oscura
-        23..=35 => 64 + (id as u32 - 23), // telas roja..rosa
-        // En terrain.png las plantas viven en 13/12/29/28 (no en 83-86:
-        // ese era el atlas de la barra de 0.0.20a y en 0.25 caia en telas).
-        36 => 13,            // diente de leon
-        37 => 12,            // rosa
-        38 => 29,            // seta marron
-        39 => 28,            // seta roja
-        // 0.26/0.27: los bloques nuevos del jar. Sin estas ramas caian en el
-        // `_ => 0` y todos los iconos salian con el cesped de la preclasica.
-        42 if cara == 0 => 55, // hierro: abajo
-        42 if cara == 1 => 23, // hierro: arriba
-        42 => 39,            // hierro: lados
-        43 | 44 if cara == 0 || cara == 1 => 6, // losas: cara plana
-        43 | 44 => 5,        // losas: perfil
-        45 => 7,             // ladrillos
-        46 if cara == 0 => 10, // TNT: abajo
-        46 if cara == 1 => 9,  // TNT: arriba
-        46 => 8,             // TNT: lados con el rotulo
-        47 if cara == 0 || cara == 1 => 4, // libreria: tablones
-        47 => 35,            // libreria: lomos
-        48 => 36,            // adoquin con musgo
-        49 => 37,            // obsidiana de 0.28
-        _ => 0,
-    }
+    // Un solo indice para el mundo y para los iconos: `tiles::textura` sabe de
+    // que atlas usa cada build (0.0.14a, 0.0.20a con el agua en el 14, 0.25).
+    // Antes esta funcion llevaba su propia tabla fija y en 0.0.20a-0.0.23a el
+    // agua de la barra salia como el diente de leon.
+    crate::legacy::tiles::textura(id, cara)
 }
 
 // El arbusto no es un cubo: Bush.render dibuja dos planos cruzados de suelo a

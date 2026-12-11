@@ -90,6 +90,20 @@ pub fn usar_atlas_025() {
     ATLAS_025.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 0.0.20a movio el agua del tile 13 al 14: el 13 pasa a ser el diente de
+/// leon. Medido en el terrain.png de cada jar (0.0.20a_01 y siguientes):
+/// tile 13 = flor amarilla (alfa 31, verde), tile 14 = agua azul translucida.
+/// Antes de 0.0.20a el 13 era el agua opaca y el 14 una segunda cara de agua.
+static ATLAS_020: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn usar_atlas_020() {
+    ATLAS_020.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn atlas_020() -> bool {
+    ATLAS_020.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn atlas_014() -> bool {
     ATLAS_014.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -107,7 +121,7 @@ pub fn es_liquido(id: u8) -> bool {
 /// (En nuestro motor: 0 = abajo, 1 = arriba, 2/3 = los dos lados del eje y,
 /// 4/5 = los dos lados del eje x.)
 pub fn textura(id: u8, cara: usize) -> u32 {
-    textura_en_atlas(id, cara, atlas_014(), atlas_025())
+    textura_en_atlas(id, cara, atlas_014(), atlas_025() || atlas_020())
 }
 
 /// Igual que `textura`, pero con el atlas elegido por el llamante. Existe para
@@ -162,6 +176,7 @@ pub fn textura_en_atlas(id: u8, cara: usize, atlas014: bool, atlas025: bool) -> 
         ARBUSTO => 15,
         BEDROCK => if atlas014 { 17 } else { 7 },
         AGUA => if atlas025 {
+            // 0.24/0.25 y 0.0.20a en adelante: el agua vive en el 14.
             14
         } else if atlas014 {
             13
