@@ -4747,6 +4747,8 @@ enum Pieza {
     Recto { r: [f32; 4], color: [u8; 4] },
     Trazo { a: [f32; 2], b: [f32; 2], grosor: f32, color: [u8; 4], redondo: bool },
     Disco { c: [f32; 2], r: f32, color: [u8; 4] },
+    /// Cuadro de pixel art: se pinta sin suavizado, alineado a la rejilla.
+    Pixel { x: f32, y: f32, lado: f32, color: [u8; 4] },
 }
 
 /// Segundos que dura el arranque entero.
@@ -4782,81 +4784,133 @@ fn largo_de(a: [f32; 2], b: [f32; 2]) -> f32 {
     ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
 }
 
-/// Contorno de la R: una sola linea que se recorre de abajo arriba, por el arco
-/// y bajando por la pata. El brillo corre por este mismo orden.
-fn contorno_r(lado: f32, cx: f32, base: f32) -> Vec<([f32; 2], [f32; 2])> {
-    let u = [
-        [0.18f32, 0.0f32],
-        [0.18, 1.0],
-        [0.62, 1.0],
-        [0.86, 0.80],
-        [0.86, 0.64],
-        [0.62, 0.45],
-        [0.18, 0.45],
-    ];
-    let pata = [[0.52f32, 0.45f32], [0.90, 0.0]];
-    let tr = |q: [f32; 2]| -> [f32; 2] { [cx + (q[0] - 0.5) * lado, base - q[1] * lado] };
-    let mut out = Vec::new();
-    for i in 0..u.len() - 1 {
-        out.push((tr(u[i]), tr(u[i + 1])));
+/// Glifo R de PressStart2P, la fuente del wordmark "RUSTIUM": 7x7 pixeles,
+/// sacado del TTF que carga el launcher. La animacion usa esta misma rejilla,
+/// sin trazos redondeados ni suavizado.
+const R_GLIFO: [&str; 7] = [
+    "######.",
+    "##...##",
+    "##...##",
+    "##..###",
+    "#####..",
+    "##.###.",
+    "##..###",
+];
+
+fn r_pixel(x: i32, y: i32) -> bool {
+    if !(0..7).contains(&x) || !(0..7).contains(&y) {
+        return false;
     }
-    out.push((tr(pata[0]), tr(pata[1])));
-    out
+    R_GLIFO[y as usize].as_bytes()[x as usize] == b'#'
+}
+
+/// Rejilla de la letra en el lienzo: tamano de celda entero y esquina alineada,
+/// para que cada cuadro caiga en pixeles enteros y no se suavice.
+fn rejilla_r(lado: f32, cx: f32, base: f32) -> (f32, f32, f32) {
+    let cell = (lado / 7.0).round().max(1.0);
+    let lado = cell * 7.0;
+    let x0 = (cx - lado * 0.5).round();
+    let y0 = (base - lado).round();
+    (cell, x0, y0)
+}
+
+/// Recorrido del brillo por la R, en celdas: sube por el palo, cruza arriba,
+/// baja por el arco, vuelve por el travesano y baja por la pata.
+const R_RECORRIDO: [[f32; 2]; 10] = [
+    [0.5, 6.5],
+    [0.5, 0.5],
+    [5.5, 0.5],
+    [6.5, 1.5],
+    [6.5, 3.5],
+    [5.5, 4.5],
+    [1.5, 4.5],
+    [3.5, 4.5],
+    [3.5, 5.5],
+    [5.5, 6.5],
+];
+
+fn recorrido_r(lado: f32, cx: f32, base: f32) -> Vec<([f32; 2], [f32; 2])> {
+    let (cell, x0, y0) = rejilla_r(lado, cx, base);
+    let p = |q: [f32; 2]| -> [f32; 2] { [x0 + q[0] * cell, y0 + q[1] * cell] };
+    R_RECORRIDO
+        .windows(2)
+        .map(|w| (p(w[0]), p(w[1])))
+        .collect()
 }
 
 fn base_r(muro_y: f32, lado: f32, escama: f32) -> f32 {
     muro_y + lado * (1.0 - escama)
 }
 
-/// Pinta la letra: un contorno magenta con su halo, para que se lea en negro.
-/// Trazo fino con extremos redondos; el grosor va con la letra de pixeles del
-/// launcher sin llegar a dibujarla a cuadros.
+/// Pinta la letra con la rejilla del glifo: halo de una celda y el glifo
+/// magenta encima, todo en cuadros opacos.
 fn letra(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
-    let segs = contorno_r(lado, cx, base);
-    let ancho = lado * 0.16;
-    for (a, b) in &segs {
-        v.push(Pieza::Trazo {
-            a: *a,
-            b: *b,
-            grosor: ancho * 1.55,
-            color: rgba([0.19, 0.02, 0.09], alfa),
-            redondo: true,
-        });
+    let (cell, x0, y0) = rejilla_r(lado, cx, base);
+    for gy in -1..=7 {
+        for gx in -1..=7 {
+            if r_pixel(gx, gy) {
+                continue;
+            }
+            let vecino = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                .iter()
+                .any(|(dx, dy)| r_pixel(gx + dx, gy + dy));
+            if vecino {
+                v.push(Pieza::Pixel {
+                    x: x0 + gx as f32 * cell,
+                    y: y0 + gy as f32 * cell,
+                    lado: cell,
+                    color: rgba([0.19, 0.02, 0.09], alfa),
+                });
+            }
+        }
     }
-    for (a, b) in &segs {
-        v.push(Pieza::Trazo {
-            a: *a,
-            b: *b,
-            grosor: ancho,
-            color: rgba(R_MAGENTA, alfa),
-            redondo: true,
-        });
+    for gy in 0..7 {
+        for gx in 0..7 {
+            if r_pixel(gx, gy) {
+                v.push(Pieza::Pixel {
+                    x: x0 + gx as f32 * cell,
+                    y: y0 + gy as f32 * cell,
+                    lado: cell,
+                    color: rgba(R_MAGENTA, alfa),
+                });
+            }
+        }
     }
 }
 
-/// La letra encendida: el mismo trazo, algo mas ancho y claro, y opaco. Al
-/// pintarse en una pasada los codos no se aclaran (eso salia como bolitas).
+/// La letra encendida: el mismo glifo, con borde ciruela y nucleo claro.
 fn letra_lit(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
-    let segs = contorno_r(lado, cx, base);
-    let ancho = lado * 0.16;
+    let (cell, x0, y0) = rejilla_r(lado, cx, base);
     let claro = mezcla(R_MAGENTA, R_CLARO, 0.80);
-    for (a, b) in &segs {
-        v.push(Pieza::Trazo {
-            a: *a,
-            b: *b,
-            grosor: ancho * 2.2,
-            color: rgba([0.50, 0.09, 0.26], alfa),
-            redondo: true,
-        });
+    for gy in -1..=7 {
+        for gx in -1..=7 {
+            if r_pixel(gx, gy) {
+                continue;
+            }
+            let vecino = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                .iter()
+                .any(|(dx, dy)| r_pixel(gx + dx, gy + dy));
+            if vecino {
+                v.push(Pieza::Pixel {
+                    x: x0 + gx as f32 * cell,
+                    y: y0 + gy as f32 * cell,
+                    lado: cell,
+                    color: rgba([0.50, 0.09, 0.26], alfa),
+                });
+            }
+        }
     }
-    for (a, b) in &segs {
-        v.push(Pieza::Trazo {
-            a: *a,
-            b: *b,
-            grosor: ancho,
-            color: rgba(claro, alfa),
-            redondo: true,
-        });
+    for gy in 0..7 {
+        for gx in 0..7 {
+            if r_pixel(gx, gy) {
+                v.push(Pieza::Pixel {
+                    x: x0 + gx as f32 * cell,
+                    y: y0 + gy as f32 * cell,
+                    lado: cell,
+                    color: rgba(claro, alfa),
+                });
+            }
+        }
     }
 }
 
@@ -4914,48 +4968,40 @@ fn punto_en_contorno(segs: &[([f32; 2], [f32; 2])], d: f32) -> Option<[f32; 2]> 
     segs.last().map(|(_, b)| *b)
 }
 
-/// El brillo del contorno: una luz que lo recorre entera y despues se queda
-/// encendida. La cabeza es un cometa de discos; asi no hay tramos que se
-/// solapen y el borde no sale rayado.
+/// El brillo recorre la letra celda a celda, sobre la misma rejilla del glifo:
+/// una cabeza clara y una cola que pasa a magenta. Todo opaco, asi que las
+/// celdas que se solapan no suman alfa ni dejan bolitas.
 fn brillo(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, frente: f32, quieto: f32, alfa: f32) {
-    let segs = contorno_r(lado, cx, base);
+    if quieto >= 0.99 {
+        return;
+    }
+    let (cell, x0, y0) = rejilla_r(lado, cx, base);
+    let segs = recorrido_r(lado, cx, base);
     let total: f32 = segs.iter().map(|(a, b)| largo_de(*a, *b)).sum();
-    // Cometa: la cabeza y su cola, de luz a magenta.
-    if quieto < 0.99 {
-        // Cola del cometa: trocitos opacos (alfa entero) para que al solaparse
-        // no se sumen y no queden bolitas ni abultamientos en los tramos rectos.
-        let pasos = 90;
-        let cola = total * 0.42;
-        let paso = cola / pasos as f32;
-        for i in 0..pasos {
-            let t = i as f32 / pasos as f32;
-            let d1 = frente - i as f32 * paso;
-            if d1 <= 0.0 {
-                continue;
-            }
-            let d0 = (d1 - paso).max(0.0);
-            let (Some(p0), Some(p1)) = (punto_en_contorno(&segs, d0), punto_en_contorno(&segs, d1))
-            else {
-                continue;
-            };
-            let col = mezcla(R_CLARO, R_MAGENTA, t.powf(0.8));
-            let grosor = lado * (0.095 * (1.0 - t * 0.75));
-            v.push(Pieza::Trazo {
-                a: p0,
-                b: p1,
-                grosor,
-                color: rgba(col, alfa),
-                redondo: true,
-            });
+    let pasos = 48;
+    let cola = total * 0.42;
+    let paso = cola / pasos as f32;
+    for i in 0..pasos {
+        let t = i as f32 / pasos as f32;
+        let d = frente - i as f32 * paso;
+        if d <= 0.0 {
+            continue;
         }
-        // Cabeza: un punto limpio, sin halo que abulte.
-        if let Some(p) = punto_en_contorno(&segs, frente) {
-            v.push(Pieza::Disco {
-                c: p,
-                r: lado * 0.060,
-                color: rgba(R_CLARO, alfa),
-            });
+        let Some(p) = punto_en_contorno(&segs, d) else {
+            continue;
+        };
+        let gx = ((p[0] - x0) / cell).floor();
+        let gy = ((p[1] - y0) / cell).floor();
+        if !r_pixel(gx as i32, gy as i32) {
+            continue;
         }
+        let col = mezcla(R_CLARO, R_MAGENTA, t.powf(0.8));
+        v.push(Pieza::Pixel {
+            x: x0 + gx * cell,
+            y: y0 + gy * cell,
+            lado: cell,
+            color: rgba(col, alfa),
+        });
     }
 }
 
@@ -5024,9 +5070,8 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
     // Caida: la R baja acelerando desde fuera de cuadro y apoya en la pared.
     let caida = (t / ARRANQUE_GOLPE).clamp(0.0, 1.0);
     let alto_inicial = h * 0.95;
-    // El trazo tiene el pie redondeado: se sube media pluma para que apoye
-    // en el canto y no se hunda en el ladrillo.
-    let mut base = muro_y - lado * 0.08 - alto_inicial * (1.0 - caida) * (1.0 - caida);
+    // La letra es de cuadros: su fila de abajo apoya justo en el canto.
+    let mut base = muro_y - 1.0 - alto_inicial * (1.0 - caida) * (1.0 - caida);
     // Rebote corto, cada vez menor, con el pie en el mismo sitio.
     if t >= ARRANQUE_GOLPE {
         // Un solo rebote: sube y vuelve al canto. No repica.
@@ -5064,7 +5109,7 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
     // El brillo recorre el contorno despues del rebote.
     if t > giro {
         let recorrido = ((t - giro) / 0.48).clamp(0.0, 1.0);
-        let segs = contorno_r(lado, cx, base);
+        let segs = recorrido_r(lado, cx, base);
         let total: f32 = segs.iter().map(|(a, b)| largo_de(*a, *b)).sum();
         let frente = if recorrido < 1.0 {
             recorrido * total * 1.20
@@ -5117,6 +5162,24 @@ pub fn rasteriza(piezas: &[Pieza], w: u32, h: u32) -> Vec<u8> {
                         let cov = (r[2].min(cx - (r[0] - 0.5 / ss as f32)).max(0.0)).min(1.0);
                         let cov = cov.min((r[3].min(cy - (r[1] - 0.5 / ss as f32))).max(0.0).min(1.0));
                         pinta(x, y, c, cov);
+                    }
+                }
+            }
+            Pieza::Pixel { x, y, lado, color } => {
+                let col = [
+                    color[0] as f32 / 255.0,
+                    color[1] as f32 / 255.0,
+                    color[2] as f32 / 255.0,
+                    color[3] as f32 / 255.0,
+                ];
+                // Sin cobertura fraccionaria: el cuadro entero o nada.
+                let x0 = (x.round().max(0.0) as usize) * ss;
+                let y0 = (y.round().max(0.0) as usize) * ss;
+                let x1 = ((x + lado).round().max(0.0) as usize) * ss;
+                let y1 = ((y + lado).round().max(0.0) as usize) * ss;
+                for yy in y0..y1.min(ah) {
+                    for xx in x0..x1.min(aw) {
+                        pinta(xx, yy, col, 1.0);
                     }
                 }
             }
@@ -7404,6 +7467,25 @@ mod ui {
                                 p.circle_filled(
                                     egui::pos2(zona.left() + c[0], zona.top() + c[1]),
                                     r,
+                                    col(color),
+                                );
+                            }
+                            Pieza::Pixel { x, y, lado, color } => {
+                                // Alineado al pixel fisico: ni un borde suave.
+                                let ppp = ctx.pixels_per_point();
+                                let s = |v: f32| (v * ppp).round() / ppp;
+                                p.rect_filled(
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(
+                                            s(zona.left() + x),
+                                            s(zona.top() + y),
+                                        ),
+                                        egui::pos2(
+                                            s(zona.left() + x + lado),
+                                            s(zona.top() + y + lado),
+                                        ),
+                                    ),
+                                    0.0,
                                     col(color),
                                 );
                             }
