@@ -3493,7 +3493,10 @@ impl App {
         }
         if self.jugador.on_ground {
             if self.caida > 3.0 {
-                let n = self.caida.floor() as i32 - 3;
+                // Mob.causeFallDamage: (int)Math.ceil(fallDistance - 3). Con
+                // floor, una caida de 3,5 bloques no quitaba nada y el resto
+                // quitaba uno de menos.
+                let n = (self.caida - 3.0).ceil() as i32;
                 if n > 0 {
                     self.dano_jugador_desde(n, None);
                 }
@@ -3522,6 +3525,11 @@ impl App {
             }
         } else {
             self.aire = 300;
+        }
+        // Mob.tick: `if (this.isInLava()) this.hurt(null, 10)`, sin esperar a
+        // que se agote el aire. Vale para el jugador igual que para los mobs.
+        if self.jugador.liquido(&self.nivel) == Some(tiles::LAVA) {
+            self.dano_jugador(10);
         }
     }
 
@@ -4190,7 +4198,10 @@ impl App {
                 TipoMob::Oveja => 10,
             };
         }
-        if matches!(tipo, TipoMob::Cerdo | TipoMob::Oveja) {
+        // Pig.die solo suelta setas desde 0.25; en 0.24_03 moria sin drop.
+        if matches!(tipo, TipoMob::Cerdo | TipoMob::Oveja)
+            && !(tipo == TipoMob::Cerdo && es_024(self.version))
+        {
             // Pig.die y Sheep.die sueltan 1-3 setas marrones
             // ((int)(Math.random() + Math.random() + 1.0)).
             let n = (randf() + randf() + 1.0) as i32;
@@ -4212,6 +4223,11 @@ impl App {
         }
         let tipo = self.zombis[i].tipo;
         let (mx, my, mz) = (self.zombis[i].e.x, self.zombis[i].e.y, self.zombis[i].e.z);
+        // 0.24 no tiene Creeper$1 ni Skeleton$1: el creeper muere sin
+        // explotar y el esqueleto no suelta flechas. Las dos cosas nacen en 0.25.
+        if es_024(self.version) {
+            return;
+        }
         match tipo {
             TipoMob::Creeper => self.explotar(mx, my, mz),
             TipoMob::Esqueleto => {
@@ -4610,11 +4626,22 @@ impl App {
                 let drop = match id {
                     tiles::CESPED => tiles::TIERRA,
                     tiles::TRONCO => tiles::MADERA,
+                    tiles::HOJAS => tiles::ARBUSTO,
                     _ => id,
                 };
+                // d.f() del jar: el tronco da nextInt(3)+3 (3-5 tablones).
+                // e.f() de las hojas: 1 unidad con 1/6 en 0.24 y 1/10 desde
+                // 0.25, y la unidad es un arbusto (e.g() = a.m.X).
                 let cuantos = match id {
-                    tiles::TRONCO => 3,
-                    tiles::HOJAS => 0,
+                    tiles::TRONCO => self.nivel.random.next_int(3) as u8 + 3,
+                    tiles::HOJAS => {
+                        let uno = if es_024(self.version) { 6 } else { 10 };
+                        if self.nivel.random.next_int(uno) == 0 {
+                            1
+                        } else {
+                            0
+                        }
+                    }
                     _ => 1,
                 };
                 for _ in 0..cuantos {
@@ -6503,7 +6530,14 @@ impl ApplicationHandler for App {
                                 {
                                     // f7 = 16: engancha al jugador a menos de
                                     // 16 bloques y suelta a mas de 32 con 1%.
-                                    if !z.atacando && pdist2 < 256.0 {
+                                    // 0.24: mob/a/c.a(entity) engancha a 8
+                                    // bloques (f2*f2 < 64); 0.25 sube a 16.
+                                    let radio = if es_024(self.version) {
+                                        64.0
+                                    } else {
+                                        256.0
+                                    };
+                                    if !z.atacando && pdist2 < radio {
                                         z.atacando = true;
                                     }
                                     if z.atacando && tdist2 > 1024.0 && randf() < 0.01 {
@@ -6531,6 +6565,7 @@ impl ApplicationHandler for App {
                                     }
                                     // Skeleton$1.tick: flecha cada 30 ticks.
                                     if z.tipo == TipoMob::Esqueleto
+                                        && !es_024(self.version)
                                         && z.salud > 0
                                         && z.atacando
                                         && randf() * 30.0 < 1.0
@@ -6572,7 +6607,9 @@ impl ApplicationHandler for App {
                             }
                             // Creeper$1.attack: ademas del golpe se hace 6 de
                             // dano a si mismo, empujado lejos de la victima.
-                            if self.zombis[i].tipo == TipoMob::Creeper {
+                            if self.zombis[i].tipo == TipoMob::Creeper
+                                && !es_024(self.version)
+                            {
                                 let (ox, oy) = match obj_idx {
                                     Some(j) => (self.zombis[j].e.x, self.zombis[j].e.y),
                                     None => (self.jugador.x, self.jugador.y),
@@ -8787,6 +8824,28 @@ mod tests {
     }
 
     #[test]
+    fn la_lava_quita_diez_de_vida_al_jugador() {
+        // Mob.tick: isInLava() -> hurt(null, 10), sin esperar al aire.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let x = app.jugador.x.floor() as i32;
+        let y = app.jugador.y.floor() as i32;
+        let z = (app.jugador.bb.z0 + 0.1).floor() as i32;
+        app.nivel.set(x, y, z, tiles::LAVA);
+        app.actualizar_aire();
+        assert_eq!(app.salud, 10);
+    }
+
+    #[test]
+    fn la_caida_usa_ceil_como_cause_fall_damage() {
+        // (int)Math.ceil(3,5 - 3) = 1: con floor no quitaba nada.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.caida = 3.5;
+        app.jugador.on_ground = true;
+        app.actualizar_caida();
+        assert_eq!(app.salud, 19);
+    }
+
+    #[test]
     fn el_menu_viejo_togglea_mostrar_fps_y_no_oculta_el_hud() {
         let mut app = App::new("c0.0.23a", Modo::Clasico);
         app.pausa = true;
@@ -8896,20 +8955,28 @@ mod tests {
 
     #[test]
     fn los_drops_siguen_tile_f_y_g() {
-        // Tile.e: suelta Tile.f() copias de Tile.g(). El tronco, tres tablones;
-        // las hojas, nada; el cesped, una tierra.
+        // Tile.e: suelta Tile.f() copias de Tile.g(). El tronco, 3-5 tablones
+        // (d.f() = nextInt(3)+3); las hojas, 1 arbusto con 1/10 (1/6 en 0.24);
+        // el cesped, una tierra.
         let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
         let (x, y, z) = (128, 128, 60);
         app.items.clear();
         app.nivel.set(x, y, z, tiles::TRONCO);
         assert!(app.romper(x, y, z));
-        assert_eq!(app.items.len(), 3);
+        assert!((3..=5).contains(&app.items.len()), "items={}", app.items.len());
         assert!(app.items.iter().all(|i| i.recurso == tiles::MADERA));
 
+        // 200 hojas: alguna suelta arbusto (probabilidad de fallar 0,9^200) y
+        // nunca suelta otra cosa.
         app.items.clear();
-        app.nivel.set(x, y, z, tiles::HOJAS);
-        assert!(app.romper(x, y, z));
-        assert!(app.items.is_empty());
+        for i in 0..200 {
+            app.nivel.set(x, y, z, tiles::HOJAS);
+            assert!(app.romper(x, y, z));
+            let _ = i;
+        }
+        assert!(!app.items.is_empty());
+        assert!(app.items.len() <= 200);
+        assert!(app.items.iter().all(|i| i.recurso == tiles::ARBUSTO));
 
         app.items.clear();
         app.nivel.set(x, y, z, tiles::CESPED);
