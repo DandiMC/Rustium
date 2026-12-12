@@ -2332,6 +2332,12 @@ pub struct Renderer {
     pub depth_tex: wgpu::Texture,
     pub depth_view: wgpu::TextureView,
     pub chunks: Vec<Option<Chunk>>,
+    /// Columnas de chunks del mundo y su altura, para descartar los que quedan
+    /// fuera de la vista sin recorrer sus vertices.
+    chunk_nx: usize,
+    chunk_fondo: usize,
+    /// RD_SIN_CULL apaga el descarte por frustum: solo para medir el antes.
+    cull: bool,
     pub chunks_liquidos: Vec<Option<Chunk>>,
     pub chunks_liquidos_fog: Vec<Option<Chunk>>,
     // 0.24/0.25: borde de roca y plano de agua que el jar dibuja fuera del mundo.
@@ -4332,6 +4338,9 @@ impl Renderer {
             depth_tex,
             depth_view,
             chunks: Vec::new(),
+            chunk_nx: 1,
+            chunk_fondo: 64,
+            cull: std::env::var_os("RD_SIN_CULL").is_none(),
             chunks_liquidos: Vec::new(),
             chunks_liquidos_fog: Vec::new(),
             borde: None,
@@ -4569,6 +4578,10 @@ impl Renderer {
         self.chunks_fog.clear();
         let nx = crate::world::WIDTH / CHUNK;
         let ny = crate::world::HEIGHT / CHUNK;
+        // Misma rejilla que subir_chunks: el descarte por frustum necesita saber
+        // donde cae cada chunk tambien en el motor RubyDung.
+        self.chunk_nx = nx.max(1);
+        self.chunk_fondo = crate::world::DEPTH;
         for cy in 0..ny {
             for cx in 0..nx {
                 for capa in [0u8, 1] {
@@ -4607,7 +4620,13 @@ impl Renderer {
         &mut self,
         capa0: Vec<(Vec<Vertex>, Vec<u32>)>,
         capa1: Vec<(Vec<Vertex>, Vec<u32>)>,
+        nx: usize,
+        fondo: usize,
     ) {
+        // Para descartar chunks fuera de la vista hace falta saber donde cae
+        // cada uno: la lista va por filas (k = cy * nx + cx).
+        self.chunk_nx = nx.max(1);
+        self.chunk_fondo = fondo;
         let a: Vec<Option<Chunk>> = capa0
             .iter()
             .map(|(v, i)| self.chunk_opcional(v, i))
@@ -4773,6 +4792,21 @@ impl Renderer {
         // far de 512 deja margen y gasta mucha mas precision de profundidad que
         // 1000, que es lo que hacia parpadear caras casi coplanares al moverse.
         let view_proj = mat_mul(&perspective(70.0f32.to_radians(), self.config.width as f32 / self.config.height as f32, 0.05, self.far), &look_at(eye, yaw, pitch, roll));
+        // Descarte por frustum: el mundo tiene 256 chunks por capa y antes se
+        // dibujaban todos, tambien los que quedan a la espalda. La caja de cada
+        // chunk es su columna de 16x16 en (x, altura, fondo).
+        let planos = frustum_planes(&view_proj);
+        let nx = self.chunk_nx.max(1);
+        let fondo = self.chunk_fondo as f32;
+        let cull = self.cull;
+        let visible = |k: usize| -> bool {
+            if !cull {
+                return true;
+            }
+            let x0 = ((k % nx) * 16) as f32;
+            let y0 = ((k / nx) * 16) as f32;
+            !caja_fuera(&planos, [x0, 0.0, y0], [x0 + 16.0, fondo, y0 + 16.0])
+        };
         // Pasada de niebla de rd-132211: GL_EXP, densidad 0.2, color (14,11,10).
         let fu = Uniforms {
             view_proj,
@@ -5493,8 +5527,9 @@ impl Renderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            for c in self.chunks.iter().flatten() {
-                if c.icount == 0 { continue; }
+            for (k, c) in self.chunks.iter().enumerate() {
+                let Some(c) = c else { continue };
+                if c.icount == 0 || !visible(k) { continue; }
                 pass.set_vertex_buffer(0, c.vbuf.slice(..));
                 pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..c.icount, 0, 0..1);
@@ -5586,8 +5621,9 @@ impl Renderer {
                 // abortaba el juego).
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.fog_bg, &[]);
-                for c in self.chunks_fog.iter().flatten() {
-                    if c.icount == 0 { continue; }
+                for (k, c) in self.chunks_fog.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    if c.icount == 0 || !visible(k) { continue; }
                     pass.set_vertex_buffer(0, c.vbuf.slice(..));
                     pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..c.icount, 0, 0..1);
@@ -5646,8 +5682,9 @@ impl Renderer {
             if !self.chunks_liquidos.is_empty() || !self.chunks_liquidos_fog.is_empty() {
                 pass.set_pipeline(&self.liquid_pipeline);
                 pass.set_bind_group(0, &self.bind_group, &[]);
-                for c in self.chunks_liquidos.iter().flatten() {
-                    if c.icount == 0 { continue; }
+                for (k, c) in self.chunks_liquidos.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    if c.icount == 0 || !visible(k) { continue; }
                     pass.set_vertex_buffer(0, c.vbuf.slice(..));
                     pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..c.icount, 0, 0..1);
@@ -5659,8 +5696,9 @@ impl Renderer {
                     pass.draw_indexed(0..c.icount, 0, 0..1);
                 }
                 pass.set_bind_group(0, &self.fog_bg, &[]);
-                for c in self.chunks_liquidos_fog.iter().flatten() {
-                    if c.icount == 0 { continue; }
+                for (k, c) in self.chunks_liquidos_fog.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    if c.icount == 0 || !visible(k) { continue; }
                     pass.set_vertex_buffer(0, c.vbuf.slice(..));
                     pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..c.icount, 0, 0..1);
@@ -6152,6 +6190,37 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+/// Planos del frustum sacados de la matriz mundo->clip (columnas primero, como
+/// la usan perspective/look_at). Solo importa el signo: no se normalizan.
+pub fn frustum_planes(m: &[[f32; 4]; 4]) -> [[f32; 4]; 6] {
+    let fila = |i: usize| [m[0][i], m[1][i], m[2][i], m[3][i]];
+    let (r0, r1, r2, r3) = (fila(0), fila(1), fila(2), fila(3));
+    let suma = |a: [f32; 4], b: [f32; 4]| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]];
+    let resta = |a: [f32; 4], b: [f32; 4]| [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]];
+    [
+        suma(r3, r0),
+        resta(r3, r0),
+        suma(r3, r1),
+        resta(r3, r1),
+        suma(r3, r2),
+        resta(r3, r2),
+    ]
+}
+
+/// Cierto si la caja queda entera fuera de algun plano.
+fn caja_fuera(planos: &[[f32; 4]; 6], min: [f32; 3], max: [f32; 3]) -> bool {
+    for p in planos {
+        // Vertice de la caja mas lejos del plano por el lado positivo.
+        let x = if p[0] >= 0.0 { max[0] } else { min[0] };
+        let y = if p[1] >= 0.0 { max[1] } else { min[1] };
+        let z = if p[2] >= 0.0 { max[2] } else { min[2] };
+        if p[0] * x + p[1] * y + p[2] * z + p[3] < 0.0 {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn mat_mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut r = [[0.0f32; 4]; 4];
     for c in 0..4 {

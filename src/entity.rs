@@ -1174,6 +1174,10 @@ impl Zombie {
             incl = h;
         }
         let hd = self.hurt_dir;
+        // Los senos y cosenos de la inclinacion y del giro del cuerpo no cambian
+        // entre vertices: se calculan una vez por mob, no 36 veces por cara.
+        let (sh, ch) = hd.to_radians().sin_cos();
+        let (si, ci) = incl.to_radians().sin_cos();
         let piezas = self.piezas_survival(anim, run, tick, ataque, yaw, yaw_cuerpo, x_rot);
         for (cube, (xr, yr, zr)) in piezas.iter() {
             if !cube.visible {
@@ -1184,12 +1188,22 @@ impl Zombie {
             } else {
                 self.piel
             };
+            // Igual con los tres giros de la pieza: son los mismos para todos
+            // sus vertices.
+            let (sxr, cxr) = xr.to_radians().sin_cos();
+            let (syr, cyr) = yr.to_radians().sin_cos();
+            let (szr, czr) = zr.to_radians().sin_cos();
             for poly in cube.polygons.iter() {
                 for idx in [0usize, 1, 2, 0, 2, 3] {
                     let v = poly.vertices[idx];
-                    let (ax, ay, az) = rot_x(v.pos, *xr);
-                    let (bx, by, bz) = rot_y_(ax, ay, az, *yr);
-                    let (cx, cy, cz) = rot_z(bx, by, bz, *zr);
+                    // rot_x, rot_y_ y rot_z con sus senos y cosenos ya hechos.
+                    let (ax, ay, az) = (
+                        v.pos.x,
+                        v.pos.y * cxr - v.pos.z * sxr,
+                        v.pos.y * sxr + v.pos.z * cxr,
+                    );
+                    let (bx, by, bz) = (ax * cyr + az * syr, ay, -ax * syr + az * cyr);
+                    let (cx, cy, cz) = (bx * czr - by * szr, bx * szr + by * czr, bz);
                     let mx = cx + cube.x;
                     let my = cy + cube.y;
                     let mz = cz + cube.z;
@@ -1198,9 +1212,7 @@ impl Zombie {
                     let su = -(my + yy) * size;
                     // Inclinacion: Ry(hurtDir) -> Rz(-incl) -> Ry(-hurtDir),
                     // el mismo orden que el jar apila tras el giro del cuerpo.
-                    let (sh, ch) = hd.to_radians().sin_cos();
                     let (xi, zi) = (sx * ch + sd * sh, -sx * sh + sd * ch);
-                    let (si, ci) = incl.to_radians().sin_cos();
                     let (xi, su) = (xi * ci + su * si, -xi * si + su * ci);
                     let (xi, zi) = (xi * ch - zi * sh, xi * sh + zi * ch);
                     let rx = xi * cr + zi * sr;

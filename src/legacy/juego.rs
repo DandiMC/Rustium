@@ -1375,6 +1375,20 @@ fn proyectar_nombre(
     ))
 }
 
+/// Acumulador de tiempos del arnes RD_PERF, en microsegundos.
+#[derive(Default)]
+struct Perf {
+    frames: u32,
+    total: f64,
+    tick: f64,
+    mesh: f64,
+    modelos: f64,
+    render: f64,
+    zombis: f64,
+    particulas: f64,
+    chunks: f64,
+}
+
 pub struct App {
     version: &'static str,
     modo: Modo,
@@ -1415,6 +1429,10 @@ pub struct App {
     fps_t: Instant,
     fps: u32,
     show_fps: bool,
+    /// RD_PERF: tiempos por fotograma para medir el bucle en el arnes.
+    perf: Option<Perf>,
+    /// Chunks remallados en el fotograma actual (solo lo lee RD_PERF).
+    perf_chunks: u32,
     // Classic ya enseña los fps en su propio HUD: F3 lo oculta en vez de abrir
     // otro contador. Empieza visible, como el original.
     hud_visible: bool,
@@ -1884,6 +1902,8 @@ impl App {
             fps_t: Instant::now(),
             fps: 0,
             show_fps: false,
+            perf: std::env::var_os("RD_PERF").map(|_| Perf::default()),
+            perf_chunks: 0,
             hud_visible: std::env::var_os("RD_SMOKE_SIN_HUD").is_none(),
             extra_coords: std::env::var_os("RD_F3_COORDS").is_some(),
             extra_shots: std::env::var_os("RD_F2_SHOTS").is_some(),
@@ -3266,7 +3286,7 @@ impl App {
             ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()))
         };
         if let Some(r) = &mut self.renderer {
-            r.subir_chunks(capa0, capa1);
+            r.subir_chunks(capa0, capa1, nx, self.nivel.fondo);
             r.subir_liquidos(liquidos0, liquidos1);
             r.subir_borde(borde, borde_agua);
         }
@@ -3314,6 +3334,7 @@ impl App {
         if self.modo == Modo::Clasico {
             self.chunk_updates += n;
         }
+        self.perf_chunks += ((cx1 - cx0 + 1) * (cy1 - cy0 + 1)) as u32;
     }
 
     // Minecraft.isFree: no se pinta encima de un bloque que ocupe el jugador o
@@ -5973,6 +5994,8 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         }
+        let t_perf0 = Instant::now();
+        self.perf_chunks = 0;
         // Toque sintetico de prueba: se lanza una vez, con el juego ya montado.
         if !self.tap_prueba.is_empty() && self.renderer.is_some() {
             let (x, y) = self.tap_prueba.remove(0);
@@ -6748,9 +6771,11 @@ impl ApplicationHandler for App {
             // Entity.move: pasos sobre el bloque que hay bajo los pies.
             self.actualizar_pasos();
         }
+        let t_perf1 = Instant::now();
         // LevelRenderer.updateDirtyChunks: una vez por frame, despues de todos
         // los ticks, para que la hierba/arbustos cambiados por el nivel se vean.
         self.reconstruir_cambios();
+        let t_perf2 = Instant::now();
         // Careo: la camara fija manda antes del pick (igual que el parche del
         // original, que reescribe player.x/y/z dentro de render antes de pick).
         self.jugador.careo_fijar();
@@ -6870,8 +6895,12 @@ impl ApplicationHandler for App {
                 z0.e.zo = z;
             }
         }
-        let mut mv: Vec<[f32; 6]> = Vec::new();
-        let mut mv_fondo: Vec<[f32; 6]> = Vec::new();
+        // Un mob de 0.24/0.25 gasta como mucho 216 vertices (6 cubos x 6 caras
+        // x 6 vertices). Reservar de antemano evita reasignar el vector en cada
+        // fotograma cuando hay muchos mobs.
+        let tope_mobs = self.zombis.len() * 216;
+        let mut mv: Vec<[f32; 6]> = Vec::with_capacity(tope_mobs);
+        let mut mv_fondo: Vec<[f32; 6]> = Vec::with_capacity(tope_mobs);
         // Destello de dano: el jar redibuja el mob herido en un segundo pase
         // aditivo. Van en sus propias listas porque el pase cambia el pipeline.
         let mut mv_brillo: Vec<[f32; 6]> = Vec::new();
@@ -6936,6 +6965,7 @@ impl ApplicationHandler for App {
                 z.vertices_survival(a, 1.0, brillo);
             }
         }
+        let t_perf3 = Instant::now();
 
         // Classic renderHit: en modo pintar el velo va en la casilla donde
         // caeria el bloque, no en la apuntada.
@@ -7330,12 +7360,41 @@ impl ApplicationHandler for App {
                 &mv_brillo,
                 &mv_brillo_fondo,
             );
+            let t_perf4 = Instant::now();
             w.request_redraw();
+            if let Some(p) = &mut self.perf {
+                p.frames += 1;
+                let micro = |d: std::time::Duration| d.as_secs_f64() * 1e6;
+                p.total += micro(t_perf4 - t_perf0);
+                p.tick += micro(t_perf1 - t_perf0);
+                p.mesh += micro(t_perf2 - t_perf1);
+                p.modelos += micro(t_perf3 - t_perf2);
+                p.render += micro(t_perf4 - t_perf3);
+                p.zombis += self.zombis.len() as f64;
+                p.particulas += self.particulas.len() as f64;
+                p.chunks += self.perf_chunks as f64;
+            }
             if smoke {
                 self.smoke_frames += 1;
                 if self.smoke_frames >= smoke_frames() {
                     let niebla = r.chunks_fog.iter().flatten().filter(|c| c.icount > 0).count();
                     println!("SMOKE OK lit={} fog={}", mv.len(), niebla);
+                    if let Some(p) = &self.perf {
+                        let f = p.frames.max(1) as f64;
+                        println!(
+                            "PERF frames={} fps={:.1} ms/frame={:.3} tick={:.3} mesh={:.3} modelos={:.3} render={:.3} zombis={:.1} particulas={:.1} chunks_remalla={:.2}",
+                            p.frames,
+                            1e6 / (p.total / f),
+                            p.total / f / 1000.0,
+                            p.tick / f / 1000.0,
+                            p.mesh / f / 1000.0,
+                            p.modelos / f / 1000.0,
+                            p.render / f / 1000.0,
+                            p.zombis / f,
+                            p.particulas / f,
+                            p.chunks / f
+                        );
+                    }
                     event_loop.exit();
                 }
             }
