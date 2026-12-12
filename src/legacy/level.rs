@@ -155,6 +155,9 @@ impl Nivel {
         if n.load().is_none() {
             n.generar_clasico_012_con(seed, false);
         }
+        // Desde 0.0.12a el borde del mapa es solido (`Level.isSolidTile`
+        // devuelve true fuera del mundo): el jugador ya no se cae por el borde.
+        n.muro_invisible = true;
         n.liquidos.clear();
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
@@ -266,6 +269,7 @@ impl Nivel {
         if n.load().is_none() {
             n.generar_clasico_014_con(seed, copa, grava_sumergida);
         }
+        n.muro_invisible = true;
         n.liquidos.clear();
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
@@ -293,6 +297,7 @@ impl Nivel {
         if n.load().is_none() {
             n.generar_013a_dev(seed);
         }
+        n.muro_invisible = true;
         n.liquidos.clear();
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
@@ -304,6 +309,9 @@ impl Nivel {
         if n.load().is_none() {
             n.generar_clasico_012_con(seed, lava_superficie);
         }
+        // 0.0.12a cerro el borde: fuera del mundo `isSolidTile` es true, asi
+        // que la pared invisible tambien vale aqui (no solo en 0.24/0.25).
+        n.muro_invisible = true;
         // El oceano y los lagos generados son estaticos; solo los liquidos que
         // coloca el jugador entran en la cola de flujo.
         n.liquidos.clear();
@@ -1990,6 +1998,20 @@ mod careo_025_jar {
 
         if std::env::var("RD_CAREO025_STRICT").is_ok() {
             assert_eq!(distintos, 0, "el terreno del port no coincide con el jar 0.25");
+        }
+    }
+
+    // 0.0.12a: `Level.isSolidTile` devuelve true fuera del mundo, asi que el
+    // jugador ya no puede salir por el borde (wiki Java Edition Classic 0.0.12a).
+    #[test]
+    fn el_borde_del_mundo_es_solido_desde_la_012a() {
+        for mut n in [Nivel::new_clasico_012(1), Nivel::new_clasico_014a08(1)] {
+            n.blocks.iter_mut().for_each(|b| *b = 0);
+            let bb = BlockBox { x0: -0.3, x1: 0.3, y0: 8.0, y1: 9.8, z0: 8.0, z1: 8.6 };
+            let cajas = n.cubes(&bb);
+            assert!(!cajas.is_empty(), "falta la pared invisible en el borde");
+            let pared = &cajas[0];
+            assert!(pared.x1 <= 0.0 && bb.x0 < pared.x1, "la pared no cubre el borde");
         }
     }
 
