@@ -1697,6 +1697,8 @@ impl App {
             let cy = (nivel.alto / 2) as f32;
             for i in 0..10 {
                 let mut z = Zombie::new(&nivel, cx, 0.0, cy);
+                // Classic: `character.a` deja la cabeza sin animar.
+                z.cabeza_fija = true;
                 if cerca {
                     z.e.set_pos(
                         cx + (i % 5) as f32 * 1.5 - 3.0,
@@ -3060,6 +3062,7 @@ impl App {
                                     // zombi de G conservaba la caja del resetPos aleatorio
                                     // y saltaba a otro punto en el primer tick.
                                     z.e.set_pos(self.jugador.x, self.jugador.y, self.jugador.z);
+                                    z.cabeza_fija = true;
                                     self.zombis.push(z);
                                 } else {
                                     // En minusculas: con Mayusculas pulsadas el
@@ -3140,6 +3143,7 @@ impl App {
                         continue;
                     }
                     let mut z = crate::entity::Zombie::new(&self.nivel, j.x, j.y, j.z - 1.62);
+                    z.cabeza_fija = !es_supervivencia(self.version);
                     z.piel = 0.0;
                     z.e.set_pos(j.x, j.y, j.z - 1.62);
                     z.e.xo = j.x;

@@ -392,6 +392,10 @@ pub struct Zombie {
     pub leg0: Cube,
     pub leg1: Cube,
     pub rot: f32,
+    /// La cabeza del modelo de `character.a` de las Classic va fija: el jar
+    /// llama a `a.a(tiempo, 0, 0)` y deja las rotaciones de la cabeza en cero.
+    /// RubyDung y 0.24+ tienen su propio camino.
+    pub cabeza_fija: bool,
     pub time_offs: f32,
     pub speed: f32,
     pub rot_a: f32,
@@ -508,6 +512,7 @@ impl Zombie {
             leg0,
             leg1,
             rot: (randf() * std::f32::consts::PI * 2.0),
+            cabeza_fija: false,
             time_offs: randf() * 1239813.0,
             speed: 1.0,
             rot_a: (randf() + 1.0) * 0.01,
@@ -1253,8 +1258,14 @@ impl Zombie {
         // por 57.29578 al llamar a glRotatef. Nuestros helpers rot_x/rot_y/rot_z
         // reciben grados, asi que hay que convertirlos; si se pasan tal cual, el
         // zombi mueve los brazos 57 veces menos y se queda tieso.
-        let head_yr = (((time * 0.83).sin()) as f32).to_degrees();
-        let head_xr = (time.sin() as f32 * 0.8).to_degrees();
+        let (head_yr, head_xr) = if self.cabeza_fija {
+            (0.0, 0.0)
+        } else {
+            (
+                (((time * 0.83).sin()) as f32).to_degrees(),
+                (time.sin() as f32 * 0.8).to_degrees(),
+            )
+        };
         let arm0_xr = ((((time * 0.6662 + std::f64::consts::PI).sin()) as f32) * 2.0).to_degrees();
         let arm0_zr = ((((time * 0.2312).sin()) as f32 + 1.0) * 1.0).to_degrees();
         let arm1_xr = ((((time * 0.6662).sin()) as f32) * 2.0).to_degrees();
@@ -1366,6 +1377,32 @@ pub fn randf() -> f32 {
     s ^= s << 5;
     SEED.store(s, Ordering::Relaxed);
     (s as f32) / (u32::MAX as f32)
+}
+
+#[cfg(test)]
+mod tests_cabeza_fija {
+    use super::*;
+    use crate::legacy::level::Nivel;
+
+    // El modelo `character.a` de las Classic renderiza con `a.a(t, 0, 0)`: la
+    // cabeza no gira. Los 36 primeros vertices son el cubo de la cabeza.
+    #[test]
+    fn la_cabeza_fija_no_se_mueve_con_el_tiempo() {
+        let nivel = Nivel::new(12345);
+        let mut z = Zombie::new(&nivel, 10.0, 10.0, 40.0);
+        z.cabeza_fija = true;
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        z.vertices_at(0.0, 0.0, &mut a);
+        z.vertices_at(1.7, 0.0, &mut b);
+        // El salto vertical (translate 0,yy,0) mueve la cabeza en pantalla, pero
+        // sin giro su x/z no cambian (la rotacion del mob es la misma).
+        assert_eq!((a[0][0], a[0][2]), (b[0][0], b[0][2]));
+        z.cabeza_fija = false;
+        let (mut c, mut d) = (Vec::new(), Vec::new());
+        z.vertices_at(0.0, 0.0, &mut c);
+        z.vertices_at(1.7, 0.0, &mut d);
+        assert_ne!((c[0][0], c[0][2]), (d[0][0], d[0][2]));
+    }
 }
 
 #[cfg(test)]
