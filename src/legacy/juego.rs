@@ -3459,7 +3459,10 @@ impl App {
     /// Entity.move: walkDist += distancia horizontal * 0.6; cada umbral
     /// nextStep reproduce `step.` + SoundType del bloque bajo los pies.
     fn actualizar_pasos(&mut self) {
-        if !es_supervivencia(self.version) || self.muerto || !self.sonido {
+        // Los pasos no nacen con la supervivencia: 0.0.22a estreno
+        // Entity.move con walkDist y `step.` + SoundType. La supervivencia
+        // (0.24) los hereda, asi que la puerta es es_022a, no es_supervivencia.
+        if !es_022a(self.version) || self.muerto || !self.sonido {
             return;
         }
         let dx = self.jugador.x - self.jugador.xo;
