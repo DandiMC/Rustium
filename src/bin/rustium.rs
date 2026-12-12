@@ -545,7 +545,7 @@ fn version_display(v: GameVersion) -> String {
 fn beta_note(l: Lang) -> &'static str {
     match l {
         Lang::En => "Classic and 0.25 are BETA: reconstructions with textures, physics, AI, sound and UI that can differ from 2009. The six pre-classic builds, 0.24 and 0.27 are not in beta: the pre-classics are the 1:1 block already compared, 0.24 keeps its older status, and 0.27's slabs, TNT, spider, rain, particles and blink are ported from its jar. 0.25 is beta again: its steps, mob aim, saving and menu toggles are still reconstructed. The 0.28-0.30 builds are beta too: their creative mode is ported from the jar, 0.30-s adds the jar's sheep and spawner, and the block grid is the port's UI.",
-        Lang::Es => "Classic y la 0.25 están en BETA: reconstrucciones con texturas, físicas, IA, sonido e interfaz que pueden diferir de 2009. Las seis preclásicas, la 0.24 y la 0.27 no están en beta: las primeras son el bloque 1:1 ya careado, la 0.24 conserva su estado anterior y la 0.27 tiene portadas del jar sus losas, TNT, araña, lluvia, partículas y parpadeo. La 0.25 vuelve a beta: sus pasos, puntería de mobs, guardado y toggles del menú siguen siendo reconstruidos. Las builds 0.28-0.30 también están en beta: su modo creativo está portado del jar, la 0.30-s añade la oveja y el spawner del jar, y la rejilla de bloques es la interfaz del port.",
+        Lang::Es => "Classic y la 0.25 están en BETA: reconstrucciones con texturas, físicas, IA, sonido e interfaz que pueden diferir de 2009. Las seis preclásicas, la 0.24 y la 0.27 no están en beta: las primeras son el bloque 1:1 ya careado, la 0.24 conserva su estado anterior y la 0.27 tiene portadas del jar: sus losas, TNT, araña, lluvia, partículas y parpadeo. La 0.25 vuelve a beta: sus pasos, puntería de mobs, guardado y toggles del menú siguen siendo reconstruidos. Las builds 0.28-0.30 también están en beta: su modo creativo está portado del jar, la 0.30-s añade la oveja y el spawner del jar, y la rejilla de bloques es la interfaz del port.",
         Lang::Pt => "Classic e a 0.25 estão em BETA: reconstruções com texturas, física, IA, som e interface que podem diferir de 2009. As seis pré-clássicas, a 0.24 e a 0.27 não estão em beta: as primeiras são o bloco 1:1 já comparado, a 0.24 mantém o estado anterior e a 0.27 tem portadas do jar as suas lajes, TNT, aranha, chuva, partículas e piscar. A 0.25 volta a beta: os seus passos, pontaria dos mobs, gravação e toggles do menu continuam reconstruídos. As builds 0.28-0.30 também estão em beta: o seu modo criativo está portado, a 0.30-s acrescenta a ovelha e o spawner do jar, e a grelha de blocos é a interface do port.",
         Lang::Fr => "Classic et la 0.25 sont en BÊTA : des reconstructions avec des textures, une physique, une IA, un son et une interface qui peuvent différer de 2009. Les six pré-classiques, la 0.24 et la 0.27 ne sont pas en bêta : les premières sont le bloc 1:1 déjà comparé, la 0.24 garde son ancien statut, et la 0.27 a ses dalles, TNT, araignée, pluie, particules et clignotement portés depuis son jar. La 0.25 repasse en bêta : ses pas, la visée des mobs, la sauvegarde et les toggles du menu restent reconstruits. Les versions 0.28-0.30 sont aussi en bêta : leur mode créatif est porté, la 0.30-s ajoute le mouton et le spawner du jar, et la grille de blocs est l'interface du port.",
         Lang::De => "Classic und 0.25 sind BETA: Rekonstruktionen mit Texturen, Physik, KI, Sound und UI, die von 2009 abweichen können. Die sechs Pre-Classic-Builds, 0.24 und 0.27 sind nicht in Beta: Erstere sind der bereits geprüfte 1:1-Block, 0.24 behält seinen älteren Status, und 0.27 hat Platten, TNT, Spinne, Regen, Partikel und Blinken aus seinem Jar portiert. 0.25 ist wieder Beta: Schritte, Mob-Zielen, Speichern und Menü-Toggles bleiben rekonstruiert. Die Builds 0.28-0.30 sind ebenfalls Beta: ihr Kreativmodus ist portiert, 0.30-s ergänzt das Schaf und den Spawner aus dem Jar, und das Blockraster ist die UI des Ports.",
@@ -7266,6 +7266,10 @@ mod ui {
     /// Novedades del proyecto: las releases publicadas en GitHub. Sin red
     /// devuelve una lista vacia y la pestana usa el historial local.
     fn fetch_releases() -> Vec<ReleaseCard> {
+        // Arnes: `RUSTIUM_SIN_RED=1` prueba el respaldo sin salir a la red.
+        if std::env::var_os("RUSTIUM_SIN_RED").is_some() {
+            return Vec::new();
+        }
         let url = "https://api.github.com/repos/DandiMC/Rustium/releases?per_page=12";
         let body = ureq::AgentBuilder::new()
             .timeout(std::time::Duration::from_secs(6))
@@ -7441,6 +7445,10 @@ mod ui {
         ms_arranque: (f64, f64),
         /// El tamano de la ventana se imprime una vez, no en cada cuadro.
         cap_anunciado: bool,
+        /// Arnes: clics automaticos, (segundo, punto en la ventana).
+        clics: Vec<(f32, egui::Pos2)>,
+        clic_i: usize,
+        clic_paso: u8,
     }
 
     impl Window {
@@ -7571,15 +7579,22 @@ mod ui {
                 version_ready,
                 instances,
                 sel,
-                show_instance: false,
-                show_instances: false,
+                // Arnes: una pantalla de instancia abierta desde el arranque.
+                show_instance: matches!(
+                    std::env::var("RUSTIUM_PANTALLA").as_deref(),
+                    Ok("opciones")
+                ),
+                show_instances: matches!(
+                    std::env::var("RUSTIUM_PANTALLA").as_deref(),
+                    Ok("lista")
+                ),
                 inst_draft: None,
                 inst_err: None,
                 new_err: None,
                 releases: Vec::new(),
                 rel_rx: Some(rrx),
                 profile_menu: false,
-                show_new: false,
+                show_new: matches!(std::env::var("RUSTIUM_PANTALLA").as_deref(), Ok("alta")),
                 new_inst,
                 worlds,
                 confirm_delete: None,
@@ -7628,6 +7643,22 @@ mod ui {
                 geo_guardada: false,
                 ms_arranque: (ms_inst, T_INICIO.get().map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)),
                 cap_anunciado: false,
+                clics: std::env::var("RUSTIUM_CLIC")
+                    .map(|v| {
+                        v.split(';')
+                            .filter_map(|c| {
+                                let (t, p) = c.trim().split_once(':')?;
+                                let (x, y) = p.split_once(',')?;
+                                Some((t.trim().parse().ok()?, egui::pos2(
+                                    x.trim().parse().ok()?,
+                                    y.trim().parse().ok()?,
+                                )))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                clic_i: 0,
+                clic_paso: 0,
             }
         }
 
@@ -7800,6 +7831,8 @@ mod ui {
             }
         }
 
+        /// Arnes: pulsa un punto de la ventana en el segundo pedido. Las tres
+        /// partes del clic van en cuadros seguidos, como un raton de verdad.
         /// Arnes de ventana: pide capturas reales del cuadro ya pintado
         /// (`ViewportCommand::Screenshot`), abre el perfil si toca y cierra al
         /// terminar. Sin `RUSTIUM_CAPTURA_VENTANA` no hace nada.
@@ -8186,7 +8219,10 @@ mod ui {
 
             let col_w = 620.0_f32.min((ui.available_width() - 40.0).max(280.0));
             let pad = ((ui.available_width() - col_w) * 0.5).max(0.0);
-            let rows_h = (ui.available_height() - 72.0).max(120.0);
+            // Los botones van fuera del scroll: en una ventana baja quedaban
+            // debajo de la lista, fuera de la vista.
+            let botones_h = 62.0;
+            let rows_h = (ui.available_height() - botones_h).max(80.0);
             egui::ScrollArea::vertical()
                 .id_salt("instances_scroll")
                 .max_height(rows_h)
@@ -8232,26 +8268,27 @@ mod ui {
                                 }
                                 ui.add_space(6.0);
                             }
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                if hero_button(ui, u.instance_new, 250.0, 48.0, true).clicked() {
-                                    nueva = true;
-                                }
-                                ui.add_space(10.0);
-                                if plain_button(
-                                    ui,
-                                    u.instance_options,
-                                    240.0,
-                                    !self.instances.is_empty(),
-                                )
-                                .clicked()
-                                {
-                                    options = true;
-                                }
-                            });
                         });
                     });
                 });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                if hero_button(ui, u.instance_new, 250.0, 48.0, true).clicked() {
+                    nueva = true;
+                }
+                ui.add_space(10.0);
+                if plain_button(
+                    ui,
+                    u.instance_options,
+                    240.0,
+                    !self.instances.is_empty(),
+                )
+                .clicked()
+                {
+                    options = true;
+                }
+            });
             if close {
                 self.show_instances = false;
             }
@@ -8317,20 +8354,26 @@ mod ui {
 
             let col_w = 620.0_f32.min((ui.available_width() - 40.0).max(280.0));
             let pad = ((ui.available_width() - col_w) * 0.5).max(0.0);
-            // La pagina de alta es mas alta que la ventana de 680 puntos: sin
-            // scroll, el boton de crear quedaba debajo del pie.
+            // La pagina de alta es mas alta que la ventana de 680 puntos: el
+            // formulario hace scroll y los botones se quedan fijos abajo. El
+            // icono grande solo cabe con sitio de sobra.
+            let alto = ui.available_height();
+            let pie_h = 58.0;
             egui::ScrollArea::vertical()
                 .id_salt("new_instance_scroll")
+                .max_height((alto - pie_h).max(90.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(pad);
                 ui.vertical(|ui| {
                     ui.set_width(col_w);
-                    ui.vertical_centered(|ui| {
-                        block_icon(ui);
-                        ui.add_space(10.0);
-                    });
+                    if alto > 700.0 {
+                        ui.vertical_centered(|ui| {
+                            block_icon(ui);
+                            ui.add_space(10.0);
+                        });
+                    }
 
                     field_label(ui, u.instance_name);
                     let antes = d.name.clone();
@@ -8531,9 +8574,16 @@ mod ui {
                         }
                     });
 
-                    ui.add_space(16.0);
+                    ui.add_space(12.0);
+                });
+            });
+                });
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    ui.set_width(col_w);
                     ui.separator();
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if hero_button(ui, u.instance_create, 180.0, 44.0, true).clicked() {
                             create = true;
@@ -8545,7 +8595,6 @@ mod ui {
                     });
                 });
             });
-                });
 
             self.new_inst = d;
             if close {
@@ -8785,7 +8834,9 @@ mod ui {
             // Misma caja que el resto del launcher: fondo casi negro, borde
             // fino, esquinas de 14 y titulo en la tipografia de display. El
             // marco por defecto de egui era gris y no pegaba con nada.
-            let body_h = (ctx.screen_rect().height() - 160.0).clamp(240.0, 620.0);
+            // El alto del formulario sale de lo que queda tras el titulo y los
+            // botones: con 520 fijos, la ventana se salia por abajo en 680.
+            let body_h = (ctx.screen_rect().height() - 300.0).clamp(140.0, 500.0);
             egui::Window::new("##instance_options_window")
                 .title_bar(false)
                 .collapsible(false)
@@ -9008,6 +9059,9 @@ mod ui {
                     ui.add_space(6.0);
                     ui.label(RichText::new(u.instance_delete_hint).size(10.5).color(MUTED));
                     ui.add_space(10.0);
+                        });
+                    ui.separator();
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if plain_button(ui, u.instance_duplicate, 120.0, true).clicked() {
                             duplicate = true;
@@ -9019,7 +9073,6 @@ mod ui {
                             close = true;
                         }
                     });
-                        });
                 });
             if let Some(d) = self.inst_draft.as_mut() {
                 d.inst = inst.clone();
@@ -10059,6 +10112,49 @@ mod ui {
         /// launcher can flash before the opening curtain is painted.
         fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
             [0.0, 0.0, 0.0, 1.0]
+        }
+
+        /// Arnes: pulsa un punto en el segundo pedido. Las tres partes del
+        /// clic van en cuadros seguidos, como un raton de verdad. Se inyectan
+        /// antes del cuadro porque egui calcula el puntero al empezarlo.
+        fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+            if self.clics.is_empty() || !self.revealed {
+                return;
+            }
+            let e = self.t0.elapsed().as_secs_f32();
+            let Some((t, p)) = self.clics.get(self.clic_i).copied() else {
+                return;
+            };
+            if e < t {
+                return;
+            }
+            match self.clic_paso {
+                0 => {
+                    raw.events.push(egui::Event::PointerMoved(p));
+                    self.clic_paso = 1;
+                }
+                1 => {
+                    raw.events.push(egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    self.clic_paso = 2;
+                }
+                _ => {
+                    raw.events.push(egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    self.clic_paso = 0;
+                    self.clic_i += 1;
+                    println!("CLIC {t:.2} en {p:?}");
+                }
+            }
+            ctx.request_repaint();
         }
 
         fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
@@ -11779,7 +11875,7 @@ mod ui {
                                     ),
                                 );
                         }
-                        ui.add_space(2.0);
+                        ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             let label = if *open { less } else { more };
                             if ui
@@ -11792,6 +11888,8 @@ mod ui {
                                 *open = !*open;
                             }
                             if let Some((target, action_label)) = action {
+                                // Sin aire, el boton caia pegado a "Ver mas".
+                                ui.add_space(GAP_L);
                                 if ui
                                     .add(
                                         egui::Button::new(
