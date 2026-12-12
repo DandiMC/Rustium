@@ -59,6 +59,8 @@ pub struct App {
     tick_acc: f32,
     foto: bool,
     smoke_frames: u32,
+    /// El arnes ya imprimio su linea: no repetirla mientras winit cierra.
+    smoke_fin: bool,
     // Tactil: stick analogico, salto y R. Sin clics: no hay nada que tocar.
     toques: Vec<(u64, Zona, (f32, f32))>,
     stick: (f32, f32),
@@ -92,6 +94,7 @@ impl App {
             tick_acc: 0.0,
             foto: std::env::var_os("RD_FOTO").is_some(),
             smoke_frames: 0,
+            smoke_fin: false,
             toques: Vec::new(),
             stick: (0.0, 0.0),
             stick_activo: false,
@@ -262,6 +265,12 @@ impl ApplicationHandler for App {
         let Some(window) = self.window.clone() else { return };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            // Al perder el foco no llega el "soltar" de las teclas: sin esto el
+            // jugador seguia andando solo tras un alt-tab.
+            WindowEvent::Focused(false) => {
+                self.keys.clear();
+                self.grabbed = false;
+            }
             WindowEvent::Resized(size) => {
                 if let Some(r) = &mut self.renderer {
                     r.config.width = size.width.max(1);
@@ -398,9 +407,10 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                 }
             }
-            if smoke {
+            if smoke && !self.smoke_fin {
                 self.smoke_frames += 1;
                 if self.smoke_frames >= SMOKE_FRAMES {
+                    self.smoke_fin = true;
                     let niebla = r.chunks_fog.iter().flatten().filter(|c| c.icount > 0).count();
                     println!("SMOKE OK lit=0 fog={}", niebla);
                     event_loop.exit();

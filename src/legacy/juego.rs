@@ -1504,6 +1504,8 @@ pub struct App {
     pedir_captura: bool,
     hit: Option<((i32, i32, i32), (i32, i32, i32))>,
     smoke_frames: u32,
+    /// El arnes ya imprimio su linea: no repetirla mientras winit cierra.
+    smoke_fin: bool,
     // 0.0.14a: mantener el boton repite la accion cada 0,25 s.
     mouse_repeat: Option<winit::event::MouseButton>,
     repeat_acc: f32,
@@ -2002,6 +2004,7 @@ impl App {
             pedir_captura: false,
             hit: None,
             smoke_frames: 0,
+            smoke_fin: false,
             mouse_repeat: None,
             repeat_acc: 0.0,
             mano_c: 0.0,
@@ -2945,7 +2948,9 @@ impl App {
                                     window.set_cursor_visible(true);
                                     self.grabbed = false;
                                 } else {
-                                    let _ = self.nivel.save();
+                                    if let Err(e) = self.nivel.save() {
+                                        eprintln!("RubyDung RS: no se pudo guardar level.dat al salir: {e}");
+                                    }
                                     event_loop.exit();
                                 }
                             }
@@ -5750,8 +5755,17 @@ impl ApplicationHandler for App {
         let Some(window) = self.window.clone() else { return };
         match event {
             WindowEvent::CloseRequested => {
-                let _ = self.nivel.save();
+                if let Err(e) = self.nivel.save() {
+                    eprintln!("RubyDung RS: no se pudo guardar level.dat al cerrar: {e}");
+                }
                 event_loop.exit();
+            }
+            // Al perder el foco (alt-tab) no llega el "soltar" de las teclas:
+            // sin limpiarlas el jugador seguia andando o rompiendo solo.
+            WindowEvent::Focused(false) => {
+                self.keys.clear();
+                self.mouse_repeat = None;
+                self.grabbed = false;
             }
             WindowEvent::Resized(size) => {
                 if let Some(r) = &mut self.renderer {
@@ -7430,9 +7444,12 @@ impl ApplicationHandler for App {
                 p.particulas += self.particulas.len() as f64;
                 p.chunks += self.perf_chunks as f64;
             }
-            if smoke {
+            if smoke && !self.smoke_fin {
                 self.smoke_frames += 1;
                 if self.smoke_frames >= smoke_frames() {
+                    // event_loop.exit() no corta ya este cuadro: sin esta marca
+                    // la linea salia dos veces en el log.
+                    self.smoke_fin = true;
                     let niebla = r.chunks_fog.iter().flatten().filter(|c| c.icount > 0).count();
                     println!("SMOKE OK lit={} fog={}", mv.len(), niebla);
                     if let Some(p) = &self.perf {

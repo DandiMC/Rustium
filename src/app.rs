@@ -119,7 +119,11 @@ impl App {
 /// `EventLoop::builder()`; Android necesita el suyo con el `AndroidApp`.
 pub fn run(event_loop: EventLoop<()>) {
     let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    // Un error del bucle de ventanas no puede tumbar el proceso sin decir nada.
+    if let Err(e) = event_loop.run_app(&mut app) {
+        eprintln!("RubyDung RS: el bucle de la ventana fallo: {e}");
+        std::process::exit(1);
+    }
 }
 
 impl App {
@@ -417,7 +421,7 @@ impl ApplicationHandler for App {
                         .with_title("RubyDung RS")
                         .with_inner_size(winit::dpi::PhysicalSize::new(size.0, size.1)),
                 )
-                .unwrap(),
+                .expect("no se pudo crear la ventana del juego"),
         );
         if bench {
             window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
@@ -488,8 +492,13 @@ impl ApplicationHandler for App {
                 }
                 // Original: Return guarda el mundo en level.dat.
                 if state == ElementState::Pressed && logical_key == Key::Named(NamedKey::Enter) {
-                    let _ = self.level.save();
-                    self.log("SAVE level.dat");
+                    match self.level.save() {
+                        Ok(()) => self.log("SAVE level.dat"),
+                        Err(e) => {
+                            eprintln!("RubyDung RS: no se pudo guardar level.dat: {e}");
+                            self.log(&format!("SAVE ERROR {e}"));
+                        }
+                    }
                     return;
                 }
                 let name = match &logical_key {
@@ -537,6 +546,20 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Touch(t) => self.toque(&t),
+            // Al perder el foco (alt-tab, clic en otra ventana) Windows no manda
+            // el "soltar" de las teclas que estaban pulsadas: sin limpiarlas el
+            // jugador seguia andando solo. Tambien se suelta el raton, que ya no
+            // esta capturado; el siguiente clic lo vuelve a agarrar.
+            WindowEvent::Focused(false) => {
+                if !self.keys.is_empty() {
+                    self.log("FOCUS LOST: se sueltan las teclas");
+                }
+                self.keys.clear();
+                self.salto_presionado = false;
+                self.romper_tactil = false;
+                self.colocar_tactil = false;
+                self.grabbed = false;
+            }
             _ => {}
         }
     }
@@ -552,7 +575,9 @@ impl ApplicationHandler for App {
 
     // Original: destroy() guarda el mundo al cerrar el juego.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        let _ = self.level.save();
+        if let Err(e) = self.level.save() {
+            eprintln!("RubyDung RS: no se pudo guardar level.dat al salir: {e}");
+        }
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {

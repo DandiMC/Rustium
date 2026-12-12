@@ -2592,7 +2592,9 @@ impl Renderer {
         iniciar_presencia_discord();
         let size = window.inner_size();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let surface = instance.create_surface(window.clone()).unwrap();
+        let surface = instance
+            .create_surface(window.clone())
+            .expect("no se pudo crear la superficie de wgpu para la ventana");
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -2600,7 +2602,7 @@ impl Renderer {
                 force_fallback_adapter: false,
             })
             .await
-            .unwrap();
+            .expect("no hay ninguna GPU compatible con wgpu en este equipo");
         // Android con GLES solo permite 16 KB de uniform buffer por binding, y
         // el limite por defecto de wgpu pide 64 KB: request_device fallaba con
         // LimitsExceeded y el juego moria al arrancar en el telefono. Los
@@ -2620,7 +2622,7 @@ impl Renderer {
                 trace: wgpu::Trace::Off,
             })
             .await
-            .unwrap();
+            .expect("la GPU no acepta el dispositivo de wgpu");
         let caps = surface.get_capabilities(&adapter);
         // Sin sRGB para que el color de cielo (0.5, 0.8, 1.0) salga igual que en el GL original
         let format = caps
@@ -5731,8 +5733,8 @@ impl Renderer {
                 // (sin/200), sin la escala del velo.
                 let ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis() as f64;
+                    .map(|d| d.as_millis() as f64)
+                    .unwrap_or_default();
                 let preview = self.hit_preview;
                 let color = match preview {
                     Some(_) => {
