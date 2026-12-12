@@ -849,16 +849,19 @@ fn paleta_tardia() -> Vec<u8> {
 /// bloques del registro del jar (ids 1-9: piedra, cesped, tierra, adoquin, tablones,
 /// arbusto, bedrock, agua y lava), una unidad de cada uno.
 fn hotbar_tardia() -> [u8; 9] {
+    // `d/a.a(Player)` toma los nueve primeros de la lista `com.mojang.minecraft.a.a`
+    // de 0.28: piedra, adoquin, ladrillos, tierra, tablones, tronco, hojas,
+    // cristal y losa de media altura. No son los ids 1-9 del registro.
     [
         tiles::PIEDRA,
-        tiles::CESPED,
-        tiles::TIERRA,
         tiles::LADRILLO,
+        tiles::LADRILLOS,
+        tiles::TIERRA,
         tiles::MADERA,
-        tiles::ARBUSTO,
-        tiles::BEDROCK,
-        tiles::AGUA,
-        tiles::LAVA,
+        tiles::TRONCO,
+        tiles::HOJAS,
+        tiles::CRISTAL,
+        tiles::LOSA_MITAD,
     ]
 }
 
@@ -4617,6 +4620,15 @@ impl App {
             // pasan por aqui).
             if !es_supervivencia(self.version) {
                 particula::destruir(tiles::textura_particula(id), x, y, z, &mut self.particulas);
+            }
+            // d/b.b(x,y,z) de 0.28-0.30: al romper suena "step." + SoundType,
+            // con volumen (v+1)/2 y tono p*0.8. El port solo tiene nombre, asi
+            // que suena con el volumen/tono por defecto del paso.
+            if es_tardia(self.version) {
+                let tipo = tiles::sonido(id);
+                if !tipo.is_empty() {
+                    self.audio.tocar(&format!("step.{tipo}"));
+                }
             }
             if es_supervivencia(self.version) && id != tiles::AIRE {
                 // Tile.g() de 0.25 manda el id que suelta: el cesped tierra y
@@ -9013,19 +9025,19 @@ mod tests_tardia {
         assert_eq!(alcance_construccion("0.30-s"), 4.0);
         assert!(!es_tardia("0.27_SURVIVAL_TEST"));
         assert!(!es_tardia("0.24_SURVIVAL_TEST"));
-        // d/a.a(Player): los nueve primeros bloques del registro del jar.
+        // d/a.a(Player): los nueve primeros de la lista a del jar.
         assert_eq!(
             hotbar_tardia(),
             [
                 tiles::PIEDRA,
-                tiles::CESPED,
-                tiles::TIERRA,
                 tiles::LADRILLO,
+                tiles::LADRILLOS,
+                tiles::TIERRA,
                 tiles::MADERA,
-                tiles::ARBUSTO,
-                tiles::BEDROCK,
-                tiles::AGUA,
-                tiles::LAVA,
+                tiles::TRONCO,
+                tiles::HOJAS,
+                tiles::CRISTAL,
+                tiles::LOSA_MITAD,
             ]
         );
         // 0.20a (36) + los siete de 0.27 + obsidiana = 44 bloques; caben en
