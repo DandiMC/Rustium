@@ -2195,6 +2195,15 @@ impl App {
             if std::env::var_os("RD_SMOKE_HOTBAR").is_some() {
                 println!("HOTBAR ids={:?}", app.hotbar);
             }
+            if std::env::var_os("RD_SMOKE_MANO_VACIA").is_some() {
+                // Deja la mano sin bloque para ver el brazo y la piel.
+                app.pintura = 0;
+                app.mano_tile = 0;
+                app.mano_c = 0.0;
+                app.mano_d = 0.0;
+                app.mano_e = 0;
+                app.mano_f = false;
+            }
             // Verificacion real del audio: decodifica un paso local y espera a
             // que waveOut lo reproduzca. Solo existe en el arnes.
             if std::env::var_os("RD_SMOKE_SONIDO").is_some() {
