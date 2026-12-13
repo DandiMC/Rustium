@@ -7779,7 +7779,16 @@ fn mano_brazo(
     // el resto de modelos para que las UV y el sentido de las caras salgan como
     // en el jar: escritas a mano quedaban espejadas y el brazo del reves.
     let mut brazo = crate::entity::Cube::new(0.0, 0.0);
-    brazo.add_box(-1.0, -2.0, -2.0, 4, 12, 4, 40.0, 16.0);
+    // Skin 64x64 con modelo fino: el brazo mide 3 y su trozo empieza en 44.
+    // Una 64x32 o el modelo clasico conservan las UV de 40,16.
+    if std::env::var("RD_SKIN_MODEL")
+        .map(|m| m.eq_ignore_ascii_case("slim"))
+        .unwrap_or(false)
+    {
+        brazo.add_box(-1.0, -2.0, -2.0, 3, 12, 3, 44.0, 16.0);
+    } else {
+        brazo.add_box(-1.0, -2.0, -2.0, 4, 12, 4, 40.0, 16.0);
+    }
     let (sr, cr) = (-120.0f32).to_radians().sin_cos();
     for poly in brazo.polygons.iter() {
         let mut pos = [[0.0f32; 3]; 4];

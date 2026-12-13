@@ -656,6 +656,357 @@ struct Extras {
     skin: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SkinModel {
+    Classic,
+    Slim,
+}
+
+impl SkinModel {
+    fn key(self) -> &'static str {
+        match self {
+            SkinModel::Classic => "classic",
+            SkinModel::Slim => "slim",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("slim") {
+            SkinModel::Slim
+        } else {
+            SkinModel::Classic
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SkinEntry {
+    name: String,
+    file: String,
+    model: SkinModel,
+}
+
+#[derive(Debug)]
+enum SkinError {
+    BadPng,
+    BadSize,
+    BadName,
+    NameTaken,
+    Io(String),
+}
+
+/// One shared skin collection under `<data>/skins`. The JSON keeps the
+/// active file and the metadata; the PNGs live next to it, so reinstalling the
+/// launcher does not copy them into each instance.
+#[derive(Clone, Default)]
+struct SkinStore {
+    dir: PathBuf,
+    active: Option<String>,
+    skins: Vec<SkinEntry>,
+}
+
+impl SkinStore {
+    fn load() -> Self {
+        let Some(dir) = data_dir().map(|d| d.join("skins")) else {
+            return Self::default();
+        };
+        Self::load_from(dir)
+    }
+
+    fn load_from(dir: PathBuf) -> Self {
+        let mut out = SkinStore {
+            dir: dir.clone(),
+            active: None,
+            skins: Vec::new(),
+        };
+        let Ok(text) = std::fs::read_to_string(dir.join("skins.json")) else {
+            return out;
+        };
+        out.active = skin_json_field(&text, "active").filter(|s| !s.is_empty());
+        for line in text.lines() {
+            if !line.contains("\"file\"") {
+                continue;
+            }
+            let Some(file) = skin_json_field(line, "file") else { continue };
+            let Some(name) = skin_json_field(line, "name") else { continue };
+            let model = skin_json_field(line, "model").unwrap_or_else(|| "classic".into());
+            if !dir.join(&file).is_file() {
+                continue;
+            }
+            out.skins.push(SkinEntry {
+                name,
+                file,
+                model: SkinModel::parse(&model),
+            });
+        }
+        if out
+            .active
+            .as_ref()
+            .map_or(true, |a| !out.skins.iter().any(|s| &s.file == a))
+        {
+            out.active = out.skins.first().map(|s| s.file.clone());
+        }
+        out
+    }
+
+    fn save(&self) -> Result<(), SkinError> {
+        if self.dir.as_os_str().is_empty() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| SkinError::Io(e.to_string()))?;
+        let active = match &self.active {
+            Some(a) => json_string(a),
+            None => "null".to_string(),
+        };
+        let mut text = format!("{{\n  \"active\": {active},\n  \"skins\": [\n");
+        for (i, s) in self.skins.iter().enumerate() {
+            if i > 0 {
+                text.push_str(",\n");
+            }
+            text.push_str(&format!(
+                "    {{\"name\": {}, \"file\": {}, \"model\": {}}}",
+                json_string(&s.name),
+                json_string(&s.file),
+                json_string(s.model.key())
+            ));
+        }
+        text.push_str("\n  ]\n}\n");
+        std::fs::write(self.dir.join("skins.json"), text)
+            .map_err(|e| SkinError::Io(e.to_string()))
+    }
+
+    fn add_from_file(
+        &mut self,
+        src: &Path,
+        model: SkinModel,
+    ) -> Result<String, SkinError> {
+        let meta = std::fs::metadata(src).map_err(|e| SkinError::Io(e.to_string()))?;
+        if meta.len() > 1024 * 1024 {
+            return Err(SkinError::BadPng);
+        }
+        let bytes = std::fs::read(src).map_err(|e| SkinError::Io(e.to_string()))?;
+        let img = decode_skin_png(&bytes).ok_or(SkinError::BadPng)?;
+        let [w, h] = img.size;
+        if !(w == 64 && (h == 32 || h == 64)) || img.pixels.len() != w * h {
+            return Err(SkinError::BadSize);
+        }
+        let base = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(clean_skin_name)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "skin".to_string());
+        let name = self.unique_name(&base);
+        let file = self.unique_file(&base);
+        std::fs::create_dir_all(&self.dir).map_err(|e| SkinError::Io(e.to_string()))?;
+        std::fs::write(self.dir.join(&file), bytes)
+            .map_err(|e| SkinError::Io(e.to_string()))?;
+        self.skins.push(SkinEntry {
+            name: name.clone(),
+            file: file.clone(),
+            model,
+        });
+        if self.active.is_none() {
+            self.active = Some(file);
+        }
+        self.save()?;
+        Ok(name)
+    }
+
+    fn set_active(&mut self, file: &str) -> Result<(), SkinError> {
+        if !self.skins.iter().any(|s| s.file == file) {
+            return Err(SkinError::BadName);
+        }
+        self.active = Some(file.to_string());
+        self.save()
+    }
+
+    fn delete(&mut self, file: &str) -> Result<(), SkinError> {
+        if !self.skins.iter().any(|s| s.file == file) {
+            return Err(SkinError::BadName);
+        }
+        self.skins.retain(|s| s.file != file);
+        let _ = std::fs::remove_file(self.dir.join(file));
+        if self.active.as_deref() == Some(file) {
+            self.active = self.skins.first().map(|s| s.file.clone());
+        }
+        self.save()
+    }
+
+    fn rename(&mut self, file: &str, name: &str) -> Result<(), SkinError> {
+        let name = clean_skin_name(name);
+        if name.is_empty() {
+            return Err(SkinError::BadName);
+        }
+        if self
+            .skins
+            .iter()
+            .any(|s| s.file != file && s.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(SkinError::NameTaken);
+        }
+        let Some(skin) = self.skins.iter_mut().find(|s| s.file == file) else {
+            return Err(SkinError::BadName);
+        };
+        skin.name = name;
+        self.save()
+    }
+
+    fn active_path(&self) -> Option<PathBuf> {
+        let active = self.active.as_ref()?;
+        let entry = self.skins.iter().find(|s| &s.file == active)?;
+        let path = self.dir.join(&entry.file);
+        path.is_file().then_some(path)
+    }
+
+    fn active_model(&self) -> Option<SkinModel> {
+        let active = self.active.as_ref()?;
+        self.skins
+            .iter()
+            .find(|s| &s.file == active)
+            .map(|s| s.model)
+    }
+
+    fn active_name(&self) -> Option<&str> {
+        let active = self.active.as_ref()?;
+        self.skins
+            .iter()
+            .find(|s| &s.file == active)
+            .map(|s| s.name.as_str())
+    }
+
+    fn unique_name(&self, base: &str) -> String {
+        if !self.skins.iter().any(|s| s.name.eq_ignore_ascii_case(base)) {
+            return base.to_string();
+        }
+        for n in 2.. {
+            let name = format!("{base} {n}");
+            if !self.skins.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+                return name;
+            }
+        }
+        base.to_string()
+    }
+
+    fn unique_file(&self, base: &str) -> String {
+        let slug = skin_slug(base);
+        let first = format!("{slug}.png");
+        if !self.skins.iter().any(|s| s.file == first) && !self.dir.join(&first).exists() {
+            return first;
+        }
+        for n in 2.. {
+            let file = format!("{slug}-{n}.png");
+            if !self.skins.iter().any(|s| s.file == file) && !self.dir.join(&file).exists() {
+                return file;
+            }
+        }
+        first
+    }
+}
+
+#[derive(Clone)]
+struct SkinAddDraft {
+    path: PathBuf,
+    name: String,
+    model: SkinModel,
+}
+
+fn clean_skin_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars() {
+        if !c.is_control() {
+            out.push(c);
+        }
+        if out.chars().count() >= 40 {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn decode_skin_png(bytes: &[u8]) -> Option<eframe::egui::ColorImage> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
+        png::ColorType::Rgb => buf[..info.buffer_size()]
+            .chunks(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        _ => return None,
+    };
+    Some(eframe::egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+}
+
+fn skin_slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    let out = out.trim_matches('_').to_string();
+    if out.is_empty() { "skin".to_string() } else { out }
+}
+
+fn json_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn skin_json_field(text: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\"");
+    let i = text.find(&pat)?;
+    let rest = &text[i + pat.len()..];
+    let rest = &rest[rest.find(':')? + 1..];
+    let rest = rest.trim_start();
+    if rest.starts_with("null") {
+        return None;
+    }
+    let rest = &rest[rest.find('"')? + 1..];
+    let mut out = String::new();
+    let mut esc = false;
+    for c in rest.chars() {
+        if esc {
+            out.push(match c {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                c => c,
+            });
+            esc = false;
+        } else if c == '\\' {
+            esc = true;
+        } else if c == '"' {
+            return Some(out);
+        } else {
+            out.push(c);
+        }
+    }
+    None
+}
+
 #[derive(Clone)]
 struct Options {
     dir_minecraft: PathBuf,
@@ -1167,6 +1518,174 @@ struct ProfileTexts {
     foto_clear: &'static str,
     foto_hint: &'static str,
     foto_bad: &'static str,
+}
+
+/// Strings for the shared skin library. Kept apart from the instance dialog so
+/// the panel can grow without touching every language of the shell.
+struct SkinTexts {
+    title: &'static str,
+    intro: &'static str,
+    add: &'static str,
+    empty: &'static str,
+    active: &'static str,
+    use_skin: &'static str,
+    rename: &'static str,
+    delete: &'static str,
+    name_label: &'static str,
+    model_label: &'static str,
+    classic: &'static str,
+    slim: &'static str,
+    save: &'static str,
+    cancel: &'static str,
+    bad_png: &'static str,
+    bad_size: &'static str,
+    bad_name: &'static str,
+    name_taken: &'static str,
+    io_error: &'static str,
+    added: &'static str,
+    deleted: &'static str,
+    active_now: &'static str,
+    unsupported: &'static str,
+}
+
+fn skin_texts(l: Lang) -> SkinTexts {
+    match l {
+        Lang::En => SkinTexts {
+            title: "Skins",
+            intro: "Upload one skin and use it in every instance that supports skins.",
+            add: "Add skin",
+            empty: "No skins yet. Add a 64×64 or 64×32 PNG.",
+            active: "ACTIVE",
+            use_skin: "Use",
+            rename: "Rename",
+            delete: "Delete",
+            name_label: "NAME",
+            model_label: "MODEL",
+            classic: "Classic (4-pixel arms)",
+            slim: "Slim (3-pixel arms)",
+            save: "Save",
+            cancel: "Cancel",
+            bad_png: "That file is not a valid PNG.",
+            bad_size: "The PNG must be 64×64 or 64×32 pixels.",
+            bad_name: "Enter a name for the skin.",
+            name_taken: "A skin with that name already exists.",
+            io_error: "The skin could not be saved.",
+            added: "Skin added: {name}",
+            deleted: "Skin deleted.",
+            active_now: "Active skin: {name}",
+            unsupported: "Skins reach 0.24–0.27 and 0.30-s; other builds keep their own character.",
+        },
+        Lang::Es => SkinTexts {
+            title: "Skins",
+            intro: "Sube una skin una vez y úsala en todas las instancias que admiten skins.",
+            add: "Añadir skin",
+            empty: "Todavía no hay skins. Añade un PNG de 64×64 o 64×32.",
+            active: "ACTIVA",
+            use_skin: "Usar",
+            rename: "Renombrar",
+            delete: "Borrar",
+            name_label: "NOMBRE",
+            model_label: "MODELO",
+            classic: "Clásico (brazos de 4)",
+            slim: "Fino (brazos de 3)",
+            save: "Guardar",
+            cancel: "Cancelar",
+            bad_png: "Ese archivo no es un PNG válido.",
+            bad_size: "El PNG debe medir 64×64 o 64×32 píxeles.",
+            bad_name: "Escribe un nombre para la skin.",
+            name_taken: "Ya existe una skin con ese nombre.",
+            io_error: "No se pudo guardar la skin.",
+            added: "Skin añadida: {name}",
+            deleted: "Skin borrada.",
+            active_now: "Skin activa: {name}",
+            unsupported: "Las skins llegan a 0.24–0.27 y 0.30-s; las demás builds usan su personaje propio.",
+        },
+        Lang::Pt => SkinTexts {
+            title: "Skins",
+            intro: "Envie uma skin uma vez e use-a em todas as instâncias que aceitam skins.",
+            add: "Adicionar skin",
+            empty: "Ainda não há skins. Adicione um PNG de 64×64 ou 64×32.",
+            active: "ATIVA",
+            use_skin: "Usar",
+            rename: "Renomear",
+            delete: "Apagar",
+            name_label: "NOME",
+            model_label: "MODELO",
+            classic: "Clássico (braços de 4)",
+            slim: "Fino (braços de 3)",
+            save: "Guardar",
+            cancel: "Cancelar",
+            bad_png: "Esse ficheiro não é um PNG válido.",
+            bad_size: "O PNG deve ter 64×64 ou 64×32 píxeis.",
+            bad_name: "Escreva um nome para a skin.",
+            name_taken: "Já existe uma skin com esse nome.",
+            io_error: "Não foi possível guardar a skin.",
+            added: "Skin adicionada: {name}",
+            deleted: "Skin apagada.",
+            active_now: "Skin ativa: {name}",
+            unsupported: "As skins chegam a 0.24–0.27 e 0.30-s; as outras builds usam o próprio personagem.",
+        },
+        Lang::Fr => SkinTexts {
+            title: "Skins",
+            intro: "Importez une skin une fois et utilisez-la dans toutes les instances qui la prennent en charge.",
+            add: "Ajouter une skin",
+            empty: "Pas encore de skin. Ajoutez un PNG 64×64 ou 64×32.",
+            active: "ACTIVE",
+            use_skin: "Utiliser",
+            rename: "Renommer",
+            delete: "Supprimer",
+            name_label: "NOM",
+            model_label: "MODÈLE",
+            classic: "Classique (bras de 4)",
+            slim: "Fin (bras de 3)",
+            save: "Enregistrer",
+            cancel: "Annuler",
+            bad_png: "Ce fichier n'est pas un PNG valide.",
+            bad_size: "Le PNG doit faire 64×64 ou 64×32 pixels.",
+            bad_name: "Entrez un nom pour la skin.",
+            name_taken: "Une skin porte déjà ce nom.",
+            io_error: "Impossible d'enregistrer la skin.",
+            added: "Skin ajoutée : {name}",
+            deleted: "Skin supprimée.",
+            active_now: "Skin active : {name}",
+            unsupported: "Les skins concernent 0.24–0.27 et 0.30-s ; les autres versions gardent leur personnage.",
+        },
+        Lang::De => SkinTexts {
+            title: "Skins",
+            intro: "Lade eine Skin einmal hoch und nutze sie in allen Instanzen, die Skins unterstützen.",
+            add: "Skin hinzufügen",
+            empty: "Noch keine Skins. Füge ein PNG mit 64×64 oder 64×32 hinzu.",
+            active: "AKTIV",
+            use_skin: "Verwenden",
+            rename: "Umbenennen",
+            delete: "Löschen",
+            name_label: "NAME",
+            model_label: "MODELL",
+            classic: "Klassisch (4 Pixel Arme)",
+            slim: "Schlank (3 Pixel Arme)",
+            save: "Speichern",
+            cancel: "Abbrechen",
+            bad_png: "Die Datei ist kein gültiges PNG.",
+            bad_size: "Das PNG muss 64×64 oder 64×32 Pixel groß sein.",
+            bad_name: "Gib einen Namen für die Skin ein.",
+            name_taken: "Eine Skin mit diesem Namen gibt es schon.",
+            io_error: "Die Skin konnte nicht gespeichert werden.",
+            added: "Skin hinzugefügt: {name}",
+            deleted: "Skin gelöscht.",
+            active_now: "Aktive Skin: {name}",
+            unsupported: "Skins gelten für 0.24–0.27 und 0.30-s; andere Builds behalten ihre eigene Figur.",
+        },
+    }
+}
+
+fn skin_error_text(e: &SkinError, t: &SkinTexts) -> &'static str {
+    match e {
+        SkinError::BadPng => t.bad_png,
+        SkinError::BadSize => t.bad_size,
+        SkinError::BadName => t.bad_name,
+        SkinError::NameTaken => t.name_taken,
+        SkinError::Io(_) => t.io_error,
+    }
 }
 
 fn profile_texts(l: Lang) -> ProfileTexts {
@@ -4595,9 +5114,10 @@ fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, lang: Lang)
             alt_mobs: inst.alt_mobs && inst.game.supports_alt_mobs(),
             width: inst.width,
             height: inst.height,
-            skin: inst
-                .skin
-                .clone()
+            // The shared library wins over the old per-instance picker.
+            skin: SkinStore::load()
+                .active_path()
+                .or_else(|| inst.skin.clone())
                 .filter(|_| inst.game.supports_skin()),
         },
         atlas,
@@ -4658,6 +5178,9 @@ fn start_game(
     }
     if let (Some(skin), true) = (&extras.skin, game.supports_skin()) {
         cmd.env("RD_SKIN", skin);
+        if let Some(model) = SkinStore::load().active_model() {
+            cmd.env("RD_SKIN_MODEL", model.key());
+        }
     }
     let mut child = cmd
         .spawn()
@@ -5571,6 +6094,7 @@ mod ui {
         News,
         Worlds,
         Shots,
+        Skins,
     }
 
     /// Las tres pantallas de instancia se pintan en el mismo sitio: lista,
@@ -6399,6 +6923,7 @@ mod ui {
         News,
         Worlds,
         Shots,
+        Skins,
         Instances,
     }
 
@@ -6530,6 +7055,34 @@ mod ui {
                     ],
                     thin,
                 ));
+            }
+            NavIcon::Skins => {
+                // Una camiseta: hombros, cuerpo y dos mangas cortas.
+                let body = egui::Rect::from_center_size(c, egui::vec2(8.0, 12.0));
+                p.rect_stroke(body, 1.8, ink, egui::StrokeKind::Inside);
+                p.add(egui::Shape::line(
+                    vec![
+                        egui::pos2(c.x - 4.0, c.y - 5.0),
+                        egui::pos2(c.x - 7.5, c.y - 2.2),
+                        egui::pos2(c.x - 7.5, c.y + 1.0),
+                    ],
+                    thin,
+                ));
+                p.add(egui::Shape::line(
+                    vec![
+                        egui::pos2(c.x + 4.0, c.y - 5.0),
+                        egui::pos2(c.x + 7.5, c.y - 2.2),
+                        egui::pos2(c.x + 7.5, c.y + 1.0),
+                    ],
+                    thin,
+                ));
+                p.line_segment(
+                    [
+                        egui::pos2(c.x, c.y - 5.0),
+                        egui::pos2(c.x, c.y + 2.0),
+                    ],
+                    thin,
+                );
             }
             NavIcon::Instances => {
                 // Tres fichas apiladas: la lista de instalaciones.
@@ -7379,6 +7932,11 @@ mod ui {
         /// Si el desplegable de perfil de la barra inferior esta abierto.
         profile_menu: bool,
         show_new: bool,
+        skins: SkinStore,
+        skin_add: Option<SkinAddDraft>,
+        skin_rename: Option<(String, String)>,
+        skin_err: Option<String>,
+        skin_notice: Option<String>,
         new_inst: NewInstance,
         /// The first frame brings the saved instance into view; after that the
         /// list stays where the player left it.
@@ -7468,8 +8026,59 @@ mod ui {
                 "news" | "novedades" => Tab::News,
                 "worlds" | "mundos" => Tab::Worlds,
                 "shots" | "capturas" => Tab::Shots,
+                "skins" => Tab::Skins,
                 _ => Tab::Home,
             };
+            // Arnes: importar skins compartidas sin abrir el selector nativo.
+            // Formato: ruta[|nombre[|classic|slim]]; varias con ';'.
+            let mut skins = SkinStore::load();
+            let mut skin_err_inicial: Option<String> = None;
+            if let Ok(list) = std::env::var("RUSTIUM_SKIN_ADD") {
+                let modelo = std::env::var("RUSTIUM_SKIN_MODEL")
+                    .ok()
+                    .map(|m| SkinModel::parse(&m))
+                    .unwrap_or(SkinModel::Classic);
+                for spec in list.split(';').filter(|s| !s.trim().is_empty()) {
+                    let parts: Vec<&str> = spec.split('|').collect();
+                    let path = PathBuf::from(parts[0].trim());
+                    let name = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty());
+                    let model = parts
+                        .get(2)
+                        .map(|s| SkinModel::parse(s.trim()))
+                        .unwrap_or(modelo);
+                    let result = skins.add_from_file(&path, model);
+                    match result {
+                        Ok(added) => {
+                            if let Some(want) = name {
+                                if let Some(file) = skins
+                                    .skins
+                                    .iter()
+                                    .find(|s| s.name == added)
+                                    .map(|s| s.file.clone())
+                                {
+                                    let _ = skins.rename(&file, want);
+                                }
+                            }
+                            println!("SKIN anadida {}", path.display());
+                        }
+                        Err(e) => {
+                            println!("SKIN error {:?} {}", e, path.display());
+                            skin_err_inicial =
+                                Some(skin_error_text(&e, &skin_texts(lang)).to_string());
+                        }
+                    }
+                }
+            }
+            if let Ok(active) = std::env::var("RUSTIUM_SKIN_ACTIVE") {
+                let file = skins
+                    .skins
+                    .iter()
+                    .find(|s| s.name == active || s.file == active)
+                    .map(|s| s.file.clone());
+                if let Some(file) = file {
+                    let _ = skins.set_active(&file);
+                }
+            }
 
             let (utx, urx) = channel();
             std::thread::spawn(move || {
@@ -7595,6 +8204,11 @@ mod ui {
                 rel_rx: Some(rrx),
                 profile_menu: false,
                 show_new: matches!(std::env::var("RUSTIUM_PANTALLA").as_deref(), Ok("alta")),
+                skins,
+                skin_add: None,
+                skin_rename: None,
+                skin_err: skin_err_inicial,
+                skin_notice: None,
                 new_inst,
                 worlds,
                 confirm_delete: None,
@@ -9472,6 +10086,7 @@ mod ui {
                 (Tab::News, NavIcon::News, u.tab_news),
                 (Tab::Worlds, NavIcon::Worlds, u.tab_worlds),
                 (Tab::Shots, NavIcon::Shots, u.tab_shots),
+                (Tab::Skins, NavIcon::Skins, skin_texts(self.lang).title),
             ] {
                 if rail_icon(ui, icon, label, self.tab == dest).clicked() {
                     go = Some(dest);
@@ -9947,6 +10562,268 @@ mod ui {
         }
 
         /// Every capture taken with F2, from every instance, on one wall.
+        fn skins_tab(&mut self, ui: &mut egui::Ui) {
+            let t = skin_texts(self.lang);
+            ui.label(RichText::new(t.intro).size(12.5).color(SOFT));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if plain_button(ui, t.add, 150.0, true).clicked() {
+                    if let Some(p) = elegir_skin() {
+                        let name = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .map(clean_skin_name)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "skin".to_string());
+                        self.skin_add = Some(SkinAddDraft {
+                            path: p,
+                            name,
+                            model: SkinModel::Classic,
+                        });
+                        self.skin_err = None;
+                    }
+                }
+                ui.label(RichText::new(t.unsupported).size(10.5).color(MUTED));
+            });
+            if let Some(e) = self.skin_err.clone() {
+                ui.label(RichText::new(e).size(11.0).color(AMBER));
+            }
+            if let Some(n) = self.skin_notice.clone() {
+                ui.label(RichText::new(n).size(11.0).color(GREEN));
+            }
+            ui.add_space(12.0);
+
+            if self.skins.skins.is_empty() {
+                card(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(t.empty).size(12.5).color(MUTED));
+                });
+            } else {
+                let skins = self.skins.skins.clone();
+                let active = self.skins.active.clone();
+                let mut use_file: Option<String> = None;
+                let mut delete_file: Option<String> = None;
+                let mut rename_file: Option<(String, String)> = None;
+                let h = (ui.available_height() - 10.0).max(180.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("skins_scroll")
+                    .max_height(h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for skin in skins {
+                            egui::Frame::NONE
+                                .fill(GLASS)
+                                .stroke(egui::Stroke::new(1.0_f32, EDGE))
+                                .corner_radius(RADIUS)
+                                .inner_margin(egui::Margin::symmetric(14, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(&skin.name)
+                                                    .size(14.0)
+                                                    .strong()
+                                                    .color(TEXT),
+                                            );
+                                            let model = match skin.model {
+                                                SkinModel::Classic => t.classic,
+                                                SkinModel::Slim => t.slim,
+                                            };
+                                            ui.label(
+                                                RichText::new(model).size(10.5).color(MUTED),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if plain_button(ui, t.delete, 82.0, false)
+                                                    .clicked()
+                                                {
+                                                    delete_file = Some(skin.file.clone());
+                                                }
+                                                if plain_button(ui, t.rename, 96.0, true)
+                                                    .clicked()
+                                                {
+                                                    rename_file = Some((
+                                                        skin.file.clone(),
+                                                        skin.name.clone(),
+                                                    ));
+                                                }
+                                                if active.as_deref() == Some(skin.file.as_str()) {
+                                                    ui.label(
+                                                        RichText::new(t.active)
+                                                            .size(10.0)
+                                                            .strong()
+                                                            .color(GREEN),
+                                                    );
+                                                } else if plain_button(ui, t.use_skin, 76.0, true)
+                                                    .clicked()
+                                                {
+                                                    use_file = Some(skin.file.clone());
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.add_space(8.0);
+                        }
+                    });
+
+                if let Some(file) = use_file {
+                    match self.skins.set_active(&file) {
+                        Ok(()) => {
+                            let name = self.skins.active_name().unwrap_or_default().to_string();
+                            self.skin_notice = Some(fill(t.active_now, "{name}", &name));
+                            self.skin_err = None;
+                        }
+                        Err(e) => self.skin_err = Some(skin_error_text(&e, &t).to_string()),
+                    }
+                }
+                if let Some(file) = delete_file {
+                    match self.skins.delete(&file) {
+                        Ok(()) => {
+                            self.skin_notice = Some(t.deleted.to_string());
+                            self.skin_err = None;
+                        }
+                        Err(e) => self.skin_err = Some(skin_error_text(&e, &t).to_string()),
+                    }
+                }
+                if let Some((file, name)) = rename_file {
+                    self.skin_rename = Some((file, name));
+                }
+            }
+            self.skin_add_modal(ui.ctx());
+            self.skin_rename_modal(ui.ctx());
+        }
+
+        fn skin_add_modal(&mut self, ctx: &egui::Context) {
+            let Some(mut draft) = self.skin_add.clone() else { return };
+            let t = skin_texts(self.lang);
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            let mut err: Option<String> = None;
+            egui::Window::new(t.add)
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.set_width(430.0);
+                    ui.label(RichText::new(&draft.path.display().to_string()).size(10.5).color(MUTED));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(t.name_label).size(10.0).color(MUTED).strong());
+                    ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(400.0));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(t.model_label).size(10.0).color(MUTED).strong());
+                    ui.radio_value(&mut draft.model, SkinModel::Classic, t.classic);
+                    ui.radio_value(&mut draft.model, SkinModel::Slim, t.slim);
+                    if let Some(e) = &err {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(e).size(11.0).color(AMBER));
+                    }
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if plain_button(ui, t.save, 110.0, true).clicked() {
+                            save = true;
+                        }
+                        if plain_button(ui, t.cancel, 100.0, false).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if save {
+                draft.name = clean_skin_name(&draft.name);
+                if draft.name.is_empty() {
+                    err = Some(t.bad_name.to_string());
+                } else if self
+                    .skins
+                    .skins
+                    .iter()
+                    .any(|s| s.name.eq_ignore_ascii_case(&draft.name))
+                {
+                    err = Some(t.name_taken.to_string());
+                } else {
+                    match self.skins.add_from_file(&draft.path, draft.model) {
+                        Ok(name) => {
+                            let file = self
+                                .skins
+                                .skins
+                                .iter()
+                                .find(|s| s.name == name)
+                                .map(|s| s.file.clone());
+                            let shown = draft.name.clone();
+                            if let Some(file) = file {
+                                let _ = self.skins.rename(&file, &shown);
+                            }
+                            self.skin_notice = Some(fill(t.added, "{name}", &shown));
+                            self.skin_err = None;
+                            cancel = true;
+                        }
+                        Err(e) => err = Some(skin_error_text(&e, &t).to_string()),
+                    }
+                }
+            }
+            if cancel || !open {
+                self.skin_add = None;
+            } else {
+                self.skin_add = Some(draft);
+            }
+            if let Some(e) = err {
+                self.skin_err = Some(e);
+            }
+        }
+
+        fn skin_rename_modal(&mut self, ctx: &egui::Context) {
+            let Some((file, mut name)) = self.skin_rename.clone() else { return };
+            let t = skin_texts(self.lang);
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            let mut err: Option<String> = None;
+            egui::Window::new(t.rename)
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.set_width(430.0);
+                    ui.add(egui::TextEdit::singleline(&mut name).desired_width(400.0));
+                    if let Some(e) = &err {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(e).size(11.0).color(AMBER));
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if plain_button(ui, t.save, 110.0, true).clicked() {
+                            save = true;
+                        }
+                        if plain_button(ui, t.cancel, 100.0, false).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if save {
+                match self.skins.rename(&file, &name) {
+                    Ok(()) => {
+                        self.skin_notice = Some(format!("{}: {}", t.rename, name));
+                        self.skin_err = None;
+                        cancel = true;
+                    }
+                    Err(e) => err = Some(skin_error_text(&e, &t).to_string()),
+                }
+            }
+            if cancel || !open {
+                self.skin_rename = None;
+            } else {
+                self.skin_rename = Some((file, name));
+            }
+            if let Some(e) = err {
+                self.skin_err = Some(e);
+            }
+        }
+
         fn shots_tab(&mut self, ui: &mut egui::Ui) {
             let u = ui_texts(self.lang);
             ui.label(RichText::new(u.shots_intro).size(12.5).color(SOFT));
@@ -10375,6 +11252,7 @@ mod ui {
                                 Tab::News => u.tab_news.to_string(),
                                 Tab::Worlds => u.worlds_title.to_string(),
                                 Tab::Shots => u.shots_title.to_string(),
+                                Tab::Skins => skin_texts(self.lang).title.to_string(),
                             };
                             ui.horizontal(|ui| {
                                 ui.add(
@@ -11047,6 +11925,8 @@ mod ui {
                                 }
                             } else if tab == Tab::Shots {
                                 self.shots_tab(ui);
+                            } else if tab == Tab::Skins {
+                                self.skins_tab(ui);
                             } else {
                                 self.worlds_tab(ui);
                             }
@@ -11350,7 +12230,7 @@ mod ui {
         if rgba.len() < w * h * 4 {
             return None;
         }
-        Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+        Some(eframe::egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
     }
 
     /// A PNG uploaded once with its own colours, kept in egui's temp store. The
@@ -11739,6 +12619,7 @@ mod ui {
             (Lang::De, Tab::Home) => "Zum Spielen",
             (Lang::De, Tab::Shots) => "Screenshots ansehen",
             (Lang::De, Tab::Worlds) => "Welten ansehen",
+            _ => "Skins",
             (_, Tab::News) => "",
         }
     }
@@ -11987,6 +12868,68 @@ mod ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png_skin(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            let mut data = vec![32u8; (w * h * 4) as usize];
+            for p in data.chunks_mut(4) {
+                p[3] = 255;
+            }
+            writer.write_image_data(&data).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn skins_shared_store_keeps_active_and_falls_back_on_delete() {
+        let dir = std::env::temp_dir().join(format!("rustium_skin_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("skin.png");
+        std::fs::write(&src, png_skin(64, 64)).unwrap();
+        let store_dir = dir.join("skins");
+        let mut store = SkinStore::load_from(store_dir.clone());
+        let name = store.add_from_file(&src, SkinModel::Classic).unwrap();
+        assert_eq!(name, "skin");
+        assert!(store.active_path().unwrap().is_file());
+        let file = store.skins[0].file.clone();
+        store.rename(&file, "Otra").unwrap();
+        assert_eq!(store.skins[0].name, "Otra");
+        let again = SkinStore::load_from(store_dir.clone());
+        assert_eq!(again.skins[0].name, "Otra");
+        assert_eq!(again.active.as_deref(), Some(file.as_str()));
+        store.delete(&file).unwrap();
+        assert!(store.skins.is_empty());
+        assert!(store.active.is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn skins_reject_bad_png_and_bad_size() {
+        let dir = std::env::temp_dir().join(format!("rustium_skin_bad_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.png");
+        std::fs::write(&bad, b"not a png").unwrap();
+        let small = dir.join("small.png");
+        std::fs::write(&small, png_skin(32, 32)).unwrap();
+        let mut store = SkinStore::load_from(dir.join("skins"));
+        assert!(matches!(
+            store.add_from_file(&bad, SkinModel::Classic),
+            Err(SkinError::BadPng)
+        ));
+        assert!(matches!(
+            store.add_from_file(&small, SkinModel::Classic),
+            Err(SkinError::BadSize)
+        ));
+        assert!(store.skins.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// Cada extra del panel solo se ofrece donde la build lo usa de verdad.
     /// La tabla sale del bytecode de los jars y de las rutas del motor: ver
