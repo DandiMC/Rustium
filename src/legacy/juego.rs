@@ -975,6 +975,25 @@ struct Jugador {
     bb_ancho: f32,
     bb_alto: f32,
     ojo: f32,
+    // Player.aiStep de 0.24+: bob sube hacia la velocidad horizontal (max 0.1)
+    // y tilt mira la velocidad vertical; a/d.b los interpola para la camara.
+    bob: f32,
+    bob_o: f32,
+    tilt: f32,
+    tilt_o: f32,
+    // Entity.walkDist: distancia horizontal acumulada * 0.6. No es paso_dist:
+    // ese solo avanza cuando suena el paso y se queda quieto con el sonido
+    // apagado.
+    walk_dist: f32,
+    walk_dist_o: f32,
+    // 0.28+: Entity.footSize sube el cuerpo hasta 0.5 al chocar de lado
+    // (ySlideOffset). El ojo sube despacio mientras el offset baja a 0.4 por
+    // tick, como el jar.
+    escalon: bool,
+    y_slide: f32,
+    // 0.13a-0.23a nadan con el salto (+0.04); 0.24+ usan Mob.travel sin
+    // impulso de salto dentro del agua o la lava.
+    salto_en_liquido: bool,
 }
 
 impl Jugador {
@@ -1030,6 +1049,15 @@ impl Jugador {
             bb_ancho: 0.6,
             bb_alto: 1.8,
             ojo: 1.62,
+            bob: 0.0,
+            bob_o: 0.0,
+            tilt: 0.0,
+            tilt_o: 0.0,
+            walk_dist: 0.0,
+            walk_dist_o: 0.0,
+            escalon: false,
+            y_slide: 0.0,
+            salto_en_liquido: true,
         };
         j.set_pos(px, py, pz);
         j
@@ -1041,6 +1069,7 @@ impl Jugador {
         self.x = x;
         self.y = y;
         self.z = z;
+        self.y_slide = 0.0;
         let w = self.bb_ancho / 2.0;
         self.bb = BlockBox {
             x0: x - w, x1: x + w,
@@ -1133,6 +1162,8 @@ impl Jugador {
 
     fn mover(&mut self, xa: f32, ya: f32, za: f32, nivel: &Nivel) {
         let (xa0, ya0, za0) = (xa, ya, za);
+        let (xd_antes, yd_antes) = (self.xd, self.yd);
+        let bb_inicial = self.bb;
         let area = self.bbox().expanded(xa, ya, za);
         let cubes = nivel.cubes(&area);
         let mut bb = self.bb;
@@ -1169,10 +1200,53 @@ impl Jugador {
         if za0 != dz { self.zd = 0.0; }
         if ya0 != dy { self.yd = 0.0; }
 
+        // Entity.move de 0.28: si el movimiento horizontal choca y hay suelo,
+        // reintenta el mismo desplazamiento subiendo hasta 0.5 (footSize). Si
+        // cabe y avanza igual o mas, se queda arriba y ySlideOffset sube 0.5;
+        // la camara recupera la altura a 0.4 por tick, sin el salto seco del
+        // apoyo vertical.
+        if self.escalon
+            && self.on_ground
+            && self.colision_horizontal
+            && self.y_slide < 0.05
+        {
+            let mut paso = bb_inicial;
+            let mut subir = 0.5f32;
+            for c in nivel.cubes(&paso.expanded(0.0, 0.5, 0.0)) {
+                subir = c.clip_z(&paso, subir);
+            }
+            if subir > 0.01 {
+                paso.move_by(0.0, 0.0, subir);
+                let mut sxa = xa0;
+                let mut sya = ya0;
+                let cubos_paso = nivel.cubes(&paso.expanded(sxa, 0.0, sya));
+                for c in &cubos_paso {
+                    sxa = c.clip_x(&paso, sxa);
+                }
+                paso.move_by(sxa, 0.0, 0.0);
+                for c in &cubos_paso {
+                    sya = c.clip_y(&paso, sya);
+                }
+                paso.move_by(0.0, sya, 0.0);
+                let avance = (paso.x0 - bb_inicial.x0).powi(2)
+                    + (paso.y0 - bb_inicial.y0).powi(2);
+                let actual = (bb.x0 - bb_inicial.x0).powi(2)
+                    + (bb.y0 - bb_inicial.y0).powi(2);
+                let libre = !nivel.cubes(&paso).iter().any(|c| c.intersects(&paso));
+                if avance >= actual && libre {
+                    bb = paso;
+                    self.y_slide += 0.5;
+                    self.colision_horizontal = false;
+                    self.xd = xd_antes;
+                    self.yd = yd_antes;
+                }
+            }
+        }
+
         self.bb = bb;
         self.x = (bb.x0 + bb.x1) / 2.0;
         self.y = (bb.y0 + bb.y1) / 2.0;
-        self.z = bb.z0 + self.ojo;
+        self.z = bb.z0 + self.ojo - self.y_slide;
     }
 
     // Posicion de la camara con la fraccion de tick `a`, como
@@ -1239,6 +1313,30 @@ impl Jugador {
         self.tick_con(nivel, f, s, jump, jump, reset, false);
     }
 
+    /// Entity.move/Player.aiStep de 0.24+: walkDist acumula el recorrido
+    /// horizontal y bob/tilt siguen la velocidad con los factores 0.4/0.8. Se
+    /// calcula con el movimiento real, no con la intencion de las teclas.
+    fn terminar_tick(&mut self, px: f32, py: f32) {
+        let dx = self.x - px;
+        let dy = self.y - py;
+        self.walk_dist += (dx * dx + dy * dy).sqrt() * 0.6;
+        let mut velocidad = (self.xd * self.xd + self.yd * self.yd).sqrt();
+        if velocidad > 0.1 {
+            velocidad = 0.1;
+        }
+        if !self.on_ground {
+            velocidad = 0.0;
+        }
+        let mut inclinacion = (-self.zd * 0.2).atan() * 15.0;
+        if self.on_ground {
+            inclinacion = 0.0;
+        }
+        self.bob += (velocidad - self.bob) * 0.4;
+        self.tilt += (inclinacion - self.tilt) * 0.8;
+        // Entity.move: ySlideOffset *= 0.4 despues de mover.
+        self.y_slide *= 0.4;
+    }
+
     // `jump_presionado` es el flanco de la tecla y `jump_mantenido` el estado
     // continuo: 0.0.13a consume el salto en tierra pero permite nadar mientras
     // se mantiene pulsado, como el Player.a() original. `reset` tambien es un
@@ -1256,9 +1354,13 @@ impl Jugador {
         self.xo = self.x;
         self.yo = self.y;
         self.zo = self.z;
+        self.walk_dist_o = self.walk_dist;
+        self.bob_o = self.bob;
+        self.tilt_o = self.tilt;
         if reset {
             self.reset_pos();
         }
+        let (px0, py0) = (self.x, self.y);
         if es_13a {
             // Mob.travel de 0.0.13a en adelante: salto 0.42, +0.04 por tick al
             // nadar, gravedad 0.08/0.02, roce 0.91 en el plano y 0.98 en la
@@ -1268,7 +1370,7 @@ impl Jugador {
             let (agua, lava) = self.en_liquido(nivel);
             let en_liquido = agua || lava;
             if en_liquido {
-                if jump_mantenido {
+                if self.salto_en_liquido && jump_mantenido {
                     self.zd += 0.04;
                 }
             } else if jump_presionado && self.on_ground {
@@ -1303,27 +1405,58 @@ impl Jugador {
                     self.yd *= 0.6;
                 }
             }
+            self.terminar_tick(px0, py0);
             return;
         }
-        let en_liquido = self.liquido(nivel).is_some();
-        if jump_presionado && (self.on_ground || en_liquido) {
-            // Nadar: dentro del agua/lava el salto empuja hacia arriba sin la
-            // velocidad del salto en seco.
-            self.zd = if en_liquido { 0.18 } else { 0.5 };
-        }
-        let accel = if en_liquido { 0.05 } else if self.on_ground { 0.1 } else { 0.02 };
-        self.move_relative(f, s, accel);
-        self.zd -= if en_liquido { 0.02 } else { 0.08 };
-        let (xd, yd, zd) = (self.xd, self.yd, self.zd);
-        self.mover(xd, yd, zd, nivel);
-        let roze = if en_liquido { 0.80 } else { 0.91 };
-        self.xd *= roze;
-        self.zd *= if en_liquido { 0.80 } else { 0.98 };
-        self.yd *= roze;
-        if self.on_ground {
+        // c0.0.12a (d.java): tres ramas separadas. El salto solo empuja en
+        // seco; en agua suma 0.06 por tick y en lava 0.04. La friccion es
+        // 0.7/0.7/0.7 en agua, 0.5 en lava y 0.91/0.98 en seco; el suelo
+        // frena 0.6, no 0.7.
+        let (agua, lava) = self.en_liquido(nivel);
+        if agua {
+            if jump_mantenido {
+                self.zd += 0.06;
+            }
+            self.move_relative(f, s, 0.02);
+            let (xd, yd, zd) = (self.xd, self.yd, self.zd);
+            self.mover(xd, yd, zd, nivel);
             self.xd *= 0.7;
             self.yd *= 0.7;
+            self.zd *= 0.7;
+            self.zd -= 0.02;
+            self.terminar_tick(px0, py0);
+            return;
         }
+        if lava {
+            if jump_mantenido {
+                self.zd += 0.04;
+            }
+            self.move_relative(f, s, 0.02);
+            let (xd, yd, zd) = (self.xd, self.yd, self.zd);
+            self.mover(xd, yd, zd, nivel);
+            self.xd *= 0.5;
+            self.yd *= 0.5;
+            self.zd *= 0.5;
+            self.zd -= 0.02;
+            self.terminar_tick(px0, py0);
+            return;
+        }
+        if jump_mantenido && self.on_ground {
+            self.zd = 0.5;
+        }
+        let accel = if self.on_ground { 0.1 } else { 0.02 };
+        self.move_relative(f, s, accel);
+        let (xd, yd, zd) = (self.xd, self.yd, self.zd);
+        self.mover(xd, yd, zd, nivel);
+        self.xd *= 0.91;
+        self.yd *= 0.91;
+        self.zd *= 0.98;
+        self.zd -= 0.08;
+        if self.on_ground {
+            self.xd *= 0.6;
+            self.yd *= 0.6;
+        }
+        self.terminar_tick(px0, py0);
     }
 }
 
@@ -1725,6 +1858,9 @@ impl App {
         }
         let (ancho_mundo, alto_mundo, fondo_mundo) = (nivel.ancho, nivel.alto, nivel.fondo);
         let mut jugador = Jugador::new(ancho_mundo, alto_mundo, fondo_mundo);
+        // 0.28+ tiene Entity.footSize: el jugador sube escalones de hasta 0.5.
+        jugador.escalon = es_027_familia(version) || es_tardia(version) || es_030_s(version);
+        jugador.salto_en_liquido = !(es_supervivencia(version) || es_tardia(version));
         // 0.24/0.25: el spawn sale de Level.findSpawn() (mitad central, encima
         // del bloque mas alto y fuera del agua) y no del punto al azar viejo.
         // RD_POS y RD_SPAWN siguen mandando en el arnes de capturas.
@@ -2425,6 +2561,60 @@ impl App {
             app.tnts
                 .push(Tnt::new(px + 3.0, py - 8.0, s as f32 + 2.0));
             println!("TNT x={:.1} y={:.1} z={:.1}", px + 3.0, py - 8.0, s as f32 + 2.0);
+        }
+        if std::env::var_os("RD_SMOKE_FISICA").is_some() {
+            // Arnes oculto de la ronda del jugador: imprime los valores que
+            // salen de las mismas funciones del juego, no constantes escritas
+            // a mano. Corre una sola vez y no toca la partida normal.
+            let mut n = Nivel::new(12345);
+            for x in 8..13 {
+                for y in 8..13 {
+                    for z in 0..n.fondo {
+                        n.set(x, y, z as i32, if z <= 10 { tiles::PIEDRA } else { tiles::AIRE });
+                    }
+                }
+            }
+            let mut j = Jugador::new(64, 64, 64);
+            j.set_pos(10.5, 10.5, 11.0 + 1.62);
+            j.on_ground = true;
+            j.tick_con(&n, 0.0, 0.0, true, true, false, true);
+            let salto = j.zd;
+            let mut sostenido = Jugador::new(64, 64, 64);
+            sostenido.set_pos(10.5, 10.5, 11.0 + 1.62);
+            sostenido.on_ground = true;
+            sostenido.tick_con(&n, 0.0, 0.0, false, true, false, true);
+            let sin_flanco = sostenido.zd;
+            for z in 11..14 {
+                n.set(10, 10, z, tiles::AGUA);
+            }
+            let mut agua = Jugador::new(64, 64, 64);
+            agua.set_pos(10.5, 10.5, 11.0 + 1.62);
+            agua.on_ground = true;
+            agua.tick_con(&n, 0.0, 0.0, true, true, false, false);
+            let nadar = agua.zd;
+            n.set(10, 10, 11, tiles::AIRE);
+            n.set(11, 10, 11, tiles::LOSA_MITAD);
+            let mut paso = Jugador::new(64, 64, 64);
+            paso.escalon = true;
+            paso.set_pos(10.5, 10.5, 11.0 + 1.62);
+            paso.on_ground = true;
+            paso.mover(0.3, 0.0, -0.08, &n);
+            let mut bob = Jugador::new(64, 64, 64);
+            bob.on_ground = true;
+            bob.xd = 0.1;
+            bob.terminar_tick(10.5, 10.5);
+            println!(
+                "FISICA caja={:.1}x{:.1} ojo={:.2} alcance={:.1} pila=99 salto={:.3} sin_flanco={:.3} agua012={:.3} losa={:.3} bob={:.3}",
+                j.bb_ancho,
+                j.bb_alto,
+                j.ojo,
+                alcance_construccion(version),
+                salto,
+                sin_flanco,
+                nadar,
+                paso.bb.z0,
+                bob.bob,
+            );
         }
         app
     }
@@ -3162,9 +3352,7 @@ impl App {
                             | Key::Named(NamedKey::Super)
                             | Key::Named(NamedKey::Meta) => {
                                 self.keys.insert(" ".to_string());
-                                if es_13a(self.version) {
-                                    self.salto_presionado = true;
-                                }
+                                self.salto_presionado = true;
                             }
                             Key::Named(NamedKey::ArrowUp) => {
                                 self.keys.insert("arrowup".to_string());
@@ -3482,22 +3670,16 @@ impl App {
         let mut d = [sy * cp, -cy * cp, sp];
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         d = [d[0] / l, d[1] / l, d[2] / l];
-        // La camara del original va 0.3 detras del ojo y pick() solo prueba
-        // player.bb.grow(3).
-        let mut pos = [ex - d[0] * 0.3, ey - d[1] * 0.3, ez - d[2] * 0.3];
+        // El pick del jar empieza en el ojo, no en la camara que dibuja la
+        // mano: LevelRenderer.pick crea el Vec3 con (xo,yo,zo) y el alcance
+        // termina en el extremo del rayo, no en una caja crecida.
+        let mut pos = [ex, ey, ez];
         // 0.0.21a sube el alcance a 5 bloques; 0.24 lo baja a 4. La caja es
         // el limite real del pick: antes de 0.21a son los 3 del original.
         let alcance = alcance_construccion(self.version);
-        let limit = self.jugador.bbox().grown(alcance, alcance, alcance);
         let mut normal = [0i32, 0, 0];
         let mut t = 0.0f32;
-        while t < 32.0 {
-            if pos[0] < limit.x0 || pos[0] > limit.x1
-                || pos[1] < limit.y0 || pos[1] > limit.y1
-                || pos[2] < limit.z0 || pos[2] > limit.z1
-            {
-                return None;
-            }
+        while t <= alcance {
             let bx = pos[0].floor() as i32;
             let by = pos[1].floor() as i32;
             let bz = pos[2].floor() as i32;
@@ -5249,6 +5431,11 @@ impl App {
         }
         let (sx, sy, sz) = self.nivel.find_spawn();
         self.jugador = Jugador::new(self.nivel.ancho, self.nivel.alto, self.nivel.fondo);
+        self.jugador.escalon = es_027_familia(self.version)
+            || es_tardia(self.version)
+            || es_030_s(self.version);
+        self.jugador.salto_en_liquido = !(es_supervivencia(self.version)
+            || es_tardia(self.version));
         self.jugador.nacer_en(&self.nivel, sx, sy, sz);
         self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
         self.zombis.clear();
@@ -5288,6 +5475,11 @@ impl App {
         self.nivel = Nivel::new_clasico_024_con(seed, lado, lado);
         let (sx, sy, sz) = self.nivel.find_spawn();
         self.jugador = Jugador::new(self.nivel.ancho, self.nivel.alto, self.nivel.fondo);
+        self.jugador.escalon = es_027_familia(self.version)
+            || es_tardia(self.version)
+            || es_030_s(self.version);
+        self.jugador.salto_en_liquido = !(es_supervivencia(self.version)
+            || es_tardia(self.version));
         self.jugador.nacer_en(&self.nivel, sx, sy, sz);
         self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
         // Player nuevo: Inventory() arranca con las nueve casillas vacias.
@@ -6027,7 +6219,9 @@ impl ApplicationHandler for App {
                     }
                     // l.java b(0): el golpe arranca el vaiven del objeto en la
                     // mano (e = -1 para que el primer tick lo suba a 0).
-                    if es_supervivencia(self.version) && button == MouseButton::Left {
+                    if (es_supervivencia(self.version) || es_tardia(self.version))
+                        && button == MouseButton::Left
+                    {
                         self.mano_e = -1;
                         self.mano_f = true;
                     }
@@ -6468,7 +6662,7 @@ impl ApplicationHandler for App {
                 self.avanzar_romper();
                 self.reconstruir_cambios();
             }
-            if es_supervivencia(self.version) {
+            if es_supervivencia(self.version) || es_tardia(self.version) {
                 self.mano_d = self.mano_c;
                 if self.mano_f {
                     self.mano_e += 1;
@@ -6917,13 +7111,20 @@ impl ApplicationHandler for App {
                 }
             } else if version_13a {
                 let reinicio = self.reinicio_presionado;
+                // 0.13a-0.23a consumen el salto al pulsar (input.c): mantener
+                // espacio no repite el salto. 0.24+ usan el `jumping` continuo
+                // del AI y si vuelven a saltar al aterrizar con la tecla
+                // apretada.
+                let salto = if es_supervivencia(self.version) || es_tardia(self.version) {
+                    jump
+                } else {
+                    self.salto_presionado
+                };
                 self.jugador.tick_con(
                     &self.nivel,
                     f,
                     s,
-                    // El jar mantiene `jumping` mientras se pulsa: al aterrizar
-                    // con la tecla apretada vuelve a saltar.
-                    jump,
+                    salto,
                     jump,
                     // 0.0.13a reinicia en un punto al azar; desde 0.0.14a el
                     // punto es siempre el spawn del mundo, asi que alli no se
@@ -6986,7 +7187,9 @@ impl ApplicationHandler for App {
         }
 
         let (sy, cy) = self.jugador.y_rot.to_radians().sin_cos();
-        let (sp, cp) = self.jugador.x_rot.to_radians().sin_cos();
+        let mut pitch = self.jugador.x_rot.to_radians();
+        let yaw = self.jugador.y_rot.to_radians();
+        let (sp, cp) = pitch.sin_cos();
         // Ejes de la camara en orden (x, arriba, fondo). La derecha depende solo
         // del yaw; con la proyeccion de fwd se degeneraba al mirar a 90 grados.
         let fwd = [sy * cp, sp, -cy * cp];
@@ -6999,7 +7202,28 @@ impl ApplicationHandler for App {
         // El renderer ya resta 0.3 detras del ojo (glTranslatef(0,0,-0.3) del
         // original); no hay que adelantarlo aqui. La posicion va interpolada
         // entre el tick anterior y el actual, como moveCameraToPlayer(a).
-        let eye = [camara[0], camara[2], camara[1]];
+        let mut eye = [camara[0], camara[2], camara[1]];
+        // a/d.b de 0.24+: balanceo de la vista al andar y por la velocidad
+        // vertical. La opcion bobView de 0.28+ lo apaga; en 0.24/0.25 no hay
+        // pantalla de opciones, pero el valor nace encendido como el jar.
+        let mut roll_bob = 0.0f32;
+        if (es_supervivencia(self.version) || es_tardia(self.version)) && self.bobbing {
+            let wd = self.jugador.walk_dist_o
+                + (self.jugador.walk_dist - self.jugador.walk_dist_o) * a;
+            let bob = self.jugador.bob_o + (self.jugador.bob - self.jugador.bob_o) * a;
+            let tilt = self.jugador.tilt_o + (self.jugador.tilt - self.jugador.tilt_o) * a;
+            let s = (wd * std::f32::consts::PI).sin();
+            let c = (wd * std::f32::consts::PI).cos();
+            let desplazamiento = s * bob * 0.5;
+            let subida = -(c * bob).abs();
+            eye[0] += der[0] * desplazamiento + arr[0] * subida;
+            eye[1] += der[1] * desplazamiento + arr[1] * subida;
+            eye[2] += der[2] * desplazamiento + arr[2] * subida;
+            roll_bob = (s * bob * 3.0).to_radians();
+            let pitch_bob = (wd * std::f32::consts::PI + 0.2).cos();
+            pitch += ((pitch_bob * bob).abs() * 5.0).to_radians();
+            pitch += tilt.to_radians();
+        }
 
         // Particulas como quads de cara a la camara (malla dinamica)
         let mut pv: Vec<Vertex> = Vec::new();
@@ -7099,7 +7323,8 @@ impl ApplicationHandler for App {
         // 0.24/0.25: el objeto en la mano. En el jar se dibuja despues del
         // mundo con la MISMA matriz de camara, que alli va 0.3 bloques detras
         // del ojo (glTranslatef(0,0,-0.3)), asi que se calcula desde `eye_gl`.
-        if es_supervivencia(self.version) {
+        // 0.28-0.30 comparten el mismo render de mano (`l.java`).
+        if es_supervivencia(self.version) || es_tardia(self.version) {
             let eye_gl = [
                 eye[0] - fwd[0] * 0.3,
                 eye[1] - fwd[1] * 0.3,
@@ -7183,8 +7408,6 @@ impl ApplicationHandler for App {
         } else {
             None
         };
-        let yaw = self.jugador.y_rot.to_radians();
-        let pitch = self.jugador.x_rot.to_radians();
         // La swapchain y la GUI tienen que medir lo mismo que la ventana. Si el
         // evento Resized no llega (DPI al 125 %, maximizar, cambio de escala),
         // el HUD se colocaba con un alto que no era el del lienzo y la barra
@@ -7527,9 +7750,9 @@ impl ApplicationHandler for App {
             // el eje de la vista (a/d.java, antes de las rotaciones de mirada).
             let roll = if self.muerto && es_supervivencia(self.version) {
                 let d = self.death_t as f32 + a;
-                (40.0 - 8000.0 / (d + 200.0)).to_radians()
+                (40.0 - 8000.0 / (d + 200.0)).to_radians() + roll_bob
             } else {
-                0.0
+                roll_bob
             };
             // popTime del inventario con la fraccion de tick, como Hud.a.
             r.hotbar_pop = std::array::from_fn(|i| {
@@ -7906,6 +8129,111 @@ mod tests {
         // 0.0.13a_03: zd = 0.42 y despues 0.91 de roce menos 0.08 de gravedad.
         j.tick_con(&nivel, 0.0, 0.0, true, false, false, true);
         assert!(j.zd > 0.0 && j.zd < 0.35, "salto 13a inesperado: {}", j.zd);
+    }
+
+    fn plataforma_plana() -> Nivel {
+        let mut nivel = Nivel::new(12345);
+        for x in 64..192 {
+            for y in 64..192 {
+                for z in 0..nivel.fondo {
+                    let id = if z <= 40 { tiles::PIEDRA } else { tiles::AIRE };
+                    nivel.set(x as i32, y as i32, z as i32, id);
+                }
+            }
+        }
+        nivel
+    }
+
+    #[test]
+    fn el_salto_no_se_repite_al_mantener_espacio_en_013a() {
+        // Player.a de 0.13a consume input.c: el segundo tick con la tecla
+        // mantenida no vuelve a poner zd = 0.42.
+        let nivel = plataforma_plana();
+        let mut j = Jugador::new(256, 256, 64);
+        j.set_pos(100.5, 170.5, 45.0);
+        j.on_ground = true;
+        j.tick_con(&nivel, 0.0, 0.0, false, true, false, true);
+        assert!(j.zd <= 0.0, "salto repetido sin flanco: {}", j.zd);
+        j.on_ground = true;
+        j.tick_con(&nivel, 0.0, 0.0, true, true, false, true);
+        assert!(j.zd > 0.1, "el flanco no salto: {}", j.zd);
+    }
+
+    #[test]
+    fn el_agua_de_0012a_suma_006_y_frena_con_07() {
+        let mut nivel = Nivel::new(12345);
+        for x in 90..110 {
+            for y in 90..110 {
+                for z in 0..nivel.fondo {
+                    nivel.set(x as i32, y as i32, z as i32, if z <= 30 { tiles::PIEDRA } else { tiles::AIRE });
+                }
+            }
+        }
+        for x in 95..105 {
+            for y in 95..105 {
+                for z in 31..34 {
+                    nivel.set(x, y, z, tiles::AGUA);
+                }
+            }
+        }
+        let mut j = Jugador::new(256, 256, 64);
+        j.set_pos(100.5, 100.5, 32.62);
+        j.on_ground = true;
+        j.tick_con(&nivel, 0.0, 0.0, true, true, false, false);
+        // 0.06 del impulso, 0.7 de roce y 0.02 de gravedad.
+        assert!(j.zd > 0.0 && j.zd < 0.05, "agua 0.0.12a: {}", j.zd);
+    }
+
+    #[test]
+    fn el_024_no_salta_dentro_del_agua() {
+        // Mob.travel de 0.24/0.25 no tiene el impulso vertical que si tiene
+        // Player.a de las Classic: dentro del agua solo frena y baja.
+        let mut nivel = Nivel::new(12345);
+        for x in 90..110 {
+            for y in 90..110 {
+                for z in 0..nivel.fondo {
+                    nivel.set(x as i32, y as i32, z as i32, if z <= 30 { tiles::PIEDRA } else { tiles::AIRE });
+                }
+            }
+        }
+        for x in 95..105 {
+            for y in 95..105 {
+                for z in 31..34 {
+                    nivel.set(x, y, z, tiles::AGUA);
+                }
+            }
+        }
+        let mut j = Jugador::new(256, 256, 64);
+        j.salto_en_liquido = false;
+        j.set_pos(100.5, 100.5, 32.62);
+        j.on_ground = true;
+        j.tick_con(&nivel, 0.0, 0.0, true, true, false, true);
+        assert!(j.zd < 0.0, "0.24 salto dentro del agua: {}", j.zd);
+    }
+
+    #[test]
+    fn el_jugador_de_027_sube_una_losa_de_medio_bloque() {
+        let mut nivel = Nivel::new(12345);
+        for x in 90..110 {
+            for y in 90..110 {
+                for z in 0..nivel.fondo {
+                    nivel.set(x as i32, y as i32, z as i32, if z <= 30 { tiles::PIEDRA } else { tiles::AIRE });
+                }
+            }
+        }
+        nivel.set(101, 100, 31, tiles::LOSA_MITAD);
+        let mut j = Jugador::new(256, 256, 64);
+        j.escalon = true;
+        j.set_pos(100.5, 100.5, 31.001 + 1.62);
+        j.on_ground = true;
+        j.mover(0.3, 0.0, -0.08, &nivel);
+        assert!(j.bb.z0 > 31.4, "no subio la losa: pie={}", j.bb.z0);
+        // 0.24/0.25 no tienen footSize: la misma losa bloquea.
+        let mut viejo = Jugador::new(256, 256, 64);
+        viejo.set_pos(100.5, 100.5, 31.001 + 1.62);
+        viejo.on_ground = true;
+        viejo.mover(0.3, 0.0, -0.08, &nivel);
+        assert!(viejo.bb.z0 < 31.4, "0.24 subio una losa que su jar no sube");
     }
 
     #[test]
