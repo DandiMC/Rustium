@@ -1009,6 +1009,12 @@ impl Nivel {
         if tiles::es_liquido(id) && self.liquidos.len() < 8192 {
             self.liquidos.push((x, y, z));
         }
+        // g.b del jar: si el liquido recien puesto toca el contrario, el que
+        // se acaba de poner se convierte en piedra (no el vecino).
+        if tiles::es_liquido(id) && self.liquido_mezclado(x, y, z, id) {
+            self.convertir_liquido_en_piedra(x, y, z);
+            return true;
+        }
         if tiles::cae(id) {
             self.asentar(x, y, z);
         } else if id == tiles::AIRE && antes != tiles::AIRE {
@@ -1016,6 +1022,43 @@ impl Nivel {
         }
         self.calc_light(x as usize, y as usize, 1, 1);
         true
+    }
+
+    /// True si el liquido de (x,y,z) toca el liquido contrario en cualquiera
+    /// de las seis caras. Es la condicion de `g.b` del jar.
+    fn liquido_mezclado(&self, x: i32, y: i32, z: i32, id: u8) -> bool {
+        let opuesto = if id == tiles::AGUA {
+            tiles::LAVA
+        } else if id == tiles::LAVA {
+            tiles::AGUA
+        } else {
+            return false;
+        };
+        for (dx, dy, dz) in [
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ] {
+            if self.get(x + dx, y + dy, z + dz) == opuesto {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Convierte el bloque actual en piedra sin pasar por `set` (evita volver
+    /// a mirar la mezcla y encadenar el cambio).
+    fn convertir_liquido_en_piedra(&mut self, x: i32, y: i32, z: i32) {
+        let i = self.idx(x as usize, y as usize, z as usize);
+        if self.blocks[i] == tiles::PIEDRA {
+            return;
+        }
+        self.blocks[i] = tiles::PIEDRA;
+        self.dirty.push((x, y));
+        self.calc_light(x as usize, y as usize, 1, 1);
     }
 
     /// Arena y grava se asientan de golpe: mientras debajo haya aire o un
@@ -1256,32 +1299,37 @@ impl Nivel {
             if !tiles::es_liquido(id) {
                 continue;
             }
+            // Si ya toca el liquido contrario, se vuelve piedra y no fluye.
+            if self.liquido_mezclado(x, y, z, id) {
+                self.convertir_liquido_en_piedra(x, y, z);
+                continue;
+            }
             // 0.0.15a: la lava se expande a la mitad de velocidad. Se guarda
             // para el tick siguiente en vez de perder el frente de flujo.
             if id == tiles::LAVA && self.lava_lenta && self.ticks % self.lava_cada.max(1) == 0 {
                 diferidos.push((x, y, z));
                 continue;
             }
-            let mut destino = None;
-            let abajo = self.get(x, y, z - 1);
-            if abajo == tiles::AIRE || (tiles::es_liquido(abajo) && abajo != id) {
-                destino = Some((x, y, z - 1));
-            } else {
-                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    let (nx, ny) = (x + dx, y + dy);
-                    let vecino = self.get(nx, ny, z);
-                    if vecino == tiles::AIRE || (tiles::es_liquido(vecino) && vecino != id) {
-                        destino = Some((nx, ny, z));
-                        break;
-                    }
+            // El agua cae de golpe hasta el primer apoyo; la lava solo baja
+            // un bloque por tick. Despues el agua riega las cuatro caras
+            // laterales (g.a del jar), no una sola.
+            let mut base_z = z;
+            if id == tiles::AGUA {
+                let mut zz = z - 1;
+                while zz >= 0 && self.get(x, y, zz) == tiles::AIRE {
+                    self.set(x, y, zz, tiles::AGUA);
+                    zz -= 1;
                 }
+                base_z = zz + 1;
+            } else if self.get(x, y, z - 1) == tiles::AIRE {
+                self.set(x, y, z - 1, tiles::LAVA);
+                hechos += 1;
+                continue;
             }
-            if let Some((nx, ny, nz)) = destino {
-                let otro = self.get(nx, ny, nz);
-                if tiles::es_liquido(otro) && otro != id {
-                    self.set(nx, ny, nz, tiles::PIEDRA);
-                } else if otro == tiles::AIRE {
-                    self.set(nx, ny, nz, id);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if self.get(nx, ny, base_z) == tiles::AIRE {
+                    self.set(nx, ny, base_z, id);
                 }
             }
             hechos += 1;
@@ -1515,6 +1563,22 @@ mod tests_012 {
             .filter(|(x, y)| n.get(*x, *y, 11) == tiles::AGUA)
             .count();
         assert!(agua >= 2, "el agua no se extendio: {agua}");
+    }
+
+    #[test]
+    fn el_agua_y_la_lava_se_convierten_en_piedra_al_tocarse() {
+        // g.b del jar: el bloque que se acaba de poner es el que se vuelve
+        // piedra, no el vecino que ya estaba.
+        let mut n = Nivel::nuevo_vacio(1, 32, 32, 32);
+        n.set(10, 10, 10, tiles::LAVA);
+        n.set(11, 10, 10, tiles::AGUA);
+        assert_eq!(n.get(11, 10, 10), tiles::PIEDRA);
+        assert_eq!(n.get(10, 10, 10), tiles::LAVA);
+
+        n.set(20, 20, 20, tiles::AGUA);
+        n.set(21, 20, 20, tiles::LAVA);
+        assert_eq!(n.get(21, 20, 20), tiles::PIEDRA);
+        assert_eq!(n.get(20, 20, 20), tiles::AGUA);
     }
 
     #[test]
@@ -1841,14 +1905,18 @@ mod tests_012 {
             assert_eq!(m.get_highest_tile(x, y), z);
         }
 
-        // Con la mitad central inundada no hay sitio seco y deja -100.
+        // Con la mitad central inundada no hay sitio seco y deja -100. Se
+        // escribe directo para que la regla de mezcla agua/lava no deje
+        // columnas de piedra en medio del lago.
         for x in WIDTH as i32 / 4..(WIDTH as i32 * 3) / 4 {
             for y in HEIGHT as i32 / 4..(HEIGHT as i32 * 3) / 4 {
                 for z in 0..DEPTH as i32 {
-                    m.set(x, y, z, tiles::AGUA);
+                    let i = m.idx(x as usize, y as usize, z as usize);
+                    m.blocks[i] = tiles::AGUA;
                 }
             }
         }
+        m.calc_light(0, 0, m.ancho, m.alto);
         let (_, z, _) = m.find_spawn();
         assert_eq!(z, -100);
     }

@@ -2919,7 +2919,7 @@ impl App {
             };
             // skyColor de Level (0x99CCFF) para las Survival Test; las
             // Classic conservan el azul que ya tenian.
-            r.cielo = if es_supervivencia(self.version) {
+            r.cielo = if es_supervivencia(self.version) || es_tardia(self.version) {
                 [153.0 / 255.0, 204.0 / 255.0, 1.0]
             } else {
                 [0.5, 0.8, 1.0]
@@ -3617,7 +3617,7 @@ impl App {
         }
         // 0.24/0.25: LevelRenderer dibuja roca y agua fuera del mundo. Las
         // Classic anteriores no tienen ese borde.
-        let (borde, borde_agua) = if es_supervivencia(self.version) {
+        let (borde, borde_agua) = if es_supervivencia(self.version) || es_tardia(self.version) {
             (
                 mesh::borde_025(&self.nivel),
                 mesh::borde_agua_025(&self.nivel),
@@ -7625,8 +7625,8 @@ impl ApplicationHandler for App {
             let es_014 = es_familia_014(self.version);
             let niebla_blanca =
                 es_familia_014(self.version) && self.version != "c0.0.14a";
-            if es_supervivencia(self.version) {
-                // 0.24/0.25 (l.java): fogColor 0xFFFFFF mezclado hacia
+            if es_supervivencia(self.version) || es_tardia(self.version) {
+                // 0.24/0.25 (l.java) y 0.28-0.30 (l.java): fogColor 0xFFFFFF mezclado hacia
                 // skyColor 0x99CCFF con 1-(1/(4-e))^0.25, niebla lineal de 0 a
                 // 512>>(e<<1) y el cielo pintado con ese mismo color
                 // (glClearColor). Agua y lava: color propio y GL_EXP 0.1/2.0.
@@ -7755,7 +7755,14 @@ impl ApplicationHandler for App {
                     r.fog_end_principal = dist;
                 }
             } else {
-                r.far = 512.0;
+                // 0.24-0.30: el plano lejano del jar es 512 >> (e << 1).
+                r.far = if (es_supervivencia(self.version) || es_tardia(self.version))
+                    && self.distancia_corta
+                {
+                    128.0
+                } else {
+                    512.0
+                };
             }
             r.hit_preview = preview;
             // Overlay de rotura: la grieta es (f + parcial - 1) / dureza y el

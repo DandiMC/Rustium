@@ -190,9 +190,14 @@ fn construir_filtrado(
                             1 => alto >= 1.0,
                             // La de abajo siempre apoya en el bloque de abajo.
                             0 => true,
-                            // Los lados solo se ocultan entre bloques de la misma
-                            // altura; un cubo junto a una losa deja ver su mitad.
-                            _ => alto_vecino == alto,
+                            // Un lado queda tapado si el vecino es igual de alto
+                            // o mas: la losa no dibuja su lado dentro del cubo
+                            // (evita z-fighting) y el cubo si dibuja la mitad
+                            // que asoma por encima de la losa. Un liquido nunca
+                            // asoma dentro de un solido: su caja de 0,9 queda
+                            // tapada por completo.
+                            _ if tiles::es_liquido(id) => true,
+                            _ => alto_vecino >= alto,
                         };
                         if oculta {
                             continue;
@@ -425,6 +430,21 @@ mod tests {
     }
 
     #[test]
+    fn el_agua_mide_0_9_y_no_dibuja_caras_dentro_de_la_piedra() {
+        let mut n = Nivel::nuevo_vacio(0, 256, 256, 64);
+        // En z=1 para que la cara de abajo tambien de a aire.
+        n.set(0, 0, 1, tiles::AGUA);
+        n.set(1, 0, 1, tiles::PIEDRA); // pegado al lado +x
+        n.light[0] = 0;
+        n.light[1] = 0;
+        let (verts, indices) = construir_liquidos(&n, 0, 0, 0);
+        let max_z = verts.iter().map(|v| v.pos[1]).fold(0.0f32, f32::max);
+        assert!((max_z - 1.9).abs() < 1e-5, "max_z={max_z}");
+        // Cinco caras: la del lado +x queda tapada por la piedra.
+        assert_eq!(indices.len(), 5 * 6);
+    }
+
+    #[test]
     fn la_capa_1_dibuja_las_caras_que_dan_a_aire_a_oscuras() {
         let mut n = Nivel::nuevo_vacio(0, 256, 256, 64);
         // Piedra en (0,0,0) con la columna a oscuras desde z=1: la cara de
@@ -453,6 +473,19 @@ mod tests {
         assert!((verts[0].uv[1] - 0.0624375).abs() < 1e-6);
         assert!(verts.iter().any(|v| (v.uv[1] - 0.03121875).abs() < 1e-6));
         assert_eq!(indices.len() % 6, 0);
+    }
+
+    #[test]
+    fn la_losa_no_dibuja_su_lado_dentro_de_un_cubo() {
+        let mut n = Nivel::nuevo_vacio(0, 256, 256, 64);
+        n.blocks[0] = tiles::LOSA_MITAD;
+        n.blocks[1] = tiles::PIEDRA; // (1, 0, 0)
+        n.light[0] = 0;
+        n.light[1] = 0;
+        let (_, indices) = construir(&n, 0, 0, 0);
+        // Losa: 5 caras (su lado +x queda dentro del cubo). Piedra: 6 caras
+        // (su lado -x si asoma por encima de la losa).
+        assert_eq!(indices.len(), 11 * 6);
     }
 
     #[test]

@@ -399,10 +399,13 @@ pub fn pintable(id: u8) -> bool {
 }
 
 /// Altura de la caja del bloque (Tile.render dibuja el cubo con los limites
-/// `ag..al`). Todo es 1 salvo la losa de media altura.
+/// `ag..al`). Todo es 1 salvo la losa de media altura y los liquidos, que en
+/// el jar llegan a 0,9 (el agua y la lava dejan 0,1 libre arriba).
 pub fn altura(id: u8) -> f32 {
     if id == LOSA_MITAD {
         0.5
+    } else if id == AGUA || id == LAVA {
+        0.9
     } else {
         1.0
     }
@@ -447,10 +450,11 @@ pub fn bloquea_luz(id: u8) -> bool {
 }
 
 /// Factor de luz por cara, igual que Tile.render del original:
-/// arriba/abajo 1.0, los dos lados del eje z 0.8 y los del eje x 0.6.
+/// arriba 1.0, abajo 0.5, los dos lados del eje z 0.8 y los del eje x 0.6.
 pub fn factor_cara(cara: usize) -> f32 {
     match cara {
-        0 | 1 => 1.0,
+        0 => 0.5,
+        1 => 1.0,
         2 | 3 => 0.8,
         _ => 0.6,
     }
@@ -553,6 +557,17 @@ mod tests {
     }
 
     #[test]
+    fn las_caras_usan_los_factores_del_jar() {
+        // Tile.render: abajo 0,5, arriba 1,0, frente/fondo 0,8 y lados 0,6.
+        assert_eq!(factor_cara(0), 0.5);
+        assert_eq!(factor_cara(1), 1.0);
+        assert_eq!(factor_cara(2), 0.8);
+        assert_eq!(factor_cara(3), 0.8);
+        assert_eq!(factor_cara(4), 0.6);
+        assert_eq!(factor_cara(5), 0.6);
+    }
+
+    #[test]
     fn los_bloques_de_019a_y_020a_tienen_sus_tiles_y_propiedades() {
         assert_eq!(textura_con(ESPONJA, 1, true), 48);
         assert_eq!(textura_con(CRISTAL, 1, true), 49);
@@ -615,6 +630,8 @@ mod tests {
         assert_eq!(dureza(LOSA_MITAD), 40);
         assert_eq!(altura(LOSA), 1.0);
         assert_eq!(altura(LOSA_MITAD), 0.5);
+        assert_eq!(altura(AGUA), 0.9);
+        assert_eq!(altura(LAVA), 0.9);
         assert_eq!(textura_con(TNT, 1, true), 9);
         assert_eq!(textura_con(TNT, 0, true), 10);
         assert_eq!(textura_con(TNT, 2, true), 8);
