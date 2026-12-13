@@ -3,6 +3,23 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
+## 0.4.16 (versión de prueba)
+
+**Las seis auditorías entran en una build para jugar.** Sin versión pública ni
+multijugador ni móvil:
+
+- **Lava**: quema al jugador; ya no se puede estar dentro sin perder vida.
+- **Caída**: cuenta la caída entera, como el original.
+- **Drops**: el tronco suelta de tres a cinco tablones y las hojas un arbusto de
+  vez en cuando.
+- **Pasos**: suenan en 0.0.22a y 0.0.23a.
+- **Barra creativa**: 0.28-0.30 trae los nueve bloques del jar (piedra, adoquín,
+  ladrillos, tierra, tablones, tronco, hojas, cristal y losa).
+- **Romper**: hace ruido en 0.28-0.30.
+- **Estabilidad**: cambiar de ventana con una tecla pulsada ya no deja al
+  jugador andando solo, y si el mundo no se puede guardar el juego lo dice en
+  vez de cerrarse en silencio.
+
 ## 0.4.7
 
 **La 0.27-0.30 se comparan contra sus jars.** La pasada corrige el menú, las
