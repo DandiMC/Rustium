@@ -2310,7 +2310,9 @@ fn hud_inventario_vertices(
                 INV_Y + 11.0 + row * INV_PASO,
             )
         };
-        out.extend(hud_cubo_vertices_en(*id, width, height, cx - 8.0, cy - 8.0, 0.72, None));
+        // `cx`/`cy` son el centro del cubo: `hud_cubo_vertices_en` proyecta
+        // alrededor de (tx, ty). Restar 8 los dejaba 8 px a la izquierda.
+        out.extend(hud_cubo_vertices_en(*id, width, height, cx, cy, 0.72, None));
     }
     out
 }
@@ -5204,11 +5206,15 @@ impl Renderer {
             let cy = 60.0 + row * 24.0;
             ui_rect(
                 &mut ui_verts,
-                (cx - 12.0) * esc,
-                (cy - 12.0) * esc,
-                24.0 * esc,
-                24.0 * esc,
-                [1.0, 1.0, 1.0, 0.32],
+                // e/d.java: n3-3, n4-8, n3+23, n4+18 (26x26).
+                (cx - 9.0) * esc,
+                (cy - 8.0) * esc,
+                26.0 * esc,
+                26.0 * esc,
+                // e/d.java: el resaltado de "Select block" es negro
+                // translucido (ARGB 0x91000000), no el velo blanco de las
+                // preclasicas.
+                [0.0, 0.0, 0.0, 0.57],
                 self.config.width,
                 self.config.height,
             );

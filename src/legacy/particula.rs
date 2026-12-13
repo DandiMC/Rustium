@@ -446,7 +446,10 @@ impl Particula {
         const S: f32 = 0.05625;
         let cx = self.xo + (self.x - self.xo) * a;
         let cy = self.yo + (self.y - self.yo) * a;
-        let cz = self.zo + (self.z - self.zo) * a - 0.125;
+        // Arrow.render traslada y+heightOffset (0.25) y luego baja 0.125:
+        // el centro queda 0.125 por ENCIMA de los pies. Antes se restaba
+        // 0.125 y la flecha se dibujaba bajo el suelo.
+        let cz = self.zo + (self.z - self.zo) * a + 0.125;
         // Eje en ejes del port: x, fondo (y) y alto (z).
         let mut d = [self.xd, self.yd, self.zd];
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();

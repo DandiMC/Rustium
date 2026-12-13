@@ -271,7 +271,10 @@ impl Entity {
 
         self.bb = bb;
         self.x = (bb.x0 + bb.x1) / 2.0;
-        self.z = bb.z0 + self.height_offset;
+        // El port guarda los pies en `z`; `heightOffset` es la altura de los
+        // ojos del jar y por eso no se suma aqui. Antes ovejas y aranas
+        // quedaban flotando 1,72/0,72 bloques sobre el suelo.
+        self.z = bb.z0;
         self.y = (bb.y0 + bb.y1) / 2.0;
     }
 
@@ -578,7 +581,11 @@ impl Zombie {
                 z.default_look_angle = 0.0;
             }
             TipoMob::Creeper => z.default_look_angle = 45.0,
-            TipoMob::Cerdo => {}
+            TipoMob::Cerdo => {
+                // QuadrupedMob: setSize(1.4, 1.2). Antes el cerdo conservaba la
+                // caja humana de 0.6x1.8.
+                z.e.set_size(1.4, 1.2);
+            }
             TipoMob::Arana => {
                 // Spider: QuadrupedMob fija 1.4x1.2 y luego setSize(1.4, 0.9);
                 // JumpAttackAI multiplica runSpeed (0.7) por 0.8.
@@ -1151,7 +1158,7 @@ impl Zombie {
         // Mob.render translate a y - 1.62 y el jar guarda y = pies +
         // heightOffset; el cerdo (1.72) sube 0.1 y la arana (0.72) baja 0.9.
         let subida = match self.tipo {
-            TipoMob::Cerdo => 0.1,
+            TipoMob::Cerdo | TipoMob::Oveja => 0.1,
             TipoMob::Arana => -0.9,
             _ => 0.0,
         };

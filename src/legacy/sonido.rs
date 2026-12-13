@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub struct Sonido {
-    tx: Option<Sender<String>>,
+    tx: Option<Sender<(String, f32, f32)>>,
     activo: bool,
 }
 
@@ -35,12 +35,21 @@ impl Sonido {
     }
 
     pub fn tocar(&self, nombre: &str) {
+        self.tocar_con(nombre, 0.75, 1.0);
+    }
+
+    /// Reproduce con el volumen y el tono que da el jar (`getVolume` y
+    /// `getPitch` ya aplicados por el llamante).
+    pub fn tocar_con(&self, nombre: &str, volumen: f32, tono: f32) {
         if std::env::var_os("RD_SMOKE_AUDIO").is_some() {
-            println!("AUDIO pide={nombre} activo={}", self.activo);
+            println!(
+                "AUDIO pide={nombre} activo={} vol={volumen:.3} tono={tono:.3}",
+                self.activo
+            );
         }
         if self.activo {
             if let Some(tx) = &self.tx {
-                let _ = tx.send(nombre.to_string());
+                let _ = tx.send((nombre.to_string(), volumen, tono));
             }
         }
     }
@@ -52,7 +61,7 @@ impl Sonido {
         let base = base_sonidos()?;
         let (datos, canales, hz) = cargar(&base, "step.grass")?;
         let muestras = datos.len();
-        Some((muestras, canales, hz, reproducir(&datos, canales, hz)))
+        Some((muestras, canales, hz, reproducir(&datos, canales, hz, 0.75, 1.0)))
     }
 }
 
@@ -71,11 +80,11 @@ fn base_sonidos() -> Option<PathBuf> {
     None
 }
 
-fn hilo(rx: Receiver<String>, base: PathBuf) {
+fn hilo(rx: Receiver<(String, f32, f32)>, base: PathBuf) {
     let traza = std::env::var_os("RD_SMOKE_AUDIO").is_some();
     let mut cache: HashMap<String, Option<(std::sync::Arc<Vec<i16>>, u16, u32)>> =
         HashMap::new();
-    while let Ok(nombre) = rx.recv() {
+    while let Ok((nombre, volumen, tono)) = rx.recv() {
         let entrada = cache.entry(nombre.clone()).or_insert_with(|| {
             let v = cargar(&base, &nombre);
             if traza {
@@ -90,9 +99,11 @@ fn hilo(rx: Receiver<String>, base: PathBuf) {
             // Cada paso suena en su propio hilo: waveOut queda bloqueado
             // mientras dura el sample y no queremos frenar el bucle del juego.
             std::thread::spawn(move || {
-                let ok = reproducir(&datos, canales, hz);
+                let ok = reproducir(&datos, canales, hz, volumen, tono);
                 if traza {
-                    println!("AUDIO suena={nombre_hilo} ok={ok}");
+                    println!(
+                        "AUDIO suena={nombre_hilo} ok={ok} vol={volumen:.3} tono={tono:.3}"
+                    );
                 }
             });
         }
@@ -137,7 +148,7 @@ fn leer_ogg(ruta: &Path) -> Option<(std::sync::Arc<Vec<i16>>, u16, u32)> {
 }
 
 #[cfg(windows)]
-fn reproducir(datos: &[i16], canales: u16, hz: u32) -> bool {
+fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> bool {
     use std::ffi::c_void;
     type Hwaveout = *mut c_void;
 
@@ -183,12 +194,30 @@ fn reproducir(datos: &[i16], canales: u16, hz: u32) -> bool {
     const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
     const WHDR_DONE: u32 = 0x0000_0001;
 
-    // Entity.playSound usa 0.75 * SoundType.volume; el volumen base del
-    // paso es 1.0, asi que se reproduce al 0.75 del sample original.
-    let mut pcm: Vec<i16> = datos
-        .iter()
-        .map(|s| (*s as f32 * 0.75).clamp(-32768.0, 32767.0) as i16)
-        .collect();
+    // El jar pasa `getVolume()` (ya dividido por 2) y `getPitch()` a
+    // OpenAL. Aqui el volumen escala el PCM y el tono lo remuestrea: mas tono,
+    // menos muestras y sonido mas agudo, como `alSourcef(PITCH)`.
+    let volumen = volumen.clamp(0.0, 2.0);
+    let tono = tono.clamp(0.25, 4.0);
+    let mut pcm: Vec<i16> = if (tono - 1.0).abs() < 0.01 {
+        datos
+            .iter()
+            .map(|s| (*s as f32 * volumen).clamp(-32768.0, 32767.0) as i16)
+            .collect()
+    } else {
+        let n = ((datos.len() as f32) / tono).max(1.0) as usize;
+        let ultimo = datos.len().saturating_sub(1);
+        let mut v = Vec::with_capacity(n);
+        for i in 0..n {
+            let pos = i as f32 * tono;
+            let j = pos as usize;
+            let frac = pos - j as f32;
+            let a = datos[j.min(ultimo)] as f32;
+            let b = datos[(j + 1).min(ultimo)] as f32;
+            v.push(((a + (b - a) * frac) * volumen).clamp(-32768.0, 32767.0) as i16);
+        }
+        v
+    };
     let fmt = WaveFormatEx {
         formato: 1, // WAVE_FORMAT_PCM
         canales,
@@ -236,6 +265,6 @@ fn reproducir(datos: &[i16], canales: u16, hz: u32) -> bool {
 }
 
 #[cfg(not(windows))]
-fn reproducir(_datos: &[i16], _canales: u16, _hz: u32) -> bool {
+fn reproducir(_datos: &[i16], _canales: u16, _hz: u32, _volumen: f32, _tono: f32) -> bool {
     false
 }

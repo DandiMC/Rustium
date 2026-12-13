@@ -308,21 +308,26 @@ pub fn nombre(id: u8) -> &'static str {
 
 /// Textura base del tile (`Tile.tex`), la que usa `Tile.destroy` para las
 /// particulas. El cesped suelta su lateral (3), no la cara de abajo (2).
-/// SoundType del jar de 0.25 para Entity.move: "step." + este nombre. Las
-/// flores, setas, arbusto, agua y lava son `none` y no suenan.
-pub fn sonido(id: u8) -> &'static str {
+/// SoundType del jar: (muestra, volumen base, tono base). `Entity.move` pide
+/// `step.` + muestra con `getVolume()*0.75` y `getPitch()`; romper usa
+/// `(getVolume()+1)/2` y `getPitch()*0.8`. `getVolume` del jar ya divides por
+/// un factor aleatorio y por 2, asi que aqui se guardan los valores del enum.
+/// La tela usa la muestra "grass" (su nombre en el jar es "grass"), no un
+/// sample de tela; las flores, setas, arbusto, agua y lava son `none`.
+pub fn sonido(id: u8) -> (&'static str, f32, f32) {
     match id {
         PIEDRA | LADRILLO | BEDROCK | MENA_ORO | MENA_HIERRO | MENA_CARBON | CRISTAL
-        | HIERRO | LOSA | LOSA_MITAD | LADRILLOS | ADOQUIN_MUSGO => "stone",
-        CESPED | TIERRA | HOJAS => "grass",
-        MADERA | TRONCO | LIBROS => "wood",
-        GRAVA | ARENA => "gravel",
-        ORO => "metal",
+        | HIERRO | LOSA | LOSA_MITAD | LADRILLOS | ADOQUIN_MUSGO => ("stone", 1.0, 1.0),
+        CESPED | TIERRA | HOJAS => ("grass", 0.6, 1.0),
+        MADERA | TRONCO | LIBROS => ("wood", 1.0, 1.0),
+        GRAVA | ARENA => ("gravel", 1.0, 1.0),
+        // Tile$SoundType.metal usa la muestra "stone" con tono 2.0.
+        ORO => ("stone", 1.0, 2.0),
         TELA_BLANCA | TELA_GRIS_CLARA | TELA_GRIS_OSCURA | TELA_ROJA | TELA_NARANJA
         | TELA_AMARILLA | TELA_CHARTREUSE | TELA_VERDE | TELA_VERDE_PRIMAVERA
         | TELA_CIAN | TELA_CAPRI | TELA_ULTRAMAR | TELA_VIOLETA | TELA_PURPURA
-        | TELA_MAGENTA | TELA_ROSA | TNT => "cloth",
-        _ => "",
+        | TELA_MAGENTA | TELA_ROSA | TNT => ("grass", 0.7, 1.2),
+        _ => ("", 0.0, 0.0),
     }
 }
 

@@ -473,11 +473,11 @@ fn tiene_eje_y(version: &str) -> bool {
     version.starts_with("c0.0.") && version != "c0.0.3a"
 }
 
-/// R reaparece solo antes de Survival Test (0.0.13a y la familia 0.14a-0.23a).
-/// En 0.24/0.25 el jar liga R a "Load location", asi que el puerto no le da
-/// ningun efecto.
+/// R reaparece solo en 0.0.13a y 0.0.14a. Desde 0.0.15a el jar no liga R a
+/// reaparecer, y en 0.19a/0.30 (y en 0.24/0.25, donde es "Load location") no
+/// debe hacer nada: antes el puerto lanzaba el rayo en todas las no-supervivencia.
 fn tiene_r_reinicio(version: &str) -> bool {
-    es_13a(version) || (es_familia_014(version) && !es_supervivencia(version))
+    es_13a(version) || matches!(version, "c0.0.14a" | "c0.0.14a_08")
 }
 
 /// M silencia el sonido en 0.0.22a y 0.0.23a. 0.24/0.25 no la tienen.
@@ -1735,7 +1735,14 @@ impl App {
             let (sx, sy, sz) = nivel.find_spawn();
             jugador.nacer_en(&nivel, sx, sy, sz);
         }
-        let spawn = (jugador.x, jugador.y, jugador.z);
+        // 0.14::Entity.resetPos usa Level.xSpawn/ySpawn/zSpawn, no la posicion
+        // inicial (que cae desde depth+10). Antes R mandaba al jugador a 252.
+        let spawn = if es_familia_014(version) {
+            let (sx, sy, sz) = nivel.find_spawn();
+            (sx as f32, sy as f32, sz as f32)
+        } else {
+            (jugador.x, jugador.y, jugador.z)
+        };
         if supervivencia && !sin_zombis && std::env::var_os("RD_SMOKE_FOTO").is_some() {
             // Escena de captura del arnes (solo RD_SMOKE_FOTO): busca una
             // llanura de cesped junto al spawn y pone un ejemplar de cada tipo
@@ -2161,7 +2168,12 @@ impl App {
                 let bx = app.jugador.x.floor() as i32;
                 let by = app.jugador.y.floor() as i32;
                 let bz = (app.jugador.z - 1.82).floor() as i32;
-                app.nivel.set(bx, by, bz, tiles::PIEDRA);
+                // RD_SMOKE_BLOQUE permite probar el sonido de otro material.
+                let bloque = std::env::var("RD_SMOKE_BLOQUE")
+                    .ok()
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .unwrap_or(tiles::PIEDRA);
+                app.nivel.set(bx, by, bz, bloque);
                 app.jugador.on_ground = true;
                 app.paso_dist = 2.0;
                 app.paso_siguiente = 1.0;
@@ -2369,6 +2381,26 @@ impl App {
         }
         // RD_SMOKE_027 monta delante de la camara una losa de media altura,
         // una losa doble, ladrillos y una TNT encendida, para las capturas.
+        if std::env::var_os("RD_SMOKE_TNT").is_some() {
+            let (px, py, pz) = (app.jugador.x, app.jugador.y, app.jugador.z);
+            app.tnts.push(Tnt::new(px, py - 4.0, pz - 1.0));
+            println!("TNT delante x={px:.1} y={:.1} z={:.1}", py - 4.0, pz - 1.0);
+        }
+        if std::env::var_os("RD_SMOKE_FLECHAS").is_some() {
+            app.zombis.clear();
+            let (px, py) = (app.jugador.x, app.jugador.y);
+            let s = altura_superficie(&app.nivel, px, py - 4.0) as f32 + 0.1;
+            let mut z = Zombie::new_tipo(&app.nivel, px, py - 4.0, s, TipoMob::Esqueleto);
+            z.e.set_pos(px, py - 4.0, s);
+            app.zombis.push(z);
+            app.before_remove(0);
+            app.zombis.clear();
+            println!(
+                "FLECHAS particulas={} contador={}",
+                app.particulas.len(),
+                app.flechas
+            );
+        }
         if std::env::var_os("RD_SMOKE_027").is_some() {
             let (px, py) = (app.jugador.x, app.jugador.y);
             let s = altura_superficie(&app.nivel, px - 2.0, py - 5.0) as i32;
@@ -3015,8 +3047,17 @@ impl App {
                                 // 0.0.13a y 0.0.14a: R reaparece. En 0.0.13a el
                                 // punto es al azar; desde 0.0.14a es el fijo del
                                 // mundo (ver el tick).
-                                if c.eq_ignore_ascii_case("r") && tiene_r_reinicio(self.version) {
-                                    self.reinicio_presionado = true;
+                                if c.eq_ignore_ascii_case("r") {
+                                    if std::env::var_os("RD_SMOKE").is_some() {
+                                        println!(
+                                            "TECLA R efecto={} version={}",
+                                            tiene_r_reinicio(self.version),
+                                            self.version
+                                        );
+                                    }
+                                    if tiene_r_reinicio(self.version) {
+                                        self.reinicio_presionado = true;
+                                    }
                                 }
                                 // 0.0.12a: F cicla las cuatro distancias de dibujado
                                 // y N genera un nivel nuevo.
@@ -3509,12 +3550,15 @@ impl App {
         let x = self.jugador.x.floor() as i32;
         let y = self.jugador.y.floor() as i32;
         let z = (self.jugador.z - 1.82).floor() as i32;
-        let tipo = tiles::sonido(self.nivel.get(x, y, z));
+        let (tipo, vol, tono) = tiles::sonido(self.nivel.get(x, y, z));
         if !tipo.is_empty() {
             if std::env::var_os("RD_SMOKE_PASOS").is_some() {
                 println!("PASO tipo={tipo} bloque={}", self.nivel.get(x, y, z));
             }
-            self.audio.tocar(&format!("step.{tipo}"));
+            // Entity.playSound: getVolume()*0.75 y getPitch() del jar.
+            let v = vol / (randf() * 0.4 + 1.0) * 0.5 * 0.75;
+            let p = tono / (randf() * 0.2 + 0.9);
+            self.audio.tocar_con(&format!("step.{tipo}"), v, p);
         }
     }
 
@@ -4656,9 +4700,12 @@ impl App {
             // con volumen (v+1)/2 y tono p*0.8. El port solo tiene nombre, asi
             // que suena con el volumen/tono por defecto del paso.
             if es_tardia(self.version) || es_030_s(self.version) {
-                let tipo = tiles::sonido(id);
+                let (tipo, vol, tono) = tiles::sonido(id);
                 if !tipo.is_empty() {
-                    self.audio.tocar(&format!("step.{tipo}"));
+                    // GameMode.b: (getVolume()+1)/2 y getPitch()*0.8.
+                    let v = (vol / (randf() * 0.4 + 1.0) * 0.5 + 1.0) / 2.0;
+                    let p = tono / (randf() * 0.2 + 0.9) * 0.8;
+                    self.audio.tocar_con(&format!("step.{tipo}"), v, p);
                 }
             }
             if es_supervivencia(self.version) && id != tiles::AIRE {
@@ -5480,7 +5527,11 @@ impl App {
                     if self.sonido { "activado" } else { "desactivado" }
                 ));
             }
-            "R" => self.reinicio_presionado = true,
+            "R" => {
+                if tiene_r_reinicio(self.version) {
+                    self.reinicio_presionado = true;
+                }
+            }
             "F5" => self.lluvia = !self.lluvia,
             "B" => {
                 if self.inventario_abierto {
@@ -5808,6 +5859,21 @@ impl ApplicationHandler for App {
             // llama a Inventory.swapPaint(getEventDWheel()), que resta el signo
             // y da la vuelta de 9 en 9 (`l.java`).
             WindowEvent::MouseWheel { delta, .. } => {
+                // "Select block" de 0.28-0.30: la rueda mueve la seleccion
+                // por filas, como las flechas; el jar solo tiene clic y 1-9.
+                if self.inventario_abierto && es_tardia(self.version) {
+                    let n = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                    };
+                    if n != 0.0 {
+                        let tope = self.inventario_ids.len().max(1) as i32;
+                        let paso = if n > 0.0 { -9 } else { 9 };
+                        self.inventario_sel =
+                            (self.inventario_sel as i32 + paso).clamp(0, tope - 1) as usize;
+                    }
+                    return;
+                }
                 if es_supervivencia(self.version)
                     && !self.pausa
                     && !self.muerto
@@ -6013,7 +6079,13 @@ impl ApplicationHandler for App {
                                     {
                                         let (nx, ny, nz) =
                                             (bx + normal.0, by + normal.1, bz + normal.2);
-                                        self.colocar(nx, ny, nz);
+                                        // Solo gasta una unidad si la casilla esta
+                                        // libre, como GameMode.b del jar. Antes
+                                        // se llamaba a colocar siempre y mirando
+                                        // al suelo se consumia el stack entero.
+                                        if self.casilla_libre(nx, ny, nz) {
+                                            self.colocar(nx, ny, nz);
+                                        }
                                     }
                                 }
                             }
@@ -6192,9 +6264,9 @@ impl ApplicationHandler for App {
         }
         let jump = !bloqueado && self.keys.contains(" ");
         // 0.24/0.25 ya no reinician con R: alli la R es "Save location".
-        // El reinicio de posicion solo existio antes de Survival Test.
+        // 0.15a-0.23a tampoco la ligan; solo 0.13a y 0.14a.
         let reset_mantenido = (self.keys.contains("r") || self.keys.contains("R"))
-            && !es_supervivencia(self.version);
+            && tiene_r_reinicio(self.version);
         // Reaparicion: arranca el rayo (no cambia donde aparece el jugador).
         if reset_mantenido || self.reinicio_presionado {
             self.rayo_t = 1.0;
@@ -6954,13 +7026,21 @@ impl ApplicationHandler for App {
             it.vertices(a, true, lista_b);
         }
         // TNT encendida: cubo de 0.98 con sus texturas, como PrimedTnt.render.
+        // `vertices` da 4 vertices por cara; antes se metian en la lista de
+        // particulas sin sus indices, asi que el cubo texturado no se dibujaba
+        // y solo quedaba el pase aditivo (el "glow").
         for t in &self.tnts {
-            let lista = if self.nivel.is_lit(t.x as i32, t.y as i32, t.z as i32) {
-                &mut pv
+            let (lista, indices) = if self.nivel.is_lit(t.x as i32, t.y as i32, t.z as i32) {
+                (&mut pv, &mut pi)
             } else {
-                &mut pv_fondo
+                (&mut pv_fondo, &mut pi_fondo)
             };
+            let base = lista.len() as u32;
             t.vertices(a, lista);
+            for cara in 0..6u32 {
+                let b = base + cara * 4;
+                indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+            }
         }
         // Segundo pase aditivo de PrimedTnt.render: cubo blanco con alfa.
         let mut tnt_alfa: Vec<Vertex> = Vec::new();
@@ -7972,7 +8052,8 @@ mod tests {
         assert!(!teclas.contains(&"M"), "M no debe estar en 0.24: {teclas:?}");
         assert!(!tiene_eje_y("0.24_SURVIVAL_TEST"));
         assert!(!tiene_r_reinicio("0.24_SURVIVAL_TEST"));
-        assert!(tiene_r_reinicio("c0.0.23a"));
+        // El jar de 0.23 no liga R a resetPos: R solo existe en 0.13a/0.14a.
+        assert!(!tiene_r_reinicio("c0.0.23a"));
     }
 
     #[test]
