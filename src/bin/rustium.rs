@@ -8598,7 +8598,11 @@ mod ui {
 
             self.new_inst = d;
             if close {
-                self.show_new = false;
+                // Cancelar vuelve a la lista de instancias, aunque el alta se
+                // haya abierto desde otra pestana (Capturas dejaba la pagina
+                // de capturas al cerrar el formulario).
+                self.tab = Tab::Home;
+                self.abre_pantalla_instancia(PantallaInstancia::Lista);
             }
             if create {
                 self.create_instance();
