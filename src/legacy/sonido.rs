@@ -35,6 +35,9 @@ impl Sonido {
     }
 
     pub fn tocar(&self, nombre: &str) {
+        if std::env::var_os("RD_SMOKE_AUDIO").is_some() {
+            println!("AUDIO pide={nombre} activo={}", self.activo);
+        }
         if self.activo {
             if let Some(tx) = &self.tx {
                 let _ = tx.send(nombre.to_string());
@@ -69,19 +72,28 @@ fn base_sonidos() -> Option<PathBuf> {
 }
 
 fn hilo(rx: Receiver<String>, base: PathBuf) {
+    let traza = std::env::var_os("RD_SMOKE_AUDIO").is_some();
     let mut cache: HashMap<String, Option<(std::sync::Arc<Vec<i16>>, u16, u32)>> =
         HashMap::new();
     while let Ok(nombre) = rx.recv() {
-        let entrada = cache
-            .entry(nombre.clone())
-            .or_insert_with(|| cargar(&base, &nombre));
+        let entrada = cache.entry(nombre.clone()).or_insert_with(|| {
+            let v = cargar(&base, &nombre);
+            if traza {
+                println!("AUDIO carga={nombre} ok={}", v.is_some());
+            }
+            v
+        });
         if let Some((datos, canales, hz)) = entrada {
             let datos = datos.clone();
             let (canales, hz) = (*canales, *hz);
+            let nombre_hilo = nombre.clone();
             // Cada paso suena en su propio hilo: waveOut queda bloqueado
             // mientras dura el sample y no queremos frenar el bucle del juego.
             std::thread::spawn(move || {
-                let _ = reproducir(&datos, canales, hz);
+                let ok = reproducir(&datos, canales, hz);
+                if traza {
+                    println!("AUDIO suena={nombre_hilo} ok={ok}");
+                }
             });
         }
     }

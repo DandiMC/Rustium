@@ -620,6 +620,13 @@ fn es_030_s(version: &str) -> bool {
     version == "0.30-s"
 }
 
+/// `step.` + SoundType nace en 0.0.22a y sigue en las Survival Test y en las
+/// Late Classic. Antes la puerta de los pasos era `es_022a`, que no incluye
+/// 0.26-0.30 y los dejaba mudos aunque el jar si dispara pasos.
+fn hay_pasos(version: &str) -> bool {
+    es_022a(version) || es_027_familia(version) || es_tardia(version) || es_030_s(version)
+}
+
 /// Nubes: `a/g.java` dibuja el plano de `clouds.png` a `depth + 2` desde
 /// 0.0.14a y no lo quita en ninguna Survival Test (0.24-0.30-s) ni en las
 /// Late Classic. La familia 0.24/0.25 ya entraba por `es_familia_014`; sin
@@ -2030,7 +2037,10 @@ impl App {
             inventario_ids,
             solid: false,
             sonido: true,
-            audio: Sonido::nuevo(es_supervivencia(version)),
+            // El motor solo se crea donde hay sonidos: las Survival Test y las
+            // Late Classic. Antes solo `es_supervivencia`, y las creativas
+            // 0.28-0.30 quedaban con `tx: None`: cada `tocar` se perdia.
+            audio: Sonido::nuevo(es_supervivencia(version) || es_tardia(version)),
             paso_dist: 0.0,
             paso_siguiente: 0.0,
             pausa: false,
@@ -2156,6 +2166,22 @@ impl App {
                 app.paso_dist = 2.0;
                 app.paso_siguiente = 1.0;
                 app.actualizar_pasos();
+            }
+            // Verificacion del sonido de romper: pone una piedra bajo los pies
+            // y llama al mismo `romper` del juego. Solo existe en el arnes.
+            if std::env::var_os("RD_SMOKE_ROMPER").is_some() {
+                let bx = app.jugador.x.floor() as i32;
+                let by = app.jugador.y.floor() as i32;
+                let bz = (app.jugador.z - 1.82).floor() as i32;
+                app.nivel.set(bx, by, bz, tiles::PIEDRA);
+                let roto = app.romper(bx, by, bz);
+                println!(
+                    "ROMPER pos={:.1},{:.1},{:.1} bloque=piedra ok={roto}",
+                    app.jugador.x, app.jugador.y, app.jugador.z
+                );
+            }
+            if std::env::var_os("RD_SMOKE_HOTBAR").is_some() {
+                println!("HOTBAR ids={:?}", app.hotbar);
             }
             // Verificacion real del audio: decodifica un paso local y espera a
             // que waveOut lo reproduzca. Solo existe en el arnes.
@@ -3469,8 +3495,8 @@ impl App {
     fn actualizar_pasos(&mut self) {
         // Los pasos no nacen con la supervivencia: 0.0.22a estreno
         // Entity.move con walkDist y `step.` + SoundType. La supervivencia
-        // (0.24) los hereda, asi que la puerta es es_022a, no es_supervivencia.
-        if !es_022a(self.version) || self.muerto || !self.sonido {
+        // (0.24) los hereda, igual que 0.26-0.30.
+        if !hay_pasos(self.version) || self.muerto || !self.sonido {
             return;
         }
         let dx = self.jugador.x - self.jugador.xo;
@@ -4629,7 +4655,7 @@ impl App {
             // d/b.b(x,y,z) de 0.28-0.30: al romper suena "step." + SoundType,
             // con volumen (v+1)/2 y tono p*0.8. El port solo tiene nombre, asi
             // que suena con el volumen/tono por defecto del paso.
-            if es_tardia(self.version) {
+            if es_tardia(self.version) || es_030_s(self.version) {
                 let tipo = tiles::sonido(id);
                 if !tipo.is_empty() {
                     self.audio.tocar(&format!("step.{tipo}"));
@@ -9042,6 +9068,14 @@ mod tests_tardia {
         assert_eq!(alcance_construccion("0.30-s"), 4.0);
         assert!(!es_tardia("0.27_SURVIVAL_TEST"));
         assert!(!es_tardia("0.24_SURVIVAL_TEST"));
+        // Pasos y audio: el jar los dispara en 0.26-0.30, no solo en 0.24/0.25.
+        assert!(hay_pasos("0.30-s"));
+        assert!(hay_pasos("0.30-c"));
+        assert!(hay_pasos("0.28_01"));
+        assert!(hay_pasos("0.27_SURVIVAL_TEST"));
+        assert!(hay_pasos("0.25_SURVIVAL_TEST"));
+        assert!(!hay_pasos("rd-161348"));
+        assert!(!hay_pasos("c0.0.14a"));
         // d/a.a(Player): los nueve primeros de la lista a del jar.
         assert_eq!(
             hotbar_tardia(),
