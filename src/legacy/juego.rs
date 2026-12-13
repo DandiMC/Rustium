@@ -620,6 +620,12 @@ fn es_030_s(version: &str) -> bool {
     version == "0.30-s"
 }
 
+/// 0.30 creativo (`0.30-c` y el reupload `0.30_01c`): su `level/b` ya sortea
+/// los seis tipos, a diferencia de 0.28/0.29, que solo dejan ovejas.
+fn es_030_c(version: &str) -> bool {
+    matches!(version, "0.30-c" | "0.30_01c")
+}
+
 /// `step.` + SoundType nace en 0.0.22a y sigue en las Survival Test y en las
 /// Late Classic. Antes la puerta de los pasos era `es_022a`, que no incluye
 /// 0.26-0.30 y los dejaba mudos aunque el jar si dispara pasos.
@@ -1830,14 +1836,20 @@ impl App {
         // natural. El arnes de humo puede seguir pidiendo uno con RD_SMOKE.
         let supervivencia = es_supervivencia(version);
         // 0.28 arranca en creativo y d/a borra las entidades del nivel: la
-        // familia tardia no hereda los diez zombis del init de RubyDung.
+        // familia tardia no hereda los diez zombis del init de RubyDung, pero
+        // SI usa su spawner inicial (ovejas en 0.28/0.29, seis tipos en 0.30).
         let sin_zombis = std::env::var_os("RD_SMOKE_SIN_ZOMBIS").is_some()
-            || es_tardia(version)
             || (!supervivencia
                 && (version == "c0.0.13a_03" || es_familia_014(version))
                 && std::env::var_os("RD_SMOKE").is_none());
+        // Solo RubyDung crea diez zombis al cargar. Las Classic 0.15-0.23 solo
+        // los sueltan con G; RD_ZOMBIS_CERCA sigue permitiendo la foto antigua.
         let mut zombis = Vec::new();
-        if !sin_zombis && !supervivencia {
+        if !sin_zombis
+            && !supervivencia
+            && !es_tardia(version)
+            && (modo == Modo::Legacy || cerca)
+        {
             let cx = (nivel.ancho / 2) as f32;
             let cy = (nivel.alto / 2) as f32;
             for i in 0..10 {
@@ -1879,7 +1891,11 @@ impl App {
         } else {
             (jugador.x, jugador.y, jugador.z)
         };
-        if supervivencia && !sin_zombis && std::env::var_os("RD_SMOKE_FOTO").is_some() {
+        if supervivencia
+            && !sin_zombis
+            && std::env::var_os("RD_SMOKE_FOTO").is_some()
+            && std::env::var_os("RD_SMOKE_ARANA").is_none()
+        {
             // Escena de captura del arnes (solo RD_SMOKE_FOTO): busca una
             // llanura de cesped junto al spawn y pone un ejemplar de cada tipo
             // en arco delante de la camara. El juego normal no cambia.
@@ -1952,14 +1968,31 @@ impl App {
             && !es_030_s(version)
             && std::env::var_os("RD_SMOKE_ARANA").is_some()
         {
-            // Captura de la arana: el arnes de humo mueve el primer mob a tres
+            // Captura de la arana: despeja una explanada y la pone a tres
             // bloques de la camara. El resto de la escena lo pone el spawner
             // real del jar, no la corona de seis mobs que habia antes.
-            let mx = jugador.x + 3.0;
-            let my = jugador.y;
-            let mz = altura_superficie(&nivel, mx, my) + 0.1;
+            let (px, py) = (jugador.x, jugador.y);
+            let suelo = altura_superficie(&nivel, px, py) as i32;
+            for dx in -7..=7 {
+                for dy in -7..=7 {
+                    for dz in 0..6 {
+                        nivel.set(px as i32 + dx, py as i32 + dy, suelo + dz, tiles::AIRE);
+                    }
+                    nivel.set(px as i32 + dx, py as i32 + dy, suelo - 1, tiles::CESPED);
+                }
+            }
+            jugador.set_pos(px, py, suelo as f32 + 1.62);
+            // yaw 0 mira a -y (como la escena de la oveja); -90 mira a +x.
+            jugador.y_rot = -90.0;
+            jugador.x_rot = 0.0;
+            let mx = px + 3.0;
+            let my = py;
+            let mz = suelo as f32 + 0.1;
             let mut z = Zombie::new_tipo(&nivel, mx, my, mz, TipoMob::Arana);
             z.e.set_pos(mx, my, mz);
+            z.rot = std::f32::consts::FRAC_PI_2;
+            z.yaw = -90.0;
+            z.yaw_cuerpo = -90.0;
             zombis.push(z);
         }
         // RD_SMOKE_HERIDO hiere a los mobs de la fila desde +X para poder ver en
@@ -2218,10 +2251,14 @@ impl App {
             app.inv_count[8] = 10;
             app.hotbar[8] = tiles::TNT;
             app.pintura = app.hotbar[app.hotbar_sel];
-            // d/c.b(Level): Level.spawnMobs con width*height*depth/800.
-            if !sin_zombis && std::env::var_os("RD_SMOKE_FOTO").is_none() {
-                app.sembrar_inicial_030();
-            }
+        }
+        // d/c.b(Level): el spawner inicial de 0.30 (seis tipos) tambien corre
+        // en la variante creativa 0.30-c.
+        if (es_030_s(version) || es_030_c(version))
+            && !sin_zombis
+            && std::env::var_os("RD_SMOKE_FOTO").is_none()
+        {
+            app.sembrar_inicial_030();
         }
         // Level.a de 0.24/0.25/0.27: el spawner inicial del jar, con
         // width*height*depth/800 intentos. Las versiones creativas no lo usan.
@@ -2234,13 +2271,37 @@ impl App {
         {
             app.sembrar_inicial_survival();
         }
-        // 0.28-0.30 creativo: la wiki dice que solo aparecen ovejas.
+        // 0.28/0.29 creativo: su level/b siempre acaba creando una oveja. La
+        // 0.30 creativa ya paso por el spawner de seis tipos.
         if es_tardia(version)
+            && !es_030_c(version)
             && !sin_zombis
             && !cargado
             && std::env::var_os("RD_SMOKE_FOTO").is_none()
         {
             app.sembrar_inicial_ovejas();
+        }
+        // Censo oculto del arnes: cuenta los tipos que dejo el spawner. Sirve
+        // para comprobar 0.28/0.29 (solo ovejas), 0.30 (seis tipos) y que
+        // 0.15 no hereda los diez zombis de RubyDung.
+        if std::env::var_os("RD_SMOKE").is_some()
+            && std::env::var_os("RD_SMOKE_CENSO").is_some()
+        {
+            let mut n = [0usize; 6];
+            for z in &app.zombis {
+                n[match z.tipo {
+                    TipoMob::Zombi => 0,
+                    TipoMob::Esqueleto => 1,
+                    TipoMob::Creeper => 2,
+                    TipoMob::Cerdo => 3,
+                    TipoMob::Arana => 4,
+                    TipoMob::Oveja => 5,
+                }] += 1;
+            }
+            println!(
+                "CENSO zombi={} esqueleto={} creeper={} cerdo={} arana={} oveja={}",
+                n[0], n[1], n[2], n[3], n[4], n[5]
+            );
         }
         // Escena de captura de la oveja: RD_SMOKE_OVEJA=1 deja dos ovejas
         // delante de la camara (la segunda esquilada con =2). No toca el
@@ -3810,10 +3871,12 @@ impl App {
     /// atras (con el salto limitado a 0.4). Sin agresor, el jar solo sortea el
     /// hurtDir; aqui no hay inclinacion que aplicar.
     fn dano_jugador_desde(&mut self, n: i32, desde: Option<(f32, f32)>) {
-        if self.muerto || n <= 0 {
+        // Player.hurt de 0.28-0.30 comprueba level.creativeMode y no hace nada.
+        if es_tardia(self.version) || self.muerto || n <= 0 {
             return;
         }
-        if self.invulnerable as f32 > 30.0 / 2.0 {
+        let inv_max = if es_030_s(self.version) { 20 } else { 30 };
+        if self.invulnerable as f32 > inv_max as f32 / 2.0 {
             // Golpe durante la invulnerabilidad: solo cuenta si quita mas vida
             // que la que ya se habia perdido.
             if self.salud_previa - n >= self.salud {
@@ -3822,7 +3885,7 @@ impl App {
             self.salud = self.salud_previa - n;
         } else {
             self.salud_previa = self.salud;
-            self.invulnerable = 30;
+            self.invulnerable = inv_max;
             self.salud -= n;
             self.hurt_time = 10;
         }
@@ -4081,6 +4144,15 @@ impl App {
                     }
                     let mut mob = Zombie::new_tipo(&self.nivel, fx, fy, fz, tipo);
                     mob.e.set_pos(fx, fy, fz);
+                    if es_024(self.version) {
+                        // 0.24 no tiene runSpeed en su AI: todos los tipos
+                        // sortean el mismo rango que el zombi, y el esqueleto
+                        // hereda el defaultLookAngle 30 del zombi.
+                        mob.run_speed = 1.0;
+                        if tipo == TipoMob::Esqueleto {
+                            mob.default_look_angle = 30.0;
+                        }
+                    }
                     if self.nivel.cajas(&mob.e.bb).is_empty()
                         && !self.nivel.liquido(&mob.e.bb)
                     {
@@ -4103,7 +4175,9 @@ impl App {
     /// con la densidad n. El orden importa: el `nextInt(100)` se consume
     /// siempre, tambien con el tope lleno, para no desviar el Random.
     fn intentar_spawn_survival(&mut self) {
-        if std::env::var_os("RD_SMOKE_SIN_ZOMBIS").is_some() {
+        // 0.24 solo puebla el mundo en Level.a (generacion); el spawner
+        // periodico nace en 0.25. Antes la 0.24 seguia llenandose de mobs.
+        if es_024(self.version) || std::env::var_os("RD_SMOKE_SIN_ZOMBIS").is_some() {
             return;
         }
         let n = (self.nivel.ancho * self.nivel.alto * self.nivel.fondo / 64 / 64 / 64) as i32;
@@ -4180,6 +4254,10 @@ impl App {
                     }
                     let mut mob = Zombie::new_tipo(&self.nivel, fx, fy, fz, tipo);
                     mob.e.set_pos(fx, fy, fz);
+                    // 0.30 usa invulnerableDuration 20; en creativo Mob.hurt
+                    // no hace dano, pero el campo queda igual que el jar.
+                    mob.invulnerable_max = 20;
+                    mob.creativo = es_tardia(self.version);
                     if self.nivel.cajas(&mob.e.bb).is_empty() && !self.nivel.liquido(&mob.e.bb) {
                         self.zombis.push(mob);
                     }
@@ -4202,6 +4280,9 @@ impl App {
             self.spawn
         };
         for _ in 0..intentos {
+            // 0.28/0.29 gastan nextInt(5) aunque luego siempre creen una oveja;
+            // hay que consumirlo para no desviar el Random del jar.
+            let _ = self.nivel.random.next_int(5);
             let x = self.nivel.random.next_int(ancho);
             let y = (self.nivel.random.next_float().min(self.nivel.random.next_float())
                 * fondo as f32) as i32;
@@ -4241,6 +4322,8 @@ impl App {
                     }
                     let mut mob = Zombie::new_tipo(&self.nivel, fx, fy, fz, TipoMob::Oveja);
                     mob.e.set_pos(fx, fy, fz);
+                    mob.invulnerable_max = 20;
+                    mob.creativo = true;
                     if self.nivel.cajas(&mob.e.bb).is_empty() && !self.nivel.liquido(&mob.e.bb) {
                         self.zombis.push(mob);
                     }
@@ -4259,10 +4342,9 @@ impl App {
             return;
         }
         let n = (self.nivel.ancho * self.nivel.alto * self.nivel.fondo / 64 / 64 / 64) as i32;
-        if n > 0
-            && self.zombis.len() < (n * 20) as usize
-            && self.nivel.random.next_int(100) < n
-        {
+        // El jar consume nextInt(100) antes de mirar el tope.
+        let tirada = self.nivel.random.next_int(100);
+        if n > 0 && tirada < n && self.zombis.len() < (n * 20) as usize {
             self.spawn_ovejas(n, true);
         }
     }
@@ -4281,9 +4363,9 @@ impl App {
             return;
         }
         let n = (self.nivel.ancho * self.nivel.alto * self.nivel.fondo / 64 / 64 / 64) as i32;
-        if n > 0 && self.zombis.len() < (n * 20) as usize
-            && self.nivel.random.next_int(100) < n
-        {
+        // El jar consume nextInt(100) antes de mirar el tope.
+        let tirada = self.nivel.random.next_int(100);
+        if n > 0 && tirada < n && self.zombis.len() < (n * 20) as usize {
             self.spawn_030(n, true);
         }
     }
@@ -4403,7 +4485,7 @@ impl App {
             let (zx, zy, zz) = (
                 self.zombis[i].e.x,
                 self.zombis[i].e.y,
-                self.zombis[i].e.z,
+                self.zombis[i].e.z + self.zombis[i].altura_jar(),
             );
             let tex = tiles::textura_particula(tiles::TELA_BLANCA);
             for _ in 0..n {
@@ -4477,7 +4559,12 @@ impl App {
             // Pig.die y Sheep.die sueltan 1-3 setas marrones
             // ((int)(Math.random() + Math.random() + 1.0)).
             let n = (randf() + randf() + 1.0) as i32;
-            let (zx, zy, zz) = (self.zombis[i].e.x, self.zombis[i].e.y, self.zombis[i].e.z);
+            // El jar usa `this.y` (pies + heightOffset), no los pies.
+            let (zx, zy, zz) = (
+                self.zombis[i].e.x,
+                self.zombis[i].e.y,
+                self.zombis[i].e.z + self.zombis[i].altura_jar(),
+            );
             let tex = tiles::textura_particula(tiles::CHAMPINON_MARRON);
             for _ in 0..n {
                 self.items.push(Item::nuevo(zx, zy, zz, tiles::CHAMPINON_MARRON, tex));
@@ -4495,16 +4582,16 @@ impl App {
         }
         let tipo = self.zombis[i].tipo;
         let (mx, my, mz) = (self.zombis[i].e.x, self.zombis[i].e.y, self.zombis[i].e.z);
-        // 0.24 no tiene Creeper$1 ni Skeleton$1: el creeper muere sin
-        // explotar y el esqueleto no suelta flechas. Las dos cosas nacen en 0.25.
-        if es_024(self.version) {
-            return;
-        }
+        let centro = mz + self.zombis[i].altura_jar();
+        // 0.24 tiene la explosion del creeper (mob/a) pero no las flechas
+        // del esqueleto; Skeleton$1 nace en 0.25.
         match tipo {
-            TipoMob::Creeper => self.explotar(mx, my, mz),
-            TipoMob::Esqueleto => {
+            TipoMob::Creeper => self.explotar(mx, my, centro),
+            TipoMob::Esqueleto if !es_024(self.version) => {
                 let n = ((randf() + randf()) * 3.0 + 4.0) as i32;
-                self.flechas += n;
+                // Skeleton.access$000 crea las flechas en el mundo; el jugador
+                // las recoge al clavarse (Arrow.playerTouch), no van directas
+                // al inventario.
                 for _ in 0..n.min(40) {
                     let giro = randf() * 360.0;
                     let incl = -randf() * 60.0;
@@ -4513,10 +4600,9 @@ impl App {
                     self.particulas.push(Particula::nueva_flecha(
                         mx,
                         my,
-                        // El jar usa y - 0.2 con y en el centro del esqueleto
-                        // (1.8 de alto). El port guarda los pies en mz, asi
-                        // que el centro es mz + 0.7.
-                        mz + 0.7,
+                        // Skeleton: x, y - 0.2, z. `y` es pies + 1.62 (1.8
+                        // de alto en el jar), asi que salen a pies + 1.42.
+                        centro - 0.2,
                         sy * cp * 0.4,
                         cy * cp * 0.4,
                         -sp * 0.4,
@@ -5955,12 +6041,15 @@ impl ApplicationHandler for App {
         ];
         // La arana aparece en 0.27; su piel va despues de las cinco de 0.25
         // para que los desplazamientos de piel de los demas no cambien.
-        if es_027_o_030_s(version) {
+        // 0.28-0.30 tambien traen su mob/spider.png en el jar, aunque 0.30-c
+        // solo la use al invocar la arana.
+        if es_027_o_030_s(version) || es_tardia(version) {
             nombres.push("mob/spider.png");
         }
-        // 0.30-s suma la oveja y su lana despues de la arana, para que los
-        // desplazamientos de piel de los demas tipos no cambien.
-        if es_030_s(version) {
+        // La oveja y su lana van al final. 0.30-s y las creativas 0.28-0.30
+        // las usan; antes la tira se quedaba en cinco pieles y la oveja
+        // muestreaba fuera de rango (piel de Steve/cerdo).
+        if es_030_s(version) || es_tardia(version) {
             nombres.push("mob/sheep.png");
             nombres.push("mob/sheep_fur.png");
         }
@@ -6735,7 +6824,7 @@ impl ApplicationHandler for App {
                     i += 1;
                     continue;
                 }
-                if es_supervivencia(self.version) {
+                if es_supervivencia(self.version) || es_tardia(self.version) {
                     // Mob.tick + BasicAI: agua/lava por la caja encogida y
                     // agua en la cara con el bloque a `y + 0.12` del jar.
                     let bb = self.zombis[i].e.bb;
@@ -6772,6 +6861,8 @@ impl ApplicationHandler for App {
                         let tdist2 = tdx * tdx + tdy * tdy + tdz * tdz;
                         let (pdx, pdy, pdz) = (px - mx, py - my, pz - (mz + off));
                         let pdist2 = pdx * pdx + pdy * pdy + pdz * pdz;
+                        // 0.24 mide la deteccion solo en horizontal (mob/a/c.a).
+                        let pdist_h2 = pdx * pdx + pdy * pdy;
                         // attack(): level.clip entre los dos cuerpos.
                         let vision =
                             self.hay_linea_de_vista(mx, my, mz + off, tx, ty, tz + toff);
@@ -6784,7 +6875,11 @@ impl ApplicationHandler for App {
                             // BasicAI.tick: a los 600 ticks sin accion, uno de
                             // cada 800 lo retira si el jugador esta a mas de 32
                             // bloques; si esta cerca, reinicia el contador.
-                            if z.no_action_time > 600 && randf() * 800.0 < 1.0 {
+                            // La 0.24 no tiene este despawn.
+                            if !es_024(self.version)
+                                && z.no_action_time > 600
+                                && randf() * 800.0 < 1.0
+                            {
                                 if pdist2 < 1024.0 {
                                     z.no_action_time = 0;
                                 } else {
@@ -6847,7 +6942,9 @@ impl ApplicationHandler for App {
                                     // yRot += yRotA (el port guarda -yRot en rot).
                                     z.rot -= z.yrot_a.to_radians();
                                     z.x_rot = z.default_look_angle;
-                                    if z.atacando {
+                                    // 0.24 no persigue: su AI solo gira y
+                                    // golpea al jugador si ya esta cerca.
+                                    if z.atacando && !es_024(self.version) {
                                         z.yya = z.run_speed;
                                         z.jumping = randf() < 0.04;
                                     }
@@ -6865,20 +6962,29 @@ impl ApplicationHandler for App {
                                     // 16 bloques y suelta a mas de 32 con 1%.
                                     // 0.24: mob/a/c.a(entity) engancha a 8
                                     // bloques (f2*f2 < 64); 0.25 sube a 16.
-                                    let radio = if es_024(self.version) {
-                                        64.0
-                                    } else {
-                                        256.0
-                                    };
-                                    if !z.atacando && pdist2 < radio {
+                                    // 0.25+: engancha a menos de 16 bloques
+                                    // (3D) y suelta a mas de 32 con 1%.
+                                    // 0.24: solo a menos de 8 bloques en
+                                    // horizontal y no suelta el objetivo.
+                                    if !z.atacando
+                                        && if es_024(self.version) {
+                                            pdist_h2 < 64.0
+                                        } else {
+                                            pdist2 < 256.0
+                                        }
+                                    {
                                         z.atacando = true;
                                     }
-                                    if z.atacando && tdist2 > 1024.0 && randf() < 0.01 {
+                                    if !es_024(self.version)
+                                        && z.atacando
+                                        && tdist2 > 1024.0
+                                        && randf() < 0.01
+                                    {
                                         z.atacando = false;
                                         z.objetivo = None;
                                         obj_idx = None;
                                     }
-                                    if z.atacando {
+                                    if z.atacando && (!es_024(self.version) || pdist_h2 < 64.0) {
                                         let dist = tdist2.sqrt();
                                         // yRot = atan2(dz,dx) - 90 y
                                         // xRot = -atan2(dy, dist3D). En el port
@@ -6890,10 +6996,15 @@ impl ApplicationHandler for App {
                                         if dist < 2.0 && z.attack_delay == 0 && vision {
                                             z.attack_time = 5;
                                             z.attack_delay = 10 + (randf() * 20.0) as i32;
-                                            golpe = Some(
+                                            golpe = Some(if es_024(self.version) {
+                                                // mob/a/c.b: nextInt(4)+nextInt(4)+1.
+                                                (randf() * 4.0) as i32
+                                                    + (randf() * 4.0) as i32
+                                                    + 1
+                                            } else {
                                                 (((randf() + randf()) / 2.0) * z.damage as f32
-                                                    + 1.0) as i32,
-                                            );
+                                                    + 1.0) as i32
+                                            });
                                         }
                                     }
                                     // Skeleton$1.tick: flecha cada 30 ticks.
@@ -6922,7 +7033,8 @@ impl ApplicationHandler for App {
                                     // BasicAttackAI.hurt: si el agresor es de
                                     // otra clase pasa a ser el objetivo (los
                                     // esqueletos no se pelean entre si).
-                                    if tipo_at != tipo_vic
+                                    if !es_024(self.version)
+                                        && tipo_at != tipo_vic
                                         && !matches!(tipo_vic, TipoMob::Cerdo | TipoMob::Oveja)
                                     {
                                         self.zombis[j].atacando = true;
@@ -6938,16 +7050,16 @@ impl ApplicationHandler for App {
                                     self.zombis[i].no_action_time = 0;
                                 }
                             }
-                            // Creeper$1.attack: ademas del golpe se hace 6 de
-                            // dano a si mismo, empujado lejos de la victima.
-                            if self.zombis[i].tipo == TipoMob::Creeper
-                                && !es_024(self.version)
-                            {
+                            // Creeper$1.attack: ademas del golpe se hace 4 de
+                            // dano en 0.24 y 6 desde 0.25, empujado lejos de
+                            // la victima.
+                            if self.zombis[i].tipo == TipoMob::Creeper {
                                 let (ox, oy) = match obj_idx {
                                     Some(j) => (self.zombis[j].e.x, self.zombis[j].e.y),
                                     None => (self.jugador.x, self.jugador.y),
                                 };
-                                self.zombis[i].hurt(6, Some((ox - mx, oy - my)));
+                                let auto_dano = if es_024(self.version) { 4 } else { 6 };
+                                self.zombis[i].hurt(auto_dano, Some((ox - mx, oy - my)));
                                 if self.zombis[i].salud <= 0 {
                                     // El agresor del autogolpe es la victima.
                                     self.matar_mob(
@@ -6991,10 +7103,12 @@ impl ApplicationHandler for App {
             }
             // Aparicion periodica: cada 4 s un intento, con el tope dentro de
             // `intentar_spawn_mobs`. La foto y el arnes de captura no la usan.
-            if es_030_s(self.version) && std::env::var_os("RD_SMOKE_FOTO").is_none() {
+            if (es_030_s(self.version) || es_030_c(self.version))
+                && std::env::var_os("RD_SMOKE_FOTO").is_none()
+            {
                 self.intentar_spawn_030();
             } else if es_tardia(self.version) && std::env::var_os("RD_SMOKE_FOTO").is_none() {
-                // 0.28-0.30 creativo: solo ovejas.
+                // 0.28/0.29 creativo: solo ovejas.
                 self.intentar_spawn_ovejas();
             } else if es_supervivencia(self.version)
                 && std::env::var_os("RD_SMOKE_FOTO").is_none()
@@ -7356,17 +7470,23 @@ impl ApplicationHandler for App {
         }
         // 0.24/0.25 dibujan el modelo del jar (Mob.render + d/h, d/d, d/c, d/k);
         // las preclasicas conservan la ruta de siempre.
-        let superv = es_supervivencia(self.version);
+        // 0.24-0.30 usan Mob.render; las Classic anteriores conservan la
+        // ruta de `character.a`. La familia creativa tambien necesita el
+        // modelo del jar para la oveja (graze, patas y lana).
+        let superv = es_supervivencia(self.version) || es_tardia(self.version);
         for (i, z) in self.zombis.iter().enumerate() {
             let claro = (smoke && i == 0)
                 || self.nivel.is_lit(z.e.x as i32, z.e.y as i32, z.e.z as i32);
             // `invulnerableTime > invulnerableDuration - 10` del jar: el
-            // destello dura los 10 primeros ticks de los 30 de invulnerabilidad.
-            let destello = superv && z.invulnerable > 20;
+            // destello dura los 10 primeros ticks de invulnerabilidad (30 en
+            // 0.24-0.27 y 20 en 0.28+).
+            let destello = superv && z.invulnerable > z.invulnerable_max - 10;
             let destino = if claro { &mut mv } else { &mut mv_fondo };
-            // 0.27 no hereda el getBrightness del creeper de 0.25; en 0.24 y
-            // 0.25 el pulso va por vertice, como el glColor3f del jar.
-            let pulso = if !es_027_familia(self.version) && z.tipo == TipoMob::Creeper {
+            // Creeper.getBrightness existe en 0.24-0.30 (incluida la 0.27,
+            // que antes se quedaba sin pulso).
+            let pulso = if z.tipo == TipoMob::Creeper
+                && (es_supervivencia(self.version) || es_tardia(self.version))
+            {
                 crate::entity::brillo_creeper(z.salud, z.tick_count as f32 + a)
             } else {
                 1.0
@@ -8282,14 +8402,90 @@ mod tests {
     }
 
     #[test]
+    fn el_creativo_tardio_no_recibe_dano_y_la_030_s_usa_20_ticks() {
+        let mut creativo = App::new("0.28_01", Modo::Clasico);
+        creativo.salud = 20;
+        creativo.invulnerable = 0;
+        creativo.dano_jugador_desde(5, None);
+        assert_eq!(creativo.salud, 20);
+        assert!(creativo.zombis.iter().all(|z| z.creativo));
+        let salud = creativo.zombis[0].salud;
+        creativo.zombis[0].hurt(5, None);
+        assert_eq!(creativo.zombis[0].salud, salud);
+
+        let mut survival = App::new("0.30-s", Modo::Clasico);
+        survival.salud = 20;
+        survival.invulnerable = 0;
+        survival.dano_jugador_desde(5, None);
+        assert_eq!(survival.salud, 15);
+        assert_eq!(survival.invulnerable, 20);
+        assert!(survival.zombis.iter().all(|z| z.invulnerable_max == 20));
+    }
+
+    #[test]
+    fn el_spawner_periodico_nace_en_025() {
+        // 0.24 solo puebla al generar el nivel; su Level.tick no tiene
+        // maybeSpawnMobs. 0.25 si, y con el tope vacio debe crear algun mob.
+        let mut viejo = App::new("0.24_SURVIVAL_TEST", Modo::Clasico);
+        // mob/a/c de 0.24 no tiene runSpeed: todos usan 1.0, y el esqueleto
+        // hereda el defaultLookAngle 30 del zombi.
+        assert!(viejo.zombis.iter().all(|z| (z.run_speed - 1.0).abs() < 1e-6));
+        assert!(viejo
+            .zombis
+            .iter()
+            .filter(|z| z.tipo == TipoMob::Esqueleto)
+            .all(|z| (z.default_look_angle - 30.0).abs() < 1e-6));
+        viejo.zombis.clear();
+        for _ in 0..200 {
+            viejo.intentar_spawn_survival();
+        }
+        assert!(viejo.zombis.is_empty());
+        let mut nuevo = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        nuevo.zombis.clear();
+        // 2000 tiradas: con 16% y 16 intentos por tirada, un fallo aleatorio
+        // es practicamente imposible; el arnes de humo no avanza ticks.
+        for _ in 0..2000 {
+            nuevo.intentar_spawn_survival();
+        }
+        assert!(!nuevo.zombis.is_empty());
+    }
+
+    #[test]
+    fn el_creeper_del_24_explota_al_retirarse() {
+        let mut app = App::new("0.24_SURVIVAL_TEST", Modo::Clasico);
+        app.sonido = false;
+        app.zombis.clear();
+        let (x, y) = (128, 128);
+        let suelo = altura_superficie(&app.nivel, x as f32, y as f32) as i32;
+        let zc = suelo as f32 + 1.0;
+        app.nivel.set(x + 2, y, suelo + 1, tiles::PIEDRA);
+        let mut creeper = Zombie::new_tipo(&app.nivel, x as f32 + 0.5, y as f32 + 0.5, zc, TipoMob::Creeper);
+        creeper.e.set_pos(x as f32 + 0.5, y as f32 + 0.5, zc);
+        app.zombis.push(creeper);
+        // Mob.tick llama a beforeRemove a los 20 ticks; ahi Creeper$a explota.
+        app.before_remove(0);
+        assert_eq!(app.nivel.get(x + 2, y, suelo + 1), tiles::AIRE);
+    }
+
+    #[test]
+    fn las_classic_015_no_heredan_los_diez_zombis_de_rubydung() {
+        // El jar de 0.15 solo crea un zombi al pulsar G; RubyDung es el que
+        // arranca con diez. RD_ZOMBIS_CERCA conserva la foto antigua.
+        let app = App::new("c0.0.15a", Modo::Clasico);
+        assert!(app.zombis.is_empty());
+    }
+
+    #[test]
     fn la_arana_del_27_usa_el_modelo_y_la_caja_del_jar() {
         let mut app = App::new("0.27_SURVIVAL_TEST", Modo::Clasico);
         app.zombis.clear();
         let arana = Zombie::new_tipo(&app.nivel, 0.0, 0.0, 0.0, TipoMob::Arana);
         app.zombis.push(arana);
         let arana = &app.zombis[0];
-        // d/j: ocho patas de 16x2x2, cabeza 8x8x8 y cuerpo 10x8x12.
+        // d/j: ocho patas de 16x2x2, cabeza 8x8x8, torax 6x6x6 y abdomen
+        // 10x8x12.
         assert_eq!(arana.extra.len(), 8);
+        assert!(arana.torax.is_some());
         assert_eq!((arana.e.ancho, arana.e.alto), (1.4, 0.9));
         assert!((arana.e.height_offset - 0.72).abs() < 1e-6);
         assert!((arana.piel - 320.0).abs() < 1e-6);
@@ -8450,10 +8646,14 @@ mod tests {
         let i = 0usize;
         app.golpear_mob(i);
         assert!(app.puntuacion >= 100);
-        // Mob.die solo da el premio; el esqueleto suelta 4-9 flechas cuando se
-        // retira 20 ticks despues (Skeleton$1.beforeRemove).
+        // Mob.die solo da el premio; el esqueleto suelta 4-9 flechas al mundo
+        // cuando se retira 20 ticks despues (Skeleton$1.beforeRemove). No van
+        // directas al inventario: Arrow.playerTouch las suma al recogerlas.
+        let antes_part = app.particulas.len();
         app.before_remove(i);
-        assert!(app.flechas >= antes + 4 && app.flechas <= antes + 9);
+        assert_eq!(app.flechas, antes);
+        let nuevas = app.particulas.len() - antes_part;
+        assert!((4..=9).contains(&nuevas), "flechas={nuevas}");
     }
 
     #[test]
@@ -9537,7 +9737,9 @@ mod tests_tardia {
         assert_eq!(app.hotbar, hotbar_tardia());
         assert_eq!(app.inventario_ids, paleta_tardia());
         assert_eq!(app.pintura, tiles::PIEDRA);
-        assert!(app.zombis.is_empty());
+        // Level.a de 0.28 llama a su spawner inicial; su unico tipo es oveja.
+        assert!(!app.zombis.is_empty());
+        assert!(app.zombis.iter().all(|z| z.tipo == TipoMob::Oveja));
         assert!(app.items.is_empty());
     }
 
@@ -9664,6 +9866,8 @@ mod tests_tardia {
         assert_eq!(app.zombis[0].salud, 20, "esquilar no hace dano");
         assert!((1..=3).contains(&app.items.len()));
         assert!(app.items.iter().all(|i| i.recurso == tiles::TELA_BLANCA));
+        // Sheep.hurt usa `this.y` (pies + 1.72), no los pies.
+        assert!((app.items[0].z - (pz + 1.72)).abs() < 1e-5);
 
         // Sin lana, el siguiente golpe si hace los 4 de dano del jugador.
         app.golpear_mob(0);

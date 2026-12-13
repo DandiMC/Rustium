@@ -388,6 +388,9 @@ pub struct Zombie {
     pub disparo_t: f32,
     // Piezas extra para los modelos de creeper y cerdo (patas).
     pub extra: Vec<Cube>,
+    /// Torax de 6x6x6 de la arana (`d/j` de 0.27, `a/m` de 0.28): va entre
+    /// la cabeza y el abdomen y no lleva rotacion propia.
+    pub torax: Option<Cube>,
     pub head: Cube,
     pub body: Cube,
     pub arm0: Cube,
@@ -452,8 +455,13 @@ pub struct Zombie {
     pub default_look_angle: f32,
     /// awardKillScore ya entregado (Mob.die se llama una sola vez).
     pub premiado: bool,
-    /// invulnerableTime del Mob.hurt del jar (30 ticks).
+    /// invulnerableTime del Mob.hurt del jar. 30 ticks en 0.24-0.27 y 20 en
+    /// 0.28+ (Mob.invulnerableDuration).
     pub invulnerable: i32,
+    /// invulnerableDuration de esta build (30 o 20).
+    pub invulnerable_max: i32,
+    /// level.creativeMode del jar: Mob.hurt y Player.hurt no hacen nada.
+    pub creativo: bool,
     /// lastHealth del jar: salud antes del primer golpe de la racha. Durante
     /// la invulnerabilidad, un golpe mayor sigue quitando vida desde aqui.
     pub last_health: i32,
@@ -508,6 +516,7 @@ impl Zombie {
             golpe_t: 0.0,
             disparo_t: 1.0,
             extra: Vec::new(),
+            torax: None,
             head,
             body,
             arm0,
@@ -556,6 +565,8 @@ impl Zombie {
             default_look_angle: 0.0,
             premiado: false,
             invulnerable: 0,
+            invulnerable_max: 30,
+            creativo: false,
             last_health: 0,
             air_supply: 300,
             id: SIGUIENTE_MOB.fetch_add(1, Ordering::Relaxed),
@@ -613,6 +624,7 @@ impl Zombie {
         };
         z.piel_fur = if tipo == TipoMob::Oveja { 448.0 } else { 0.0 };
         z.extra.clear();
+        z.torax = None;
         match tipo {
             TipoMob::Zombi => {}
             TipoMob::Esqueleto => {
@@ -669,12 +681,15 @@ impl Zombie {
                 // -1..15; las cuatro parejas van en z 2, 1, 0 y -1.
                 z.head = caja(-4.0, -4.0, -8.0, 8, 8, 8, 32.0, 4.0);
                 z.head.set_pos(0.0, 0.0, -3.0);
-                z.body = caja(-5.0, -4.0, -6.0, 10, 8, 12, 0.0, 0.0);
-                z.body.set_pos(0.0, 0.0, 9.0);
                 z.arm0.visible = false;
                 z.arm1.visible = false;
                 z.leg0.visible = false;
                 z.leg1.visible = false;
+                // d/j: el torax de 6x6x6 va en el origen y el abdomen de
+                // 10x8x12 en (0,0,9), con su UV en (0,12).
+                z.torax = Some(caja(-3.0, -3.0, -3.0, 6, 6, 6, 0.0, 0.0));
+                z.body = caja(-5.0, -4.0, -6.0, 10, 8, 12, 0.0, 12.0);
+                z.body.set_pos(0.0, 0.0, 9.0);
                 for (x, zz) in [
                     (-4.0, 2.0),
                     (4.0, 2.0),
@@ -778,17 +793,17 @@ impl Zombie {
     /// hurtTime 10 y empuje de 0.4 alejando al mob de quien le pega (el salto
     /// va limitado a 0.4).
     pub fn hurt(&mut self, n: i32, desde: Option<(f32, f32)>) {
-        if self.salud <= 0 {
+        if self.salud <= 0 || self.creativo {
             return;
         }
-        if self.invulnerable as f32 > 30.0 / 2.0 {
+        if self.invulnerable as f32 > self.invulnerable_max as f32 / 2.0 {
             if self.last_health - n >= self.salud {
                 return;
             }
             self.salud = self.last_health - n;
         } else {
             self.last_health = self.salud;
-            self.invulnerable = 30;
+            self.invulnerable = self.invulnerable_max;
             self.salud -= n;
             self.hurt_time = 10;
         }
@@ -1068,7 +1083,10 @@ impl Zombie {
                 v.push((&self.head, cabeza));
                 v.push((&self.body, (0.0, 0.0, 0.0)));
                 for (i, pata) in self.extra.iter().enumerate() {
-                    let fase = if i < 2 { 0.0 } else { pi };
+                    // d/c: delante-izquierda y atras-derecha en fase; las
+                    // otras dos al contrario. Antes las dos delanteras iban
+                    // juntas y el creeper parecia saltar.
+                    let fase = if i == 0 || i == 3 { 0.0 } else { pi };
                     v.push((pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0)));
                 }
             }
@@ -1083,13 +1101,18 @@ impl Zombie {
             }
             TipoMob::Arana => {
                 // d/j: la cabeza y el cuerpo giran como en Mob.render y las
-                // ocho patas llevan su balanceo propio. El jar guarda estas
-                // rotaciones en radianes; aqui se pasan ya en grados.
+                // ocho patas llevan su balanceo propio. El jar usa el doble
+                // de frecuencia para el giro horizontal y la frecuencia
+                // normal para el vertical.
                 v.push((&self.head, cabeza));
                 v.push((&self.body, (90.0, 0.0, 0.0)));
+                if let Some(t) = &self.torax {
+                    v.push((t, (0.0, 0.0, 0.0)));
+                }
                 let base_y = [90.0f32, -90.0, 22.5, -22.5, -22.5, 22.5, -90.0, 90.0];
                 let base_z = [-45.0f32, 45.0, -33.3, 33.3, -33.3, 33.3, -45.0, 45.0];
                 let a = anim * 0.6662 * 2.0;
+                let b = anim * 0.6662;
                 let gira = |fase: f32| -fase.cos() * 0.4 * run;
                 let sube = |fase: f32| fase.sin().abs() * 0.4 * run;
                 let dy = [
@@ -1103,14 +1126,14 @@ impl Zombie {
                     -gira(a + 3.0 * pi / 2.0),
                 ];
                 let dz = [
-                    sube(a),
-                    -sube(a),
-                    sube(a + pi),
-                    -sube(a + pi),
-                    sube(a + pi / 2.0),
-                    -sube(a + pi / 2.0),
-                    sube(a + 3.0 * pi / 2.0),
-                    -sube(a + 3.0 * pi / 2.0),
+                    sube(b),
+                    -sube(b),
+                    sube(b + pi),
+                    -sube(b + pi),
+                    sube(b + pi / 2.0),
+                    -sube(b + pi / 2.0),
+                    sube(b + 3.0 * pi / 2.0),
+                    -sube(b + 3.0 * pi / 2.0),
                 ];
                 for (i, pata) in self.extra.iter().enumerate() {
                     v.push((pata, (0.0, base_y[i] + dy[i], base_z[i] + dz[i])));
