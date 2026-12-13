@@ -2389,9 +2389,12 @@ impl App {
         if std::env::var_os("RD_SMOKE_FLECHAS").is_some() {
             app.zombis.clear();
             let (px, py) = (app.jugador.x, app.jugador.y);
-            let s = altura_superficie(&app.nivel, px, py - 4.0) as f32 + 0.1;
-            let mut z = Zombie::new_tipo(&app.nivel, px, py - 4.0, s, TipoMob::Esqueleto);
-            z.e.set_pos(px, py - 4.0, s);
+            // Mirar abajo y tener el esqueleto cerca para ver las flechas
+            // sobre la hierba en la captura del arnes.
+            app.jugador.x_rot = -35.0;
+            let s = altura_superficie(&app.nivel, px, py - 2.0) as f32 + 0.1;
+            let mut z = Zombie::new_tipo(&app.nivel, px, py - 2.0, s, TipoMob::Esqueleto);
+            z.e.set_pos(px, py - 2.0, s);
             app.zombis.push(z);
             app.before_remove(0);
             app.zombis.clear();
@@ -4319,7 +4322,10 @@ impl App {
                     self.particulas.push(Particula::nueva_flecha(
                         mx,
                         my,
-                        mz - 0.2,
+                        // El jar usa y - 0.2 con y en el centro del esqueleto
+                        // (1.8 de alto). El port guarda los pies en mz, asi
+                        // que el centro es mz + 0.7.
+                        mz + 0.7,
                         sy * cp * 0.4,
                         cy * cp * 0.4,
                         -sp * 0.4,
