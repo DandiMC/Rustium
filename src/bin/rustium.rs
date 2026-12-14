@@ -1492,6 +1492,8 @@ struct UiTexts {
     measure_fps: &'static str,
     bench_running: &'static str,
     bench_java_wait: &'static str,
+    bench_missing: &'static str,
+    bench_locked: &'static str,
 }
 
 /// The profile dialog and the skin picker. Kept apart from `UiTexts` because
@@ -2954,6 +2956,8 @@ fn ui_texts(l: Lang) -> UiTexts {
             measure_fps: "Measure FPS",
             bench_running: "Measuring... {step}/{total}",
             bench_java_wait: "Measuring Java...",
+            bench_missing: "Cannot find the {version} executable ({name}). Install that build or pick another one in the selector.",
+            bench_locked: "This build has no FPS counter to measure. Pick another one; rd-132211 does work.",
         },
         Lang::Es => UiTexts {
             sidebar_instances: "INSTANCIAS",
@@ -3034,6 +3038,8 @@ fn ui_texts(l: Lang) -> UiTexts {
             measure_fps: "Medir FPS",
             bench_running: "Midiendo... {step}/{total}",
             bench_java_wait: "Midiendo Java...",
+            bench_missing: "No encuentro el ejecutable de {version} ({name}). Instala esa build o elige otra en el selector.",
+            bench_locked: "Esta build no tiene contador de FPS que medir. Elige otra; la rd-132211 sí funciona.",
         },
         Lang::Pt => UiTexts {
             sidebar_instances: "INSTÂNCIAS",
@@ -3114,6 +3120,8 @@ fn ui_texts(l: Lang) -> UiTexts {
             measure_fps: "Medir FPS",
             bench_running: "A medir... {step}/{total}",
             bench_java_wait: "A medir Java...",
+            bench_missing: "Não encontro o executável de {version} ({name}). Instala essa build ou escolhe outra no seletor.",
+            bench_locked: "Esta build não tem contador de FPS para medir. Escolhe outra; a rd-132211 funciona.",
         },
         Lang::Fr => UiTexts {
             sidebar_instances: "INSTANCES",
@@ -3194,6 +3202,8 @@ fn ui_texts(l: Lang) -> UiTexts {
             measure_fps: "Mesurer les FPS",
             bench_running: "Mesure... {step}/{total}",
             bench_java_wait: "Mesure de Java...",
+            bench_missing: "Impossible de trouver l'exécutable de {version} ({name}). Installe cette build ou choisis-en une autre dans le sélecteur.",
+            bench_locked: "Cette build n'a pas de compteur FPS à mesurer. Choisis-en une autre ; rd-132211 fonctionne.",
         },
         Lang::De => UiTexts {
             sidebar_instances: "INSTANZEN",
@@ -3274,6 +3284,8 @@ fn ui_texts(l: Lang) -> UiTexts {
             measure_fps: "FPS messen",
             bench_running: "Messung... {step}/{total}",
             bench_java_wait: "Java wird gemessen...",
+            bench_missing: "Die ausführbare Datei von {version} ({name}) fehlt. Installiere diesen Build oder wähle einen anderen im Selektor.",
+            bench_locked: "Dieser Build hat keinen FPS-Zähler zum Messen. Wähle einen anderen; rd-132211 funktioniert.",
         },
     }
 }
@@ -3321,6 +3333,89 @@ fn data_dir() -> Option<PathBuf> {
 
 fn config_path() -> Option<PathBuf> {
     Some(data_dir()?.join("config.txt"))
+}
+
+/// Pistas del evento escondido. Solo viven en el launcher: no se publican en
+/// notas, README ni releases.
+const PISTAS_EVENTO: [&str; 5] = [
+    "Cuando el cielo cambie de color, el evento ya estará en marcha.",
+    "No mires el reloj: mira el mundo. La señal llegará desde arriba.",
+    "Hay algo escondido donde el mundo se termina.",
+    "Los que cuentan hasta el final ven lo que otros no ven.",
+    "La próxima vez que abras el juego, mira al horizonte.",
+];
+
+/// `egg_clics`, `egg_pista` (la siguiente que toca) y `egg_ultima` (la que se
+/// mostró por última vez). Las tres son opcionales en config.txt.
+fn parse_egg(txt: &str) -> (u32, usize, Option<usize>) {
+    let mut clics = 0;
+    let mut pista = 0;
+    let mut ultima = None;
+    for linea in txt.lines() {
+        let linea = linea.trim();
+        if let Some(v) = linea.strip_prefix("egg_clics=") {
+            clics = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = linea.strip_prefix("egg_pista=") {
+            pista = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = linea.strip_prefix("egg_ultima=") {
+            ultima = v.trim().parse::<usize>().ok();
+        }
+    }
+    let n = PISTAS_EVENTO.len();
+    (clics, pista % n, ultima.filter(|i| *i < n))
+}
+
+fn egg_a_texto(
+    previo: &str,
+    clics: u32,
+    pista: usize,
+    ultima: Option<usize>,
+) -> String {
+    let mut lineas: Vec<String> = previo.lines().map(str::to_string).collect();
+    lineas.retain(|linea| {
+        let clave = linea.trim_start().split('=').next().unwrap_or("");
+        clave != "egg_clics" && clave != "egg_pista" && clave != "egg_ultima"
+    });
+    let n = PISTAS_EVENTO.len();
+    lineas.push(format!("egg_clics={clics}"));
+    lineas.push(format!("egg_pista={}", pista % n));
+    if let Some(i) = ultima {
+        lineas.push(format!("egg_ultima={}", i % n));
+    }
+    lineas.join("\n") + "\n"
+}
+
+fn cargar_egg() -> (u32, usize, Option<usize>) {
+    config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| parse_egg(&t))
+        .unwrap_or((0, 0, None))
+}
+
+fn guardar_egg(clics: u32, pista: usize, ultima: Option<usize>) {
+    let Some(p) = config_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let previo = std::fs::read_to_string(&p).unwrap_or_default();
+    escribir_atomico(&p, &egg_a_texto(&previo, clics, pista, ultima));
+}
+
+/// Un clic en el botón raro: cuenta hasta 255 y entonces enseña la siguiente
+/// pista. Devuelve el estado nuevo y la pista, si toca.
+fn egg_clic(
+    clics: u32,
+    pista: usize,
+    ultima: Option<usize>,
+) -> (u32, usize, Option<usize>, Option<&'static str>) {
+    let siguientes = clics.saturating_add(1);
+    let n = PISTAS_EVENTO.len();
+    if siguientes < 255 {
+        (siguientes, pista % n, ultima, None)
+    } else {
+        let i = pista % n;
+        (0, (i + 1) % n, Some(i), Some(PISTAS_EVENTO[i]))
+    }
 }
 
 fn saved_lang() -> Option<Lang> {
@@ -6208,6 +6303,25 @@ mod ui {
 
     const BENCH_STEPS: usize = 5;
 
+    /// The build the performance button measures: the one the picker shows.
+    pub(crate) fn bench_game(
+        instances: &[Instance],
+        sel: usize,
+        fallback: GameVersion,
+    ) -> GameVersion {
+        instances
+            .get(sel)
+            .map(|inst| inst.game)
+            .unwrap_or(fallback)
+    }
+
+    /// The benchmark reads `BENCH step=...` lines from rd-132211 or the legacy
+    /// engine's `FPS n` log. The first tech test and rd-132328 have no counter
+    /// to read, so the button says so instead of waiting for data forever.
+    pub(crate) fn bench_measurable(game: GameVersion) -> bool {
+        !matches!(game, GameVersion::Rd131655 | GameVersion::Rd132328)
+    }
+
     /// "Size in the launcher's own words": MB from one up, kB below that, so a small
     /// test installer never reads "0 MB".
     fn size_text(bytes: u64) -> String {
@@ -7912,6 +8026,8 @@ mod ui {
         bench: Option<BenchRun>,
         bench_fps: Option<u32>,
         bench_java: Option<u32>,
+        /// Why the last measurement could not start, shown under the button.
+        bench_err: Option<String>,
         /// One flag per `GameVersion::ALL`, filled once so the rail can draw its
         /// ready/replacement dots without decoding five jars every frame.
         version_ready: Vec<bool>,
@@ -7931,6 +8047,16 @@ mod ui {
         rel_rx: Option<Receiver<Vec<ReleaseCard>>>,
         /// Si el desplegable de perfil de la barra inferior esta abierto.
         profile_menu: bool,
+        /// Panel oculto de multijugador: cinco clics en el logo lo abren.
+        show_multi: bool,
+        /// Clics seguidos en el logo, para la ruta secreta.
+        logo_clics: u8,
+        /// Easter egg: clics acumulados, siguiente pista, ultima mostrada y su
+        /// texto, que se queda a la vista mientras el panel este abierto.
+        egg_clics: u32,
+        egg_pista: usize,
+        egg_ultima: Option<usize>,
+        egg_hint: Option<&'static str>,
         show_new: bool,
         skins: SkinStore,
         skin_add: Option<SkinAddDraft>,
@@ -8017,6 +8143,7 @@ mod ui {
             let status = det.summary(&t);
             let path = det.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
             let which = std::env::var("RUSTIUM_PANEL").unwrap_or_default();
+            let (egg_clics, egg_pista, egg_ultima) = cargar_egg();
             let show = match which.as_str() {
                 "how" | "instalar" => Some(t.how_text),
                 "legal" => Some(t.legal),
@@ -8185,6 +8312,7 @@ mod ui {
                 bench: None,
                 bench_fps: None,
                 bench_java: None,
+                bench_err: None,
                 version_ready,
                 instances,
                 sel,
@@ -8203,6 +8331,14 @@ mod ui {
                 releases: Vec::new(),
                 rel_rx: Some(rrx),
                 profile_menu: false,
+                // `RUSTIUM_PANEL=multi` abre el panel oculto para las capturas
+                // del arnes; la ruta normal son cinco clics en el logo.
+                show_multi: which == "multi",
+                logo_clics: 0,
+                egg_clics,
+                egg_pista,
+                egg_ultima,
+                egg_hint: egg_ultima.map(|i| PISTAS_EVENTO[i]),
                 show_new: matches!(std::env::var("RUSTIUM_PANTALLA").as_deref(), Ok("alta")),
                 skins,
                 skin_add: None,
@@ -8666,6 +8802,7 @@ mod ui {
         fn select_instance(&mut self, i: usize) {
             let Some(inst) = self.instances.get(i) else { return };
             self.sel = i;
+            self.bench_err = None;
             self.opts.game = inst.game;
             self.game_dir = instance_dir(inst);
             save_config(self.lang, inst.game, &inst.id);
@@ -9223,6 +9360,98 @@ mod ui {
             }
         }
 
+        /// Panel oculto de multijugador. No tiene entrada en el rail: se abre
+        /// con cinco clics en el logo, o con `RUSTIUM_PANEL=multi` para las
+        /// capturas. El boton `?????` de la esquina es el easter egg.
+        fn multi_panel(&mut self, ctx: &egui::Context) {
+            if !self.show_multi {
+                return;
+            }
+            let mut abierto = true;
+            egui::Window::new("Multijugador")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-24.0, -24.0))
+                .open(&mut abierto)
+                .show(ctx, |ui| {
+                    ui.set_width(360.0);
+                    ui.set_min_height(176.0);
+                    ui.label(
+                        RichText::new("Buscar partidas en tu red")
+                            .size(13.0)
+                            .color(TEXT),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(false, egui::Button::new("Buscar"));
+                        ui.label(RichText::new("0 partidas").size(11.5).color(MUTED));
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("No hay servidores disponibles en esta versión.")
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                    if let Some(pista) = self.egg_hint {
+                        ui.add_space(10.0);
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgba_unmultiplied(255, 61, 146, 20))
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(255, 61, 146, 70),
+                            ))
+                            .corner_radius(8)
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(pista)
+                                        .size(11.5)
+                                        .color(AMBER)
+                                        .italics(),
+                                );
+                            });
+                    }
+                    ui.add_space(18.0);
+                    // El boton raro: texto menudo y apagado, sin marco. No
+                    // parece un boton, y no lo es hasta que se pulsa 255 veces.
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::BOTTOM),
+                        |ui| {
+                            // Hitbox algo mayor que el texto para que el clic
+                            // no dependa de acertar una letra de 8 puntos.
+                            let (rect, r) = ui.allocate_exact_size(
+                                egui::vec2(48.0, 14.0),
+                                egui::Sense::click(),
+                            );
+                            ui.painter().text(
+                                rect.right_center(),
+                                egui::Align2::RIGHT_CENTER,
+                                "?????",
+                                egui::FontId::proportional(8.5),
+                                Color32::from_rgb(126, 112, 126),
+                            );
+                            if r.clicked() {
+                                let (clics, pista, ultima, nueva) = egg_clic(
+                                    self.egg_clics,
+                                    self.egg_pista,
+                                    self.egg_ultima,
+                                );
+                                self.egg_clics = clics;
+                                self.egg_pista = pista;
+                                self.egg_ultima = ultima;
+                                if let Some(nueva) = nueva {
+                                    self.egg_hint = Some(nueva);
+                                }
+                                guardar_egg(self.egg_clics, self.egg_pista, self.egg_ultima);
+                            }
+                        },
+                    );
+                });
+            if !abierto {
+                self.show_multi = false;
+            }
+        }
+
         /// Lee `perfil.png` de la carpeta de datos la primera vez que hay un
         /// contexto de egui, y cuando el usuario elige otra foto.
         fn recargar_foto(&mut self, ctx: &egui::Context) {
@@ -9761,6 +9990,7 @@ mod ui {
                 self.instances[self.sel] = inst;
                 save_instances(&self.instances);
                 if version_changed {
+                    self.bench_err = None;
                     self.opts.game = self.instances[self.sel].game;
                     save_config(
                         self.lang,
@@ -9992,45 +10222,132 @@ mod ui {
             }
         }
 
-        /// Runs the port at four angles and keeps the average frame rate.
+        /// Runs the selected build at four angles and keeps the average frame rate.
         fn start_bench(&mut self) {
             let t = texts(self.lang);
-            // The benchmark measures the rd-132211 port against the Java original,
-            // so it always starts that build, whatever the picker says.
-            let Ok(exe) = find_game(&t, GameVersion::Rd132211) else { return };
+            // The measurement follows the picker: it runs the build of the
+            // selected instance, not a fixed one.
+            let game = bench_game(&self.instances, self.sel, self.opts.game);
+            if !bench_measurable(game) {
+                self.bench = None;
+                self.bench_err = Some(fill(
+                    &ui_texts(self.lang).bench_locked,
+                    "{version}",
+                    game.id(),
+                ));
+                return;
+            }
+            let exe = match find_game(&t, game) {
+                Ok(exe) => exe,
+                Err(_) => {
+                    // A missing build is said out loud; the button must never
+                    // do nothing without an answer.
+                    self.bench = None;
+                    self.bench_err = Some(fill(
+                        &fill(
+                            &ui_texts(self.lang).bench_missing,
+                            "{version}",
+                            game.id(),
+                        ),
+                        "{name}",
+                        game.exe(),
+                    ));
+                    return;
+                }
+            };
+            self.bench_err = None;
             let (tx, rx) = channel();
             self.bench = Some(BenchRun { rx, fps: Vec::new(), rust_done: false });
             self.bench_fps = None;
             self.bench_java = None;
             std::thread::spawn(move || {
                 use std::io::BufRead;
+                // A fresh folder per run: the benchmark must not read or write
+                // the player's world, and both engines start from the same spot.
+                let bench_dir = data_dir().map(|d| {
+                    d.join("bench").join(format!("rust-{}", game.id()))
+                });
+                if let Some(dir) = &bench_dir {
+                    let _ = std::fs::remove_dir_all(dir);
+                    let _ = std::fs::create_dir_all(dir);
+                }
                 // The port goes first so the progress bar starts moving right
                 // away; the Java original follows and both keep the same spot.
-                let child = std::process::Command::new(&exe)
-                    .env("RD_BENCH", "1")
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.env("RD_BENCH", "1")
+                    // rd-132211 prints the five BENCH lines by itself. The
+                    // legacy engine prints `FPS n` every half second, and the
+                    // thread turns five of those into the same progress lines.
+                    .env("RD_LOG_FPS", "1")
                     // Same fraction the agent hands the original, so both spawn on
                     // the same block looking the same way.
                     .env("RD_SPAWN", BENCH_SPAWN.to_string())
                     .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
-                let Ok(mut child) = child else {
+                    .stderr(std::process::Stdio::null());
+                if let Some(dir) = &bench_dir {
+                    cmd.current_dir(dir);
+                }
+                let Ok(mut child) = cmd.spawn() else {
                     let _ = tx.send("RUST DONE".to_string());
                     let _ = tx.send("END".to_string());
                     return;
                 };
+                // The game window must be in front: behind the launcher it
+                // receives no redraws and the measurement reads near zero.
+                #[cfg(windows)]
+                {
+                    let pid = child.id();
+                    let until = std::time::Instant::now()
+                        + std::time::Duration::from_secs(8);
+                    while std::time::Instant::now() < until {
+                        if enfocar_ventana(pid) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                }
+                let mut medidas = 0u32;
                 if let Some(out) = child.stdout.take() {
                     let lines = std::io::BufReader::new(out).lines().map_while(Result::ok);
                     for line in lines {
-                        let _ = tx.send(line);
+                        let mut fps = None;
+                        if line.starts_with("BENCH step=") {
+                            fps = line
+                                .split("fps=")
+                                .nth(1)
+                                .and_then(|v| v.trim().parse::<u32>().ok());
+                            let _ = tx.send(line);
+                        } else if let Some(rest) = line.strip_prefix("FPS ") {
+                            fps = rest
+                                .split_whitespace()
+                                .next()
+                                .and_then(|v| v.parse::<u32>().ok());
+                            if let Some(v) = fps {
+                                let _ = tx.send(format!("BENCH step={medidas} fps={v}"));
+                            }
+                        }
+                        if fps.is_some() {
+                            medidas += 1;
+                            if medidas >= BENCH_STEPS as u32 {
+                                // The legacy engine does not stop by itself.
+                                let _ = child.kill();
+                                break;
+                            }
+                        }
                     }
                 }
                 let _ = child.wait();
+                if let Some(dir) = &bench_dir {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
                 let _ = tx.send("RUST DONE".to_string());
-                // Then the player's own Java copy, measured on its own so the
-                // two numbers are not distorted by sharing the GPU.
-                if let Some(fps) = measure_java() {
-                    let _ = tx.send(format!("JAVA {fps}"));
+                // The Java original of the benchmark is rd-132211. Only compare
+                // against it when that is the build being measured: another
+                // build would make the two numbers incomparable.
+                if game == GameVersion::Rd132211 {
+                    if let Some(fps) = measure_java() {
+                        let _ = tx.send(format!("JAVA {fps}"));
+                    }
                 }
                 let _ = tx.send("END".to_string());
             });
@@ -10050,7 +10367,24 @@ mod ui {
                 ui.add_space(16.0);
                 brand_mark(ui, 22.0);
                 ui.add_space(8.0);
-                pixel_text(ui, "RUSTIUM", 14.0, Color32::from_rgb(250, 244, 250));
+                // Ruta secreta del panel oculto: cinco clics en el wordmark.
+                // Es un `Label` con sentido de clic para que egui lo trate
+                // como un widget mas y no se pierda ningun clic.
+                let logo = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("RUSTIUM")
+                            .font(pixel(ui.ctx(), 14.0))
+                            .color(Color32::from_rgb(250, 244, 250)),
+                    )
+                    .sense(egui::Sense::click()),
+                );
+                if logo.clicked() {
+                    self.logo_clics = self.logo_clics.saturating_add(1);
+                    if self.logo_clics >= 5 {
+                        self.logo_clics = 0;
+                        self.show_multi = true;
+                    }
+                }
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(format!("v{VERSION}")).size(9.5).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -11586,25 +11920,44 @@ mod ui {
                                                 },
                                             );
                                         });
+                                        if let Some(err) = &self.bench_err {
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                RichText::new(err).size(11.0).color(AMBER),
+                                            );
+                                        }
                                         ui.add_space(10.0);
-                                        let meter_w =
-                                            ((ui.available_width() - 18.0) * 0.5).max(90.0);
-                                        let scale = self
-                                            .bench_java
+                                        // Java only makes sense against its own
+                                        // rd-132211 original; another build gets
+                                        // the width for its own number.
+                                        let compare_java = game == GameVersion::Rd132211;
+                                        let meter_w = if compare_java {
+                                            ((ui.available_width() - 18.0) * 0.5).max(90.0)
+                                        } else {
+                                            ui.available_width()
+                                        };
+                                        let java_fps = if compare_java {
+                                            self.bench_java
+                                        } else {
+                                            None
+                                        };
+                                        let scale = java_fps
                                             .max(self.bench_fps)
                                             .unwrap_or(0)
                                             .div_ceil(50)
                                             * 50;
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 18.0;
-                                            fps_meter(
-                                                ui,
-                                                "Java",
-                                                self.bench_java,
-                                                BLUE,
-                                                meter_w,
-                                                scale,
-                                            );
+                                            if compare_java {
+                                                fps_meter(
+                                                    ui,
+                                                    "Java",
+                                                    java_fps,
+                                                    BLUE,
+                                                    meter_w,
+                                                    scale,
+                                                );
+                                            }
                                             fps_meter(
                                                 ui,
                                                 "Rust",
@@ -11966,6 +12319,7 @@ mod ui {
             }
             self.instance_options(ctx);
             self.profile_modal(ctx);
+            self.multi_panel(ctx);
             self.arnes_ventana(ctx);
             self.splash(ctx);
             // The window was created hidden; show it now that this frame (black
@@ -13240,6 +13594,62 @@ mod tests {
         assert_eq!(instance_dir(&inst), worlds_root().join(&inst.id));
         inst.dir = Some(std::env::temp_dir().join("rustium-instance-world"));
         assert_eq!(instance_dir(&inst), inst.dir.clone().unwrap());
+    }
+
+    #[test]
+    fn el_test_de_rendimiento_usa_la_version_elegida() {
+        let lista = vec![
+            Instance::fresh(GameVersion::Rd132211),
+            Instance::fresh(GameVersion::C0011a),
+        ];
+        // The first instance picks rd-132211 and the second c0.0.11a: the
+        // benchmark must follow the row, not a fixed build.
+        assert_eq!(
+            ui::bench_game(&lista, 0, GameVersion::C0025),
+            GameVersion::Rd132211
+        );
+        assert_eq!(
+            ui::bench_game(&lista, 1, GameVersion::C0025),
+            GameVersion::C0011a
+        );
+        // No instance: the saved build is the fallback, never a hardcoded one.
+        assert_eq!(ui::bench_game(&[], 0, GameVersion::C0025), GameVersion::C0025);
+        assert!(ui::bench_measurable(GameVersion::Rd132211));
+        assert!(ui::bench_measurable(GameVersion::C0011a));
+        assert!(!ui::bench_measurable(GameVersion::Rd131655));
+    }
+
+    #[test]
+    fn el_easter_egg_cuenta_hasta_255_y_cambia_de_pista() {
+        // 254 clics solo suman: la pista sale en el 255 y el contador vuelve a 0.
+        let (c, p, u, h) = egg_clic(10, 1, Some(0));
+        assert_eq!((c, p, u, h), (11, 1, Some(0), None));
+        let (c, p, u, h) = egg_clic(254, 0, None);
+        assert_eq!((c, p, u), (0, 1, Some(0)));
+        assert_eq!(h, Some(PISTAS_EVENTO[0]));
+        // Al acabar la lista vuelve a la primera.
+        let (c, p, u, h) = egg_clic(254, PISTAS_EVENTO.len() - 1, Some(3));
+        assert_eq!((c, p), (0, 0));
+        assert_eq!(u, Some(PISTAS_EVENTO.len() - 1));
+        assert_eq!(h, Some(PISTAS_EVENTO[PISTAS_EVENTO.len() - 1]));
+    }
+
+    #[test]
+    fn el_easter_egg_se_guarda_sin_perder_otras_claves() {
+        let previo = "lang=es\ngame=0.30-s\nnombre=Dani\n";
+        let texto = egg_a_texto(previo, 17, 2, Some(1));
+        assert!(texto.contains("lang=es\n"));
+        assert!(texto.contains("nombre=Dani\n"));
+        assert_eq!(texto.matches("egg_clics=").count(), 1);
+        assert_eq!(texto.matches("egg_pista=").count(), 1);
+        assert_eq!(parse_egg(&texto), (17, 2, Some(1)));
+        // Sin las claves, empieza de cero y sin pista.
+        assert_eq!(parse_egg("lang=en\n"), (0, 0, None));
+        // Al guardar sin pista se borra la ultima, pero no las otras claves.
+        let sin = egg_a_texto(&texto, 3, 0, None);
+        assert!(!sin.contains("egg_ultima="));
+        assert!(sin.contains("lang=es\n"));
+        assert_eq!(parse_egg(&sin), (3, 0, None));
     }
 
     #[test]
