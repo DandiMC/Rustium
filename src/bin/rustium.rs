@@ -3338,11 +3338,11 @@ fn config_path() -> Option<PathBuf> {
 /// Pistas del evento escondido. Solo viven en el launcher: no se publican en
 /// notas, README ni releases.
 const PISTAS_EVENTO: [&str; 5] = [
-    "Cuando el cielo cambie de color, el evento ya estará en marcha.",
-    "No mires el reloj: mira el mundo. La señal llegará desde arriba.",
-    "Hay algo escondido donde el mundo se termina.",
-    "Los que cuentan hasta el final ven lo que otros no ven.",
-    "La próxima vez que abras el juego, mira al horizonte.",
+    "esto no es un mundo para uno solo. si vienes acompañado, mejor.",
+    "el que rompe lo raro sube. el que rompe lo de siempre se queda abajo.",
+    "cada poco el mundo suelta algo. no lo llames trampa, llámalo boost.",
+    "hay algo esperando muy abajo. si lo encuentras, la partida se acaba antes de lo que crees.",
+    "hay una barra que sube mientras juegas y no es la de vida. y no sube igual con todo lo que rompes.",
 ];
 
 /// `egg_clics`, `egg_pista` (la siguiente que toca) y `egg_ultima` (la que se
@@ -3415,6 +3415,31 @@ fn egg_clic(
     } else {
         let i = pista % n;
         (0, (i + 1) % n, Some(i), Some(PISTAS_EVENTO[i]))
+    }
+}
+
+/// Cinco clics en el logo abren el panel, pero solo a un ritmo de uno por
+/// segundo. Los clics demasiado rápidos no cuentan; una pausa de más de 1,5 s
+/// reinicia la cuenta. No toca el contador del botón `?????`.
+fn acceso_logo_clic(
+    clics: u8,
+    previo: Option<std::time::Instant>,
+    ahora: std::time::Instant,
+) -> (u8, Option<std::time::Instant>) {
+    const MIN: std::time::Duration = std::time::Duration::from_secs(1);
+    const MAX: std::time::Duration = std::time::Duration::from_millis(1500);
+    match previo {
+        None => (1, Some(ahora)),
+        Some(t) => {
+            let pausa = ahora.saturating_duration_since(t);
+            if pausa < MIN {
+                (clics, previo)
+            } else if pausa <= MAX {
+                (clics.saturating_add(1), Some(ahora))
+            } else {
+                (1, Some(ahora))
+            }
+        }
     }
 }
 
@@ -8051,6 +8076,8 @@ mod ui {
         show_multi: bool,
         /// Clics seguidos en el logo, para la ruta secreta.
         logo_clics: u8,
+        /// Momento del último clic que contó para abrir el panel.
+        logo_ultimo: Option<std::time::Instant>,
         /// Easter egg: clics acumulados, siguiente pista, ultima mostrada y su
         /// texto, que se queda a la vista mientras el panel este abierto.
         egg_clics: u32,
@@ -8335,6 +8362,7 @@ mod ui {
                 // del arnes; la ruta normal son cinco clics en el logo.
                 show_multi: which == "multi",
                 logo_clics: 0,
+                logo_ultimo: None,
                 egg_clics,
                 egg_pista,
                 egg_ultima,
@@ -9395,20 +9423,27 @@ mod ui {
                     if let Some(pista) = self.egg_hint {
                         ui.add_space(10.0);
                         egui::Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(255, 61, 146, 20))
+                            .fill(Color32::from_rgba_unmultiplied(255, 61, 146, 28))
                             .stroke(egui::Stroke::new(
                                 1.0_f32,
-                                Color32::from_rgba_unmultiplied(255, 61, 146, 70),
+                                Color32::from_rgba_unmultiplied(255, 61, 146, 90),
                             ))
-                            .corner_radius(8)
-                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .corner_radius(10)
+                            .inner_margin(egui::Margin::symmetric(14, 12))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(pista)
-                                        .size(11.5)
-                                        .color(AMBER)
-                                        .italics(),
-                                );
+                                ui.set_min_width(ui.available_width());
+                                ui.vertical_centered(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(pista)
+                                                .size(13.5)
+                                                .color(AMBER)
+                                                .italics(),
+                                        )
+                                        .wrap()
+                                        .halign(egui::Align::Center),
+                                    );
+                                });
                             });
                     }
                     ui.add_space(18.0);
@@ -10379,9 +10414,14 @@ mod ui {
                     .sense(egui::Sense::click()),
                 );
                 if logo.clicked() {
-                    self.logo_clics = self.logo_clics.saturating_add(1);
+                    let ahora = std::time::Instant::now();
+                    let (clics, ultimo) =
+                        acceso_logo_clic(self.logo_clics, self.logo_ultimo, ahora);
+                    self.logo_clics = clics;
+                    self.logo_ultimo = ultimo;
                     if self.logo_clics >= 5 {
                         self.logo_clics = 0;
+                        self.logo_ultimo = None;
                         self.show_multi = true;
                     }
                 }
@@ -13632,6 +13672,24 @@ mod tests {
         assert_eq!((c, p), (0, 0));
         assert_eq!(u, Some(PISTAS_EVENTO.len() - 1));
         assert_eq!(h, Some(PISTAS_EVENTO[PISTAS_EVENTO.len() - 1]));
+    }
+
+    #[test]
+    fn el_acceso_al_panel_pide_un_clic_por_segundo() {
+        let t0 = std::time::Instant::now();
+        let (c, p) = acceso_logo_clic(0, None, t0);
+        assert_eq!(c, 1);
+        // Un clic demasiado rápido no cuenta ni mueve el reloj.
+        let (c2, p2) =
+            acceso_logo_clic(c, p, t0 + std::time::Duration::from_millis(400));
+        assert_eq!((c2, p2), (1, p));
+        // Tras un segundo, el clic cuenta.
+        let (c3, p3) =
+            acceso_logo_clic(c2, p2, t0 + std::time::Duration::from_millis(1000));
+        assert_eq!(c3, 2);
+        // Una pausa larga vuelve a empezar.
+        let (c4, _) = acceso_logo_clic(c3, p3, t0 + std::time::Duration::from_secs(4));
+        assert_eq!(c4, 1);
     }
 
     #[test]
