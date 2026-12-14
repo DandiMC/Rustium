@@ -3,10 +3,9 @@
 Lo que ha cambiado en cada versión, contado sin tecnicismos. Lo más nuevo va
 arriba. Para el detalle fino, cada versión tiene su nota en GitHub.
 
-## 0.4.16 (versión de prueba)
+## 0.4.14
 
-**Las seis auditorías entran en una build para jugar.** Sin versión pública ni
-multijugador ni móvil:
+**Las auditorías de jugador, mobs, mundo e interfaz entran en una build para jugar:**
 
 - **Lava**: quema al jugador; ya no se puede estar dentro sin perder vida.
 - **Caída**: cuenta la caída entera, como el original.
@@ -19,6 +18,9 @@ multijugador ni móvil:
 - **Estabilidad**: cambiar de ventana con una tecla pulsada ya no deja al
   jugador andando solo, y si el mundo no se puede guardar el juego lo dice en
   vez de cerrarse en silencio.
+- **Interfaz y menús**: HUD, corazones, burbujas e inventarios de 0.20a-0.30
+  siguen el jar; Select block va a 1,6x; pausa, opciones, muerte y chat de
+  0.24/0.25 quedan como el original.
 
 ## 0.4.7
 
