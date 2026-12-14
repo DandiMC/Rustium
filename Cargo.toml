@@ -226,6 +226,9 @@ rfd = { version = "0.18", default-features = false, optional = true }
 # Decodificador Ogg, en Rust puro. Lo usa el sonido de la familia legacy en
 # cualquier plataforma; solo la salida a la tarjeta (waveOut) es de Windows.
 lewton = "0.10"
+# Lector WAV en Rust puro, para los sonidos propios que sustituyen a los OGG
+# cuando la carpeta de Minecraft no los trae.
+hound = "3.5"
 
 [profile.release]
 opt-level = 3
