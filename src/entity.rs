@@ -1436,6 +1436,63 @@ mod tests_cabeza_fija {
 }
 
 #[cfg(test)]
+mod tests_velocidad_mobs {
+    use super::*;
+
+    /// Suelo infinito en z=0 y aire arriba: mide solo la fisica de Mob.travel.
+    struct Piso;
+
+    impl Mundo for Piso {
+        fn cajas(&self, bb: &BlockBox) -> Vec<BlockBox> {
+            if bb.z0 <= 0.0 {
+                vec![BlockBox {
+                    x0: -1000.0,
+                    x1: 1000.0,
+                    y0: -1000.0,
+                    y1: 1000.0,
+                    z0: -1.0,
+                    z1: 0.0,
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn dimensiones(&self) -> (usize, usize, usize) {
+            (256, 256, 64)
+        }
+    }
+
+    // BasicAI.travel de 0.30-s: con entrada 1.0, cada tick se mueve
+    // 0.1 / (1 - 0.91*0.6) = 0.22 bloques (4.4 bloques/s a 20 tps), igual para
+    // los cuatro hostiles (el runSpeed solo cambia la entrada aleatoria, que
+    // moveRelative sube a 1).
+    #[test]
+    fn la_velocidad_en_suelo_sigue_al_jar() {
+        for (nombre, tipo) in [
+            ("zombi", TipoMob::Zombi),
+            ("esqueleto", TipoMob::Esqueleto),
+            ("arana", TipoMob::Arana),
+            ("creeper", TipoMob::Creeper),
+        ] {
+            let mut z = Zombie::new_tipo(&Piso, 0.5, 0.5, 0.9, tipo);
+            // setPos centra la caja: con z=0.9 los pies quedan en z=0.
+            z.e.set_pos(0.5, 0.5, 0.9);
+            z.atacando = true;
+            let (x0, y0) = (z.e.x, z.e.y);
+            for _ in 0..200 {
+                // IA fija: empuje a tope hacia delante en cada tick.
+                z.yya = 1.0;
+                z.xxa = 0.0;
+                z.tick_survival(&Piso, false, false, false);
+            }
+            let d = ((z.e.x - x0).powi(2) + (z.e.y - y0).powi(2)).sqrt() / 200.0;
+            assert!((d - 0.22).abs() < 0.01, "{}: {} bloques/tick", nombre, d);
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests_brillo_creeper {
     use super::brillo_creeper;
 

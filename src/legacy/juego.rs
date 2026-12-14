@@ -851,6 +851,7 @@ fn tecla_de(s: &str) -> Option<Key> {
         "tab" => Some(Key::Named(NamedKey::Tab)),
         "enter" | "intro" => Some(Key::Named(NamedKey::Enter)),
         "escape" | "esc" => Some(Key::Named(NamedKey::Escape)),
+        "f3" => Some(Key::Named(NamedKey::F3)),
         "f5" => Some(Key::Named(NamedKey::F5)),
         otra => Some(Key::Character(otra.into())),
     }
@@ -2713,6 +2714,7 @@ impl App {
             return;
         }
         let sin_version = std::env::var_os("RD_SMOKE_SIN_VERSION").is_some();
+        let mut menu_lineas: Vec<(String, f32, f32)> = Vec::new();
         let mut lineas = if self.hud_visible
             && self.mostrar_version
             && !sin_version
@@ -2808,12 +2810,12 @@ impl App {
             } else {
                 40.0
             };
-            lineas.push((titulo.to_string(), wg / 2.0 - ancho_titulo / 2.0, y_titulo));
+            menu_lineas.push((titulo.to_string(), wg / 2.0 - ancho_titulo / 2.0, y_titulo));
             for (i, texto) in self.etiquetas_pausa().iter().enumerate() {
                 let (bx, by) = self.boton_pausa_pos(i);
                 let ancho = self.ancho_hud(texto);
                 let caja = self.ancho_boton_pausa(i);
-                lineas.push((texto.clone(), bx + caja / 2.0 - ancho / 2.0, by + 6.0));
+                menu_lineas.push((texto.clone(), bx + caja / 2.0 - ancho / 2.0, by + 6.0));
             }
         }
         // 0.0.23a: menu de pausa con las opciones que la wiki documenta.
@@ -2921,13 +2923,13 @@ impl App {
         };
         if let Some(r) = &mut self.renderer {
             r.hud_lineas = lineas;
+            r.hud_menu_lineas = menu_lineas;
             // 0.25, 0.27 y 0.30-s son los HUD de supervivencia con Score y
             // Arrows; 0.24 solo tenia flechas, sin ese texto en el HUD.
             r.hud_derecha = if (es_025(self.version)
                 || es_027_familia(self.version)
                 || es_030_s(self.version))
                 && self.hud_visible
-                && !self.pausa
                 && !self.inventario_abierto
             {
                 vec![format!("Score: &e{}", self.puntuacion)]
@@ -2936,7 +2938,6 @@ impl App {
             };
             r.hud_abajo_derecha = if (es_025(self.version) || es_027_o_030_s(self.version))
                 && self.hud_visible
-                && !self.pausa
                 && !self.inventario_abierto
             {
                 vec![format!("Arrows: {}", self.flechas)]
@@ -2966,7 +2967,6 @@ impl App {
             r.hud_tick = self.ticks;
             r.hud_corazones = if es_supervivencia(self.version)
                 && self.hud_visible
-                && !self.pausa
                 && !self.inventario_abierto
             {
                 self.salud
@@ -2975,7 +2975,6 @@ impl App {
             };
             r.hud_aire = if es_supervivencia(self.version)
                 && self.hud_visible
-                && !self.pausa
                 && !self.inventario_abierto
                 && self.aire < 300
             {
@@ -3703,9 +3702,58 @@ impl App {
         self.perf_chunks += ((cx1 - cx0 + 1) * (cy1 - cy0 + 1)) as u32;
     }
 
+    /// l.java de 0.28-0.30-s: solo se pone sobre aire o agua/lava
+    /// (`a.l/m/n/o` son los cuatro tiles de liquido del jar), y la caja del
+    /// bloque nuevo no puede cortar al jugador ni a una entidad. `Tile.b`
+    /// devuelve null para liquidos y plantas: esos no comprueban caja. El
+    /// margen es el de AABB.intersects, estricto (tocar el borde vale).
+    fn colocacion_valida(&self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.pintura;
+        if id == tiles::AIRE {
+            return false;
+        }
+        if x < 0
+            || y < 0
+            || z < 0
+            || x >= self.nivel.ancho as i32
+            || y >= self.nivel.alto as i32
+            || z >= self.nivel.fondo as i32
+        {
+            return false;
+        }
+        let actual = self.nivel.get(x, y, z);
+        if actual != tiles::AIRE && !tiles::es_liquido(actual) {
+            return false;
+        }
+        if !tiles::solido(id) {
+            return true;
+        }
+        let caja = BlockBox {
+            x0: x as f32,
+            y0: y as f32,
+            z0: z as f32,
+            x1: x as f32 + 1.0,
+            y1: y as f32 + 1.0,
+            z1: z as f32 + tiles::altura(id),
+        };
+        let toca = |b: &BlockBox| {
+            b.x1 > caja.x0 && b.x0 < caja.x1
+                && b.y1 > caja.y0 && b.y0 < caja.y1
+                && b.z1 > caja.z0 && b.z0 < caja.z1
+        };
+        if toca(&self.jugador.bb) {
+            return false;
+        }
+        !self.zombis.iter().any(|z| toca(&z.e.bb))
+    }
+
     // Minecraft.isFree: no se pinta encima de un bloque que ocupe el jugador o
-    // un zombi. La caja del bloque nuevo es la unidad entera.
+    // un zombi. Desde 0.24 manda la caja real del tile nuevo y el objetivo
+    // tiene que ser aire o liquido (l.java de 0.24-0.30-s).
     fn casilla_libre(&self, x: i32, y: i32, z: i32) -> bool {
+        if es_supervivencia(self.version) || es_tardia(self.version) || es_030_s(self.version) {
+            return self.colocacion_valida(x, y, z);
+        }
         let caja = BlockBox {
             x0: x as f32,
             y0: y as f32,
@@ -4844,6 +4892,14 @@ impl App {
         if id == tiles::AIRE {
             return false;
         }
+        // 0.24-0.30-s: la comprobacion va antes de tocar el inventario, como el
+        // `if (!player.bb.intersects(caja) && isFree(caja))` del jar. Asi un
+        // clic contra una esquina o dentro del cuerpo no gasta nada.
+        if (es_supervivencia(self.version) || es_tardia(self.version) || es_030_s(self.version))
+            && !self.colocacion_valida(x, y, z)
+        {
+            return false;
+        }
         // 0.24/0.25: SurvivalMode.a(int) saca el bloque del inventario antes de
         // tocar el nivel (l.java:941) y sin unidades no se coloca nada. La
         // barra lee inv_slots/inv_count, no el contador global de `bloques`.
@@ -5371,23 +5427,28 @@ impl App {
             .collect()
     }
 
+    /// Estado de gui.png de un boton con el cursor en (mx, my): 0 apagado,
+    /// 1 normal y 2 resaltado. Se separa del raton real para poder probarlo.
+    fn estado_boton_pausa(&self, i: usize, mx: f32, my: f32) -> u8 {
+        let (bx, by) = self.boton_pausa_pos(i);
+        let ancho = self.ancho_boton_pausa(i);
+        let dentro = mx >= bx && mx < bx + ancho && my >= by && my < by + 20.0;
+        if self.pausa_boton_apagado(i) {
+            0
+        } else if dentro {
+            2
+        } else {
+            1
+        }
+    }
+
     fn botones_pausa_hud(&self) -> Vec<([f32; 4], u8)> {
         let (mx, my) = self.raton_gui();
         (0..self.etiquetas_pausa().len())
             .map(|i| {
                 let (bx, by) = self.boton_pausa_pos(i);
                 let ancho = self.ancho_boton_pausa(i);
-                let dentro = mx >= bx && mx < bx + ancho && my >= by && my < by + 20.0;
-                // Estado 0 de gui.png = boton apagado.
-                let apagado = self.pausa_boton_apagado(i);
-                let estado = if apagado {
-                    0
-                } else if dentro {
-                    2
-                } else {
-                    1
-                };
-                ([bx, by, ancho, 20.0], estado)
+                ([bx, by, ancho, 20.0], self.estado_boton_pausa(i, mx, my))
             })
             .collect()
     }
@@ -6102,6 +6163,11 @@ impl ApplicationHandler for App {
             }
         }
         let window = Arc::new(event_loop.create_window(attrs).unwrap());
+        // Arnés: RD_FOCUS=1 pone la ventana en primer plano para reproducir el
+        // paron que solo pasa con el foco en el juego.
+        if std::env::var_os("RD_FOCUS").is_some() {
+            window.focus_window();
+        }
         // rd-20090515 y rd-160052 arrancan a pantalla completa: sus
         // RubyDung.java tienen FULLSCREEN_MODE = true y llaman a
         // Display.setFullscreen(true). rd-161348 vuelve a ventana. El arnes y
@@ -6229,6 +6295,11 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(window) = self.window.clone() else { return };
         match event {
+            WindowEvent::RedrawRequested => {
+                if std::env::var_os("RD_SMOKE").is_none() {
+                    self.frame(event_loop);
+                }
+            }
             WindowEvent::CloseRequested => {
                 if let Err(e) = self.nivel.save() {
                     eprintln!("RubyDung RS: no se pudo guardar level.dat al cerrar: {e}");
@@ -6554,6 +6625,28 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         }
+        // El dibujo va en RedrawRequested: con la ventana enfocada winit puede
+        // no llegar a about_to_wait (el bucle sigue procesando eventos) y el
+        // juego se quedaba congelado a 0 fps. RedrawRequested llega siempre.
+        // El arnes de humo usa una ventana oculta, que no recibe WM_PAINT;
+        // alli se conserva el dibujo por Poll.
+        if std::env::var_os("RD_SMOKE").is_some() {
+            self.frame(event_loop);
+        } else if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+}
+
+impl App {
+    fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        if self.salir {
+            event_loop.exit();
+            return;
+        }
+        if self.renderer.is_none() {
+            return;
+        }
         let t_perf0 = Instant::now();
         self.perf_chunks = 0;
         // Toque sintetico de prueba: se lanza una vez, con el juego ya montado.
@@ -6694,6 +6787,15 @@ impl ApplicationHandler for App {
         self.captura_t += dt;
         // El rayo dura 0,55 s: potente y corto, sin tocar el movimiento.
         self.rayo_t = (self.rayo_t - dt / 0.55).max(0.0);
+        // Arnés: RD_RATON="x,y" deja el cursor ahi para fotografiar el hover
+        // de los botones (el raton real puede no estar sobre la ventana).
+        if let Ok(v) = std::env::var("RD_RATON") {
+            if let Some((x, y)) = v.split_once(',') {
+                if let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) {
+                    self.raton = (x, y);
+                }
+            }
+        }
         // Arnés: RD_TECLA mete la tecla por el camino del teclado real.
         if let Some((clave, seg)) = self.tecla_arnes.clone() {
             if !self.tecla_hecha && self.captura_t >= seg {
@@ -7390,6 +7492,9 @@ impl ApplicationHandler for App {
         if self.fps_t.elapsed().as_millis() >= 500 {
             self.fps = (self.fps_frames as f64 * 1000.0 / self.fps_t.elapsed().as_millis() as f64).round() as u32;
             self.fps_frames = 0;
+            if std::env::var_os("RD_LOG_FPS").is_some() {
+                println!("FPS {} ticks={}", self.fps, self.ticks);
+            }
             self.fps_t = Instant::now();
             if self.modo == Modo::Clasico {
                 // Minecraft.run: "N fps, N chunk updates" y se pone a cero el
@@ -7954,9 +8059,10 @@ impl ApplicationHandler for App {
                 None
             };
             r.mostrar_cruz = !self.pausa && !self.inventario_abierto;
+            // La barra rapida sigue en pantalla durante la pausa (el jar solo
+            // pinta el velo encima); antes se vaciaba y el HUD desaparecia.
             if (es_019a(self.version) || es_supervivencia(self.version) || es_tardia(self.version))
                 && std::env::var_os("RD_SMOKE_SIN_BARRA").is_none()
-                && !self.pausa
             {
                 r.set_hotbar(&self.hotbar, self.hotbar_sel);
             } else {
@@ -10091,6 +10197,114 @@ fn pegar_cara(tira: &mut [u8], ancho: u32, trozo: u32, fx: u32, fy: u32, piel: &
 #[cfg(test)]
 mod tests_casillas_y_pila {
     use super::*;
+
+    fn app_030s_con_pila() -> (App, i32, i32, i32) {
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        let (x, y, suelo) = (20, 20, 50);
+        for z in suelo - 1..suelo + 5 {
+            app.nivel.set(x, y, z, tiles::AIRE);
+        }
+        app.nivel.set(x, y, suelo - 1, tiles::PIEDRA);
+        app.jugador.set_pos(x as f32 + 0.5, y as f32 + 0.5, suelo as f32 + 1.62);
+        app.inv_slots = [-1; 9];
+        app.inv_count = [0; 9];
+        app.inv_slots[0] = tiles::PIEDRA as i32;
+        app.inv_count[0] = 64;
+        app.hotbar_sel = 0;
+        app.pintura = tiles::PIEDRA;
+        app.sincronizar_barra();
+        (app, x, y, suelo)
+    }
+
+    #[test]
+    fn no_se_coloca_un_bloque_dentro_del_jugador() {
+        // l.java: player.bb.intersects(Tile.b(x,y,z)) cancela la colocacion
+        // antes de gameMode.a, asi que el inventario no cambia.
+        let (mut app, x, y, suelo) = app_030s_con_pila();
+        assert!(!app.colocacion_valida(x, y, suelo));
+        assert!(!app.colocar(x, y, suelo));
+        assert_eq!(app.nivel.get(x, y, suelo), tiles::AIRE);
+        assert_eq!(app.inv_count[0], 64);
+    }
+
+    #[test]
+    fn colocar_en_agua_reemplaza_y_gasta_una() {
+        // l.java de 0.28-0.30-s deja pintar sobre los cuatro tiles de liquido
+        // (a.l/m/n/o); el agua del port se reduce a AGUA, pero la regla es la
+        // misma: se sustituye y se gasta una unidad.
+        let (mut app, x, y, suelo) = app_030s_con_pila();
+        app.jugador.set_pos(x as f32 + 8.5, y as f32 + 8.5, suelo as f32 + 1.62);
+        app.nivel.set(x, y, suelo, tiles::AGUA);
+        assert!(app.colocacion_valida(x, y, suelo));
+        assert!(app.colocar(x, y, suelo));
+        assert_eq!(app.nivel.get(x, y, suelo), tiles::PIEDRA);
+        assert_eq!(app.inv_count[0], 63);
+    }
+
+    #[test]
+    fn apuntar_a_una_flor_no_gasta_ni_la_borra() {
+        // La condicion del jar solo perdona aire y liquido. Una planta es un
+        // tile no nulo y no liquido: no se puede sustituir de golpe.
+        let (mut app, x, y, suelo) = app_030s_con_pila();
+        app.jugador.set_pos(x as f32 + 8.5, y as f32 + 8.5, suelo as f32 + 1.62);
+        app.nivel.set(x, y, suelo, tiles::DENTELEON);
+        assert!(!app.colocacion_valida(x, y, suelo));
+        assert!(!app.colocar(x, y, suelo));
+        assert_eq!(app.nivel.get(x, y, suelo), tiles::DENTELEON);
+        assert_eq!(app.inv_count[0], 64);
+    }
+
+    #[test]
+    fn en_025_tampoco_se_gasta_si_el_objetivo_esta_lleno() {
+        // l.java de 0.24/0.25 usa la misma condicion: aire o los cuatro tiles
+        // de liquido. Apuntar a una esquina de piedra no puede gastar madera.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.jugador.set_pos(1.5, 1.5, 60.0);
+        app.nivel.set(40, 40, 50, tiles::LADRILLO);
+        app.inv_slots = [-1; 9];
+        app.inv_count = [0; 9];
+        app.inv_slots[0] = tiles::MADERA as i32;
+        app.inv_count[0] = 5;
+        app.hotbar_sel = 0;
+        app.sincronizar_barra();
+        assert_eq!(app.pintura, tiles::MADERA);
+        assert!(!app.colocar(40, 40, 50));
+        assert_eq!(app.nivel.get(40, 40, 50), tiles::LADRILLO);
+        assert_eq!(app.inv_count[0], 5);
+        // Y sobre agua si reemplaza y gasta una.
+        app.nivel.set(41, 40, 50, tiles::AGUA);
+        assert!(app.colocar(41, 40, 50));
+        assert_eq!(app.nivel.get(41, 40, 50), tiles::MADERA);
+        assert_eq!(app.inv_count[0], 4);
+    }
+
+    #[test]
+    fn el_boton_de_pausa_se_resalta_con_el_raton_encima() {
+        // gui.png elige la fila por estado: 46 normal, 66 resaltado. El jar
+        // resalta el boton bajo el raton (n.java: super.a(mouseX, mouseY)).
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.pausa = true;
+        let i = 1; // Options...
+        let (bx, by) = app.boton_pausa_pos(i);
+        let ancho = app.ancho_boton_pausa(i);
+        assert_eq!(app.estado_boton_pausa(i, bx + ancho / 2.0, by + 10.0), 2);
+        assert_eq!(app.estado_boton_pausa(i, bx - 5.0, by + 10.0), 1);
+        assert_eq!(app.estado_boton_pausa(i, bx + ancho / 2.0, by + 25.0), 1);
+    }
+
+    #[test]
+    fn apuntar_a_un_bloque_lleno_no_gasta_ni_lo_sustituye() {
+        // El jar solo deja colocar sobre aire o una planta: `object != null`
+        // cancela antes de tocar el inventario. Un clic torcido a una esquina
+        // no puede convertir piedra en madera ni gastar una unidad.
+        let (mut app, x, y, suelo) = app_030s_con_pila();
+        app.jugador.set_pos(x as f32 + 8.5, y as f32 + 8.5, suelo as f32 + 1.62);
+        app.nivel.set(x, y, suelo, tiles::LADRILLO);
+        assert!(!app.colocacion_valida(x, y, suelo));
+        assert!(!app.colocar(x, y, suelo));
+        assert_eq!(app.nivel.get(x, y, suelo), tiles::LADRILLO);
+        assert_eq!(app.inv_count[0], 64);
+    }
 
     #[test]
     fn las_teclas_de_casilla_cambian_la_barra_en_el_creativo_de_030() {

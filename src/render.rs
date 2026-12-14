@@ -238,10 +238,10 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
     if (u.fog_linear > 0.5) {
         fog = clamp((dist - u.fog_start) / max(u.fog_end - u.fog_start, 0.0001), 0.0, 1.0);
     }
-    // 0.0.19a: el agua y la lava ondulan. El brillo se mueve con una onda
-    // lenta; las UV no se tocan para no sangrar en los tiles vecinos.
-    let onda = 0.07 * sin(u.time * 2.2 + (v.uv.x + v.uv.y) * 90.0);
-    let rgb = mix(c.rgb * (v.shade + onda), u.fog_color.rgb, clamp(fog, 0.0, 1.0));
+    // El jar de 0.30-s pinta el agua y la lava con su brillo fijo por cara
+    // (0.5/0.8/0.6) y el alfa del atlas, sin onda de tiempo. La onda anterior
+    // cambiaba el tono un 7% arriba y abajo y no existe en el original.
+    let rgb = mix(c.rgb * v.shade, u.fog_color.rgb, clamp(fog, 0.0, 1.0));
     return vec4<f32>(rgb, c.a);
 }
 "#;
@@ -2393,6 +2393,14 @@ pub struct Renderer {
     pub text3_bind_group: wgpu::BindGroup,
     pub text3_vbuf: wgpu::Buffer,
     pub text_verts3: usize,
+    /// Texto del menu de pausa: va despues del velo, encima del HUD. El jar
+    /// dibuja el HUD primero y la pantalla de pausa (velo, botones y rotulos)
+    /// despues; separarlo de `text_vbuf` conserva ese orden.
+    pub hud_menu_lineas: Vec<(String, f32, f32)>,
+    pub textm_uniform: wgpu::Buffer,
+    pub textm_bind_group: wgpu::BindGroup,
+    pub textm_vbuf: wgpu::Buffer,
+    pub text_vertsm: usize,
     /// Fraccion del popTime de cada casilla de la barra (0 = sin animacion).
     pub hotbar_pop: [f32; 9],
     pub ui_uniform: wgpu::Buffer,
@@ -3993,6 +4001,23 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let textm_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("textm uniform"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let textm_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("textm bg"),
+            layout: &ui_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: textm_uniform.as_entire_binding() }],
+        });
+        let textm_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("textm vbuf"),
+            size: (20000 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let text_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("text pipeline"),
             layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -4387,6 +4412,11 @@ impl Renderer {
             text3_bind_group,
             text3_vbuf,
             text_verts3: 0,
+            hud_menu_lineas: Vec::new(),
+            textm_uniform,
+            textm_bind_group,
+            textm_vbuf,
+            text_vertsm: 0,
             hotbar_pop: [0.0; 9],
             text_vbuf,
             text_font_bg,
@@ -4794,6 +4824,30 @@ impl Renderer {
         }
     }
 
+    /// Texto blanco y amarillo del HUD. Va aparte para poder dibujarlo antes
+    /// del velo de pausa y despues en la pantalla de muerte.
+    fn dibujar_texto_hud(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.text_verts > 0 {
+            if let Some(bg) = &self.text_font_bg {
+                pass.set_pipeline(&self.text_pipeline);
+                pass.set_bind_group(0, &self.text_bind_group, &[]);
+                pass.set_bind_group(1, bg, &[]);
+                pass.set_vertex_buffer(0, self.text_vbuf.slice(..));
+                pass.draw(0..self.text_verts as u32, 0..1);
+            }
+        }
+        // El Score amarillo del jar, en su propia tanda.
+        if self.text_verts2 > 0 {
+            if let Some(bg) = &self.text_font_bg {
+                pass.set_pipeline(&self.text_pipeline);
+                pass.set_bind_group(0, &self.text2_bind_group, &[]);
+                pass.set_bind_group(1, bg, &[]);
+                pass.set_vertex_buffer(0, self.text2_vbuf.slice(..));
+                pass.draw(0..self.text_verts2 as u32, 0..1);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn render(&mut self, eye: [f32; 3], yaw: f32, pitch: f32, roll: f32, hit: Option<((i32, i32, i32), (i32, i32, i32))>, fps: Option<u32>, modelos: &[[f32; 6]], modelos_fondo: &[[f32; 6]], modelos_brillo: &[[f32; 6]], modelos_brillo_fondo: &[[f32; 6]]) {
         // El original hace glTranslatef(0,0,-0.3) antes de rotar. Eso NO adelanta
@@ -5056,9 +5110,11 @@ impl Renderer {
         self.text_verts = 0;
         self.text_verts2 = 0;
         self.text_verts3 = 0;
+        self.text_vertsm = 0;
         if !self.hud_lineas.is_empty()
             || !self.hud_derecha.is_empty()
             || !self.hud_abajo_derecha.is_empty()
+            || !self.hud_menu_lineas.is_empty()
         {
             let mut con_fuente = false;
             if let (Some((anchos, fw, fh)), true) = (&self.hud_fuente, self.text_font_bg.is_some()) {
@@ -5130,6 +5186,37 @@ impl Renderer {
                     });
                     self.text_verts2 = tv2.len();
                 }
+                // Rotulos del menu de pausa: van en su propia tanda para
+                // dibujarlos despues del velo y de los botones, como c/n.java.
+                if !self.hud_menu_lineas.is_empty() {
+                    let mut tvm: Vec<Vertex> = Vec::new();
+                    let mut tvm2: Vec<Vertex> = Vec::new();
+                    let mut tvm3: Vec<Vertex> = Vec::new();
+                    for sombra in [true, false] {
+                        for (texto, x, y) in &self.hud_menu_lineas {
+                            repartir_texto(
+                                texto, *x, *y, w, h, *fw, *fh, 1.0, anchos, sombra,
+                                &mut tvm, &mut tvm2, &mut tvm3,
+                            );
+                        }
+                    }
+                    if tvm.len() <= 20000 {
+                        self.queue.write_buffer(&self.textm_vbuf, 0, unsafe {
+                            std::slice::from_raw_parts(
+                                tvm.as_ptr() as *const u8,
+                                tvm.len() * std::mem::size_of::<Vertex>(),
+                            )
+                        });
+                        let blanco = [1.0f32, 1.0, 1.0, 1.0];
+                        self.queue.write_buffer(&self.textm_uniform, 0, unsafe {
+                            std::slice::from_raw_parts(blanco.as_ptr() as *const u8, 16)
+                        });
+                        self.text_vertsm = tvm.len();
+                    }
+                    // Los "&7" del menu (Save/Load apagados) comparten la
+                    // tanda gris del HUD; en pausa no hay otra linea gris.
+                    tv3.extend_from_slice(&tvm3);
+                }
                 // Gris del boton desactivado (0x9F9F9F, el 0xFF9F9F9F de c/n.java).
                 if !tv3.is_empty() && tv3.len() <= 20000 {
                     self.queue.write_buffer(&self.text3_vbuf, 0, unsafe {
@@ -5147,6 +5234,9 @@ impl Renderer {
             }
             if !con_fuente {
                 for (texto, x, y) in &self.hud_lineas {
+                    ui_verts.extend(ui_text_gui(texto, self.config.width, self.config.height, *x, *y));
+                }
+                for (texto, x, y) in &self.hud_menu_lineas {
                     ui_verts.extend(ui_text_gui(texto, self.config.width, self.config.height, *x, *y));
                 }
                 let sw = self.config.width as f32 * 240.0 / self.config.height.max(1) as f32;
@@ -5888,7 +5978,17 @@ impl Renderer {
         }
         // El original limpia el z-buffer antes de la GUI (drawGui), asi que el
         // cubo va en su propio pase con la profundidad limpia y el color encima.
-        if hud_count > 0 || self.text_verts > 0 || self.toast_verts > 0 {
+        if hud_count > 0
+            || self.text_verts > 0
+            || self.text_verts2 > 0
+            || self.text_verts3 > 0
+            || self.text_vertsm > 0
+            || self.hud_gui_n > 0
+            || self.hud_icons_n > 0
+            || self.hud_menu_n > 0
+            || self.ui_velo_n > 0
+            || self.toast_verts > 0
+        {
             let ident = [
                 [1.0, 0.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0, 0.0],
@@ -5955,7 +6055,21 @@ impl Renderer {
                     }
                 }
             }
-            // El jar dibuja la pantalla (velo + botones) despues del HUD.
+            // Los cubos de la barra son HUD: van debajo del velo, como el
+            // drawGui del jar (velo y menu se pintan despues).
+            if hud_count > 0 {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &self.hud_bg, &[]);
+                pass.set_vertex_buffer(0, self.hud_vbuf.slice(..));
+                pass.draw(0..hud_count, 0..1);
+            }
+            // En pausa todo el HUD queda debajo del velo y se ve atenuado. En
+            // la pantalla de muerte el jar pinta "Game over!" y el Score
+            // encima del velo, asi que alli el texto va despues.
+            let texto_antes_del_velo = !self.hud_velo_muerte;
+            if texto_antes_del_velo {
+                self.dibujar_texto_hud(&mut pass);
+            }
             if self.ui_velo_n > 0 {
                 pass.set_pipeline(&self.ui_pipeline);
                 pass.set_bind_group(0, &self.ui_bind_group, &[]);
@@ -5972,29 +6086,18 @@ impl Renderer {
                     pass.draw(ini..ini + self.hud_menu_n, 0..1);
                 }
             }
-            if hud_count > 0 {
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &self.hud_bg, &[]);
-                pass.set_vertex_buffer(0, self.hud_vbuf.slice(..));
-                pass.draw(0..hud_count, 0..1);
+            if !texto_antes_del_velo {
+                self.dibujar_texto_hud(&mut pass);
             }
-            if self.text_verts > 0 {
+            // Rotulos del menu de pausa (titulo y botones): encima del velo y
+            // de los botones, como e/n.java. `text3` lleva los &7 del menu.
+            if self.text_vertsm > 0 {
                 if let Some(bg) = &self.text_font_bg {
                     pass.set_pipeline(&self.text_pipeline);
-                    pass.set_bind_group(0, &self.text_bind_group, &[]);
+                    pass.set_bind_group(0, &self.textm_bind_group, &[]);
                     pass.set_bind_group(1, bg, &[]);
-                    pass.set_vertex_buffer(0, self.text_vbuf.slice(..));
-                    pass.draw(0..self.text_verts as u32, 0..1);
-                }
-            }
-            // El Score amarillo del jar, en su propia tanda.
-            if self.text_verts2 > 0 {
-                if let Some(bg) = &self.text_font_bg {
-                    pass.set_pipeline(&self.text_pipeline);
-                    pass.set_bind_group(0, &self.text2_bind_group, &[]);
-                    pass.set_bind_group(1, bg, &[]);
-                    pass.set_vertex_buffer(0, self.text2_vbuf.slice(..));
-                    pass.draw(0..self.text_verts2 as u32, 0..1);
+                    pass.set_vertex_buffer(0, self.textm_vbuf.slice(..));
+                    pass.draw(0..self.text_vertsm as u32, 0..1);
                 }
             }
             if self.text_verts3 > 0 {
