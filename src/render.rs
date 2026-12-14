@@ -1109,16 +1109,20 @@ pub fn inventario_rects(width: u32, height: u32, filas: usize, select_block: boo
     let alto = height.max(1) as f32;
     let sw = width as f32 * 240.0 / alto;
     let s = alto / 240.0;
-    let mut out = Vec::with_capacity(INV_COLS * filas);
-    for i in 0..INV_COLS * filas {
-        let col = (i % INV_COLS) as f32;
-        let row = (i / INV_COLS) as f32;
-        let (cx, cy, lado) = if select_block {
-            (sw / 2.0 - 108.0 + col * 24.0, 240.0 / 2.0 - 60.0 + row * 24.0, 24.0)
-        } else {
-            ((sw - INV_ANCHO) / 2.0 + col * INV_PASO, INV_Y + row * INV_PASO, INV_PASO)
-        };
-        out.push(((cx * s, cy * s), (lado * s, lado * s)));
+    let (cols, x0, y0) = if select_block {
+        (INV_COLS_LATE, sw / 2.0 - 98.0, 65.0)
+    } else {
+        (INV_COLS_OLD, (sw - INV_ANCHO_OLD) / 2.0 + 10.0, 77.0)
+    };
+    let mut out = Vec::with_capacity(cols * filas);
+    for i in 0..cols * filas {
+        let col = (i % cols) as f32;
+        let row = (i / cols) as f32;
+        // `x0`/`y0` son el centro del cubo. La caja tactil del jar va de
+        // n3 a n3+24 en x, pero de n4-12 a n4+12 en y con el cubo 5 abajo
+        // del ancla: 24x24 desde (centro-10, centro-17).
+        let (cx, cy) = (x0 + col * INV_PASO - 10.0, y0 + row * INV_PASO - 17.0);
+        out.push(((cx * s, cy * s), (INV_PASO * s, INV_PASO * s)));
     }
     out
 }
@@ -2092,8 +2096,11 @@ fn hud_aire_tex(
 ) {
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     let x0 = hud_hotbar_x0_gui(width, height);
+    // Hud.a: n7 = ceil((airSupply - 2) * 10 / 300) llenas y n6 = ceil(airSupply
+    // * 10 / 300) - n7 vacias. Solo dibuja n7 + n6, no siempre diez.
     let llenas = (((aire - 2) as f32 * 10.0 / 300.0).ceil() as i32).clamp(0, 10);
-    for i in 0..10i32 {
+    let total = ((aire as f32 * 10.0 / 300.0).ceil() as i32).clamp(0, 10);
+    for i in 0..total {
         let x = x0 + i as f32 * 8.0;
         // Hud.a: (g - 32 - 9), justo encima de los corazones (208).
         let y = 199.0;
@@ -2276,13 +2283,16 @@ fn hud_corazones_vertices(salud: i32, width: u32, height: u32) -> Vec<f32> {
     out
 }
 
-// Rejilla del inventario de 0.0.20a: 9x4 casillas de 22 unidades de GUI.
-const INV_COLS: usize = 9;
-const INV_ROWS: usize = 4;
-const INV_PASO: f32 = 22.0;
-const INV_ANCHO: f32 = INV_COLS as f32 * INV_PASO;
-const INV_ALTO: f32 = INV_ROWS as f32 * INV_PASO;
-const INV_Y: f32 = 52.0;
+// Rejillas del inventario. 0.0.20a-0.0.23a usan 8 columnas de 24 desde
+// (b/2-96, c/2-48); Select block (0.28-0.30) usa 9 columnas desde
+// (b/2-108, c/2-60). Las dos caben en cinco filas.
+const INV_COLS_OLD: usize = 8;
+const INV_COLS_LATE: usize = 9;
+const INV_ROWS: usize = 5;
+const INV_PASO: f32 = 24.0;
+const INV_ANCHO_OLD: f32 = INV_COLS_OLD as f32 * INV_PASO;
+const INV_Y_OLD: f32 = 72.0;
+const INV_Y_LATE: f32 = 60.0;
 
 fn hud_inventario_vertices(
     ids: &[u8],
@@ -2290,29 +2300,34 @@ fn hud_inventario_vertices(
     height: u32,
     filas: usize,
     select_block: bool,
+    seleccionado: usize,
 ) -> Vec<Vertex> {
     let sh = 240.0f32;
     let sw = width as f32 * 240.0 / height.max(1) as f32;
-    let mut out = Vec::with_capacity(ids.len().min(INV_COLS * filas) * HUD_VERTS);
-    for (i, id) in ids.iter().take(INV_COLS * filas).enumerate() {
-        let col = (i % INV_COLS) as f32;
-        let row = (i / INV_COLS) as f32;
-        // e/d.java: los cubos van a paso 24 desde (b/2-108, c/2-60); el
-        // inventario viejo conserva su rejilla de 22 desde INV_Y.
+    let cols = if select_block { INV_COLS_LATE } else { INV_COLS_OLD };
+    let mut out = Vec::with_capacity(ids.len().min(cols * filas) * HUD_VERTS);
+    for (i, id) in ids.iter().take(cols * filas).enumerate() {
+        let col = (i % cols) as f32;
+        let row = (i / cols) as f32;
+        // e/d.java: translate(b/2-108, c/2-60) y el cubo queda centrado 10
+        // unidades a la derecha y 5 abajo. b/d.java usa -96/-48 y el mismo
+        // desplazamiento. `hud_cubo_vertices_en` recibe el centro, no el
+        // ancla de la matriz del jar.
         let (cx, cy) = if select_block {
             (
-                sw / 2.0 - 108.0 + col * 24.0,
-                sh / 2.0 - 60.0 + row * 24.0,
+                sw / 2.0 - 108.0 + col * INV_PASO + 10.0,
+                INV_Y_LATE + row * INV_PASO + 5.0,
             )
         } else {
             (
-                (sw - INV_ANCHO) / 2.0 + 11.0 + col * INV_PASO,
-                INV_Y + 11.0 + row * INV_PASO,
+                (sw - INV_ANCHO_OLD) / 2.0 + col * INV_PASO + 10.0,
+                INV_Y_OLD + row * INV_PASO + 5.0,
             )
         };
-        // `cx`/`cy` son el centro del cubo: `hud_cubo_vertices_en` proyecta
-        // alrededor de (tx, ty). Restar 8 los dejaba 8 px a la izquierda.
-        out.extend(hud_cubo_vertices_en(*id, width, height, cx, cy, 0.72, None));
+        // El jar escala 10 sobre una base de 16: 10/16 = 0.625. El bloque
+        // elegido de Select block se multiplica por 1.6.
+        let escala = if select_block && i == seleccionado { 0.625 * 1.6 } else { 0.625 };
+        out.extend(hud_cubo_vertices_en(*id, width, height, cx, cy, escala, None));
     }
     out
 }
@@ -4712,15 +4727,16 @@ impl Renderer {
     /// 0.0.20a: inventario de bloques. La rejilla es de 9x4 y se navega con
     /// las flechas y Enter; B lo abre y lo cierra.
     pub fn set_inventario(&mut self, ids: &[u8], sel: usize, visible: bool) {
-        let tope = INV_COLS * self.inventario_filas;
+        let cols = if self.select_block { INV_COLS_LATE } else { INV_COLS_OLD };
+        let tope = cols * self.inventario_filas;
         self.inventario.clear();
         self.inventario.extend_from_slice(&ids[..ids.len().min(tope)]);
         self.inventario_sel = sel.min(tope - 1);
         self.inventario_visible = visible;
     }
 
-    /// Filas de la rejilla del inventario. 0.28/0.29 tienen 41 bloques y usan
-    /// cinco filas; el resto sigue con las cuatro de 0.0.20a.
+    /// Filas de la rejilla del inventario. Las dos familias usan cinco filas:
+    /// 0.0.20a tiene 36 bloques en 8x5 y 0.28-0.30 tiene 44 en 9x5.
     pub fn set_inventario_filas(&mut self, filas: usize) {
         self.inventario_filas = filas.clamp(1, 6);
     }
@@ -5000,13 +5016,16 @@ impl Renderer {
                     self.config.height,
                 );
             } else {
-                ui_rect(
+                // c/m.java, e/n.java, e/f.java y e/c.java: velo
+                // 0x60050500 -> 0xA0303060, no un color plano.
+                ui_rect_grad(
                     &mut ui_verts,
                     0.0,
                     0.0,
                     self.config.width as f32,
                     self.config.height as f32,
-                    [5.0 / 255.0, 5.0 / 255.0, 0.0, 0.72],
+                    [5.0 / 255.0, 5.0 / 255.0, 0.0, 0x60 as f32 / 255.0],
+                    [0x30 as f32 / 255.0, 0x30 as f32 / 255.0, 0x60 as f32 / 255.0, 0xA0 as f32 / 255.0],
                     self.config.width,
                     self.config.height,
                 );
@@ -5186,67 +5205,83 @@ impl Renderer {
         // cubos del pase del HUD, como los de la barra rapida.
         if self.inventario_visible && self.select_block {
             // e/d.java: panel de 240x150 desde y=30 y un unico resaltado; no
-            // hay casillas ni velo negro a pantalla completa.
+            // hay casillas ni velo negro a pantalla completa. El panel y el
+            // resaltado son los gradientes ARGB del jar.
             let esc = self.config.height as f32 / 240.0;
             let sw_gui = self.config.width as f32 / esc;
             let x0 = (sw_gui - 240.0) / 2.0;
-            ui_rect(
+            ui_rect_grad(
                 &mut ui_verts,
                 x0 * esc,
                 30.0 * esc,
                 240.0 * esc,
                 150.0 * esc,
-                [0.06, 0.05, 0.05, 0.62],
+                [5.0 / 255.0, 5.0 / 255.0, 0.0, 0x90 as f32 / 255.0],
+                [0x30 as f32 / 255.0, 0x30 as f32 / 255.0, 0x60 as f32 / 255.0, 0xC0 as f32 / 255.0],
                 self.config.width,
                 self.config.height,
             );
-            let col = (self.inventario_sel % INV_COLS) as f32;
-            let row = (self.inventario_sel / INV_COLS) as f32;
-            let cx = sw_gui / 2.0 - 108.0 + col * 24.0;
-            let cy = 60.0 + row * 24.0;
-            ui_rect(
+            let col = (self.inventario_sel % INV_COLS_LATE) as f32;
+            let row = (self.inventario_sel / INV_COLS_LATE) as f32;
+            let cx = sw_gui / 2.0 - 108.0 + col * INV_PASO + 10.0;
+            let cy = INV_Y_LATE + row * INV_PASO + 5.0;
+            ui_rect_grad(
                 &mut ui_verts,
-                // e/d.java: n3-3, n4-8, n3+23, n4+18 (26x26).
-                (cx - 9.0) * esc,
-                (cy - 8.0) * esc,
+                // e/d.java: n3-3, n4-8, n3+23, n4+18 (26x26), blanco
+                // translucido 0x90FFFFFF -> 0xC0FFFFFF.
+                (cx - 13.0) * esc,
+                (cy - 13.0) * esc,
                 26.0 * esc,
                 26.0 * esc,
-                // e/d.java: el resaltado de "Select block" es negro
-                // translucido (ARGB 0x91000000), no el velo blanco de las
-                // preclasicas.
-                [0.0, 0.0, 0.0, 0.57],
+                [1.0, 1.0, 1.0, 0x90 as f32 / 255.0],
+                [1.0, 1.0, 1.0, 0xC0 as f32 / 255.0],
                 self.config.width,
                 self.config.height,
             );
         } else if self.inventario_visible {
             let esc = self.config.height as f32 / 240.0;
             let sw_gui = self.config.width as f32 / esc;
-            let x0 = (sw_gui - INV_ANCHO) / 2.0;
-            let panel = if self.inventario_gris {
-                [0.55, 0.55, 0.55, 0.96]
-            } else {
-                [0.10, 0.10, 0.12, 0.96]
-            };
-            let casilla = if self.inventario_gris {
-                [0.38, 0.38, 0.38, 0.92]
-            } else {
-                [0.16, 0.16, 0.18, 0.90]
-            };
-            ui_rect(&mut ui_verts, 0.0, 0.0, self.config.width as f32, self.config.height as f32, [0.0, 0.0, 0.0, 0.55], self.config.width, self.config.height);
-            let alto = self.inventario_filas as f32 * INV_PASO;
-            ui_rect(&mut ui_verts, (x0 - 4.0) * esc, (INV_Y - 4.0) * esc, (INV_ANCHO + 8.0) * esc, (alto + 8.0) * esc, panel, self.config.width, self.config.height);
-            for i in 0..INV_COLS * self.inventario_filas {
-                let col = (i % INV_COLS) as f32;
-                let row = (i / INV_COLS) as f32;
-                let sx = x0 + col * INV_PASO;
-                let sy = INV_Y + row * INV_PASO;
-                let borde = if i == self.inventario_sel {
-                    [1.0, 1.0, 1.0, 0.95]
-                } else {
-                    [0.35, 0.35, 0.38, 0.85]
-                };
-                ui_rect(&mut ui_verts, sx * esc, sy * esc, 22.0 * esc, 22.0 * esc, borde, self.config.width, self.config.height);
-                ui_rect(&mut ui_verts, (sx + 1.0) * esc, (sy + 1.0) * esc, 20.0 * esc, 20.0 * esc, casilla, self.config.width, self.config.height);
+            let x0 = (sw_gui - INV_ANCHO_OLD) / 2.0;
+            // 0.0.20a: solo el velo a pantalla completa. 0.0.21a-0.0.23a:
+            // panel de 240x150 desde y=30 y resaltado blanco del bloque.
+            ui_rect_grad(
+                &mut ui_verts,
+                0.0,
+                0.0,
+                self.config.width as f32,
+                self.config.height as f32,
+                [5.0 / 255.0, 5.0 / 255.0, 0.0, 0x60 as f32 / 255.0],
+                [0x30 as f32 / 255.0, 0x30 as f32 / 255.0, 0x60 as f32 / 255.0, 0xA0 as f32 / 255.0],
+                self.config.width,
+                self.config.height,
+            );
+            if self.inventario_gris {
+                ui_rect_grad(
+                    &mut ui_verts,
+                    (x0 - 24.0) * esc,
+                    30.0 * esc,
+                    240.0 * esc,
+                    150.0 * esc,
+                    [5.0 / 255.0, 5.0 / 255.0, 0.0, 0x90 as f32 / 255.0],
+                    [0x30 as f32 / 255.0, 0x30 as f32 / 255.0, 0x60 as f32 / 255.0, 0xC0 as f32 / 255.0],
+                    self.config.width,
+                    self.config.height,
+                );
+                let col = (self.inventario_sel % INV_COLS_OLD) as f32;
+                let row = (self.inventario_sel / INV_COLS_OLD) as f32;
+                let cx = x0 + col * INV_PASO + 10.0;
+                let cy = INV_Y_OLD + row * INV_PASO + 5.0;
+                ui_rect_grad(
+                    &mut ui_verts,
+                    (cx - 13.0) * esc,
+                    (cy - 13.0) * esc,
+                    26.0 * esc,
+                    26.0 * esc,
+                    [1.0, 1.0, 1.0, 0x90 as f32 / 255.0],
+                    [1.0, 1.0, 1.0, 0xC0 as f32 / 255.0],
+                    self.config.width,
+                    self.config.height,
+                );
             }
         }
         // Corazones de 0.24/0.25: se dibujan encima del fondo de la barra.
@@ -5409,6 +5444,7 @@ impl Renderer {
                 self.config.height,
                 self.inventario_filas,
                 self.select_block,
+                self.inventario_sel,
             ));
         }
         let hud_count = if !hud_verts.is_empty() && hud_verts.len() <= HUD_VERTS * 64 {
@@ -7185,6 +7221,40 @@ mod tests {
         // La lava normal de 0.0.12a era 148/255; el rojo oscuro, 201/255.
         assert_eq!(get(9, 3, 4)[3], 148);
         assert_eq!(get(9, 0, 0)[3], 201);
+    }
+
+    #[test]
+    fn el_inventario_viejo_usa_ocho_columnas_y_select_block_nueve() {
+        // b/d.java: 8 columnas de 24; e/d.java: 9 columnas de 24. Las dos
+        // familias tienen cinco filas.
+        let viejo = inventario_rects(854, 480, 5, false);
+        assert_eq!(viejo.len(), 40);
+        let nuevo = inventario_rects(854, 480, 5, true);
+        assert_eq!(nuevo.len(), 45);
+        // La caja tactil de 24x24 empieza 10 unidades a la izquierda y 17
+        // arriba del centro del cubo, como n3/n4 del jar.
+        assert!((viejo[0].0.0 - 235.0).abs() < 0.01, "viejo x {}", viejo[0].0.0);
+        assert!((viejo[0].0.1 - 120.0).abs() < 0.01, "viejo y {}", viejo[0].0.1);
+        assert!((nuevo[0].0.0 - 211.0).abs() < 0.01, "nuevo x {}", nuevo[0].0.0);
+        assert!((nuevo[0].0.1 - 96.0).abs() < 0.01, "nuevo y {}", nuevo[0].0.1);
+        // La novena casilla de Select block cae en la primera fila, no en la
+        // segunda como con ocho columnas.
+        assert!((nuevo[8].0.1 - nuevo[0].0.1).abs() < 0.01);
+        assert!((nuevo[8].0.0 - (nuevo[0].0.0 + 8.0 * 48.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn las_burbujas_solo_dibujan_las_que_quedan() {
+        // Hud.a: ceil(airSupply * 10 / 300) sprites, no siempre diez.
+        let mut lleno = Vec::new();
+        hud_aire_tex(&mut lleno, 300, 854, 480, 256.0, 256.0);
+        assert_eq!(lleno.len() / 6, 10);
+        let mut medio = Vec::new();
+        hud_aire_tex(&mut medio, 150, 854, 480, 256.0, 256.0);
+        assert_eq!(medio.len() / 6, 5);
+        let mut vacio = Vec::new();
+        hud_aire_tex(&mut vacio, 0, 854, 480, 256.0, 256.0);
+        assert!(vacio.is_empty());
     }
 
     #[test]

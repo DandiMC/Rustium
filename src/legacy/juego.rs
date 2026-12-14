@@ -657,6 +657,12 @@ fn es_opciones_largas(version: &str) -> bool {
     es_027_familia(version) || es_tardia(version) || es_030_s(version)
 }
 
+/// 0.24/0.25 tienen siete ajustes en dos columnas, Controls... y Done. Es la
+/// misma pantalla que 0.27-0.30 sin "Limit framerate".
+fn es_opciones_7(version: &str) -> bool {
+    es_024(version) || es_025(version)
+}
+
 /// 0.27 y 0.30-s comparten los bloques y el HUD de Survival Test; 0.30-s no
 /// hereda la paleta de pruebas (B), que es un anadido del port para 0.27.
 fn es_027_o_030_s(version: &str) -> bool {
@@ -2056,10 +2062,9 @@ impl App {
             chunk_updates: 0,
             tamano: tamano_inicial((1024, 768)),
             escape_libera: true,
-            // 0.23a ya no enseña el contador. En 0.24-0.30 el jar si lo tiene,
-            // pero solo con F3 (Options.showFrameRate); `contador_visible` lo
-            // enciende con esa tecla y no deja el "FPS N" suelto del port.
-            contador: version != "c0.0.23a",
+            // 0.0.9a anadio el contador. 0.23a lo conserva detras de
+            // Options.showFrameRate; 0.24-0.30 tambien lo encienden con F3.
+            contador: true,
             modo_edicion: true,
             mostrar_version: true,
             eje_y: false,
@@ -2357,6 +2362,29 @@ impl App {
             }
             if std::env::var_os("RD_SMOKE_FPS").is_some() {
                 app.show_fps = true;
+            }
+            // RD_SMOKE_RATON=x,y coloca el cursor en pixeles fisicos para
+            // fotografiar el estado hover de los botones sin mover el raton.
+            if let Ok(v) = std::env::var("RD_SMOKE_RATON") {
+                if let Some((x, y)) = v.split_once(',') {
+                    app.raton = (
+                        x.trim().parse().unwrap_or(0.0),
+                        y.trim().parse().unwrap_or(0.0),
+                    );
+                }
+            }
+            // RD_SMOKE_SALUD=N deja la vida a N corazones (0..20) para las
+            // capturas de corazones llenos, medios y vacios.
+            if let Ok(v) = std::env::var("RD_SMOKE_SALUD") {
+                if let Ok(n) = v.trim().parse::<i32>() {
+                    app.salud = n.clamp(0, 20);
+                }
+            }
+            // RD_SMOKE_AIRE=N fija el airSupply (0..300) para las burbujas.
+            if let Ok(v) = std::env::var("RD_SMOKE_AIRE") {
+                if let Ok(n) = v.trim().parse::<i32>() {
+                    app.aire = n.clamp(0, 300);
+                }
             }
             if std::env::var_os("RD_SMOKE_CAMINA").is_some() {
                 app.keys.insert("w".to_string());
@@ -2720,15 +2748,10 @@ impl App {
                 22.0,
             ));
         }
-        // 0.24 solo enseñaba los puntos al morir; 0.25 los fija arriba a la
-        // derecha con `hud_derecha`. La salud, las flechas y la barra rapida
-        // van dibujadas como iconos, no como estas lineas de texto.
-        if es_024(self.version) && self.muerto {
-            lineas.push((format!("Score: {}", self.puntuacion), 2.0, 42.0));
-        }
         // Pantalla de muerte del jar (c/p.java): velo en gradiente, "Game over!"
         // a doble tamano en y=60 (30 con glScalef(2,2,2)), el Score en y=100 y
-        // dos botones a h/4+72 y h/4+96; el segundo, apagado sin sesion.
+        // los botones a h/4+72 y h/4+96. 0.24 solo tiene Generate; 0.25 anade
+        // Load, apagado sin sesion.
         let mut grande = Vec::new();
         if self.muerto && self.pausa_pagina != 2 && es_supervivencia(self.version) {
             let (wg, hg) = self.tamano_gui();
@@ -2740,9 +2763,11 @@ impl App {
             let generar = "Generate new level...".to_string();
             let ancho = self.ancho_hud(&generar);
             lineas.push((generar, wg / 2.0 - ancho / 2.0, hg / 4.0 + 78.0));
-            let cargar = "&7Load level..".to_string();
-            let ancho = self.ancho_hud(&cargar);
-            lineas.push((cargar, wg / 2.0 - ancho / 2.0, hg / 4.0 + 102.0));
+            if !es_024(self.version) {
+                let cargar = "&7Load level..".to_string();
+                let ancho = self.ancho_hud(&cargar);
+                lineas.push((cargar, wg / 2.0 - ancho / 2.0, hg / 4.0 + 102.0));
+            }
         }
         // 0.0.17a: la lista de jugadores aparece mientras se mantiene Tab.
         if self.tab_lista && es_lista_jugadores(self.version) {
@@ -2760,26 +2785,12 @@ impl App {
                 32.0,
             ));
         }
-        if self.inventario_abierto && es_tardia(self.version) {
-            // e/d.java: la pantalla se llama "Select block" y el titulo va
-            // centrado en y=40, no la ayuda generica del inventario viejo.
+        if self.inventario_abierto && (es_tardia(self.version) || es_020a(self.version)) {
+            // e/d.java y b/d.java: la pantalla se llama "Select block" y el
+            // titulo va centrado en y=40. No hay ayuda extra en el jar.
             let (wg, _) = self.tamano_gui();
             let ancho = self.ancho_hud("Select block");
             lineas.push(("Select block".to_string(), wg / 2.0 - ancho / 2.0, 40.0));
-        }
-        // La ayuda de flechas y Enter es de 0.0.20a: 0.24/0.25 no tienen esa
-        // pantalla (el inventario es la barra) y 0.27-0.30 usan Select block.
-        if self.inventario_abierto && es_020a(self.version) {
-            lineas.push(("INVENTARIO: flechas + Enter, B cierra".to_string(), 2.0, 42.0));
-            lineas.push((
-                format!(
-                    "Casilla {}: {}",
-                    self.hotbar_sel + 1,
-                    tiles::nombre(self.pintura)
-                ),
-                2.0,
-                52.0,
-            ));
         }
         // 0.24/0.25: menu de pausa con los botones de gui.png (c/m.java).
         if self.pausa && (es_supervivencia(self.version) || es_opciones_largas(self.version)) {
@@ -2858,13 +2869,28 @@ impl App {
                     .map(|t| t.elapsed().as_secs_f32() < 8.0)
                     .unwrap_or(false))
         {
-            let visibles = if self.chat_abierto { 6 } else { 3 };
+            // 0.19a-0.21a: 8 px por linea desde g-8-16; 0.22a-0.30: 9 px
+            // desde g-8-20. El jar dibuja hasta diez lineas y la entrada en
+            // (4, g-12).
+            let (paso, base) = if es_022a(self.version)
+                || es_024(self.version)
+                || es_025(self.version)
+                || es_027_familia(self.version)
+                || es_tardia(self.version)
+                || es_030_s(self.version)
+            {
+                (9.0, 212.0)
+            } else {
+                (8.0, 216.0)
+            };
+            let visibles = 10;
             let inicio = self.chat_log.len().saturating_sub(visibles);
-            for (i, l) in self.chat_log[inicio..].iter().enumerate() {
-                lineas.push((l.clone(), 2.0, 160.0 + i as f32 * 10.0));
+            for (i, l) in self.chat_log[inicio..].iter().rev().enumerate() {
+                lineas.push((l.clone(), 2.0, base - i as f32 * paso));
             }
             if self.chat_abierto {
-                lineas.push((format!("> {}_", self.chat_texto), 2.0, 228.0));
+                let cursor = if self.ticks / 6 % 2 == 0 { "_" } else { "" };
+                lineas.push((format!("> {}{cursor}", self.chat_texto), 4.0, 228.0));
             }
         }
         // Hud.a: el contador de la casilla va en su esquina inferior derecha y
@@ -2874,7 +2900,7 @@ impl App {
             for i in 0..9usize {
                 if self.inv_slots[i] > 0 && self.inv_count[i] > 1 {
                     let n = self.inv_count[i].to_string();
-                    let ancho = n.chars().count() as f32 * 6.0;
+                    let ancho = self.ancho_hud(&n);
                     lineas.push((
                         n,
                         wg / 2.0 - 90.0 + i as f32 * 20.0 + 19.0 - ancho,
@@ -3160,28 +3186,28 @@ impl App {
                     if self.inventario_abierto {
                         if state == ElementState::Pressed && !repeat {
                             let total = self.inventario_ids.len().max(1);
-                            // 0.28-0.30 tienen 44 bloques: cinco filas. El salto
-                            // vertical no puede seguir clavado en las cuatro de
-                            // 0.0.20a.
-                            let filas = ((total + 8) / 9).max(1);
-                            let col = self.inventario_sel % 9;
-                            let row = self.inventario_sel / 9;
+                            // 0.0.20a-0.0.23a: 8 columnas; 0.28-0.30: 9. Las
+                            // dos familias usan cinco filas.
+                            let cols = if es_tardia(self.version) { 9 } else { 8 };
+                            let filas = ((total + cols - 1) / cols).max(1);
+                            let col = self.inventario_sel % cols;
+                            let row = self.inventario_sel / cols;
                             match &logical_key {
                                 Key::Named(NamedKey::Escape) => self.cerrar_inventario(),
                                 Key::Character(c) if c.eq_ignore_ascii_case("b") => {
                                     self.cerrar_inventario()
                                 }
                                 Key::Named(NamedKey::ArrowLeft) => {
-                                    self.inventario_sel = row * 9 + (col + 8) % 9;
+                                    self.inventario_sel = row * cols + (col + cols - 1) % cols;
                                 }
                                 Key::Named(NamedKey::ArrowRight) => {
-                                    self.inventario_sel = row * 9 + (col + 1) % 9;
+                                    self.inventario_sel = row * cols + (col + 1) % cols;
                                 }
                                 Key::Named(NamedKey::ArrowUp) => {
-                                    self.inventario_sel = ((row + filas - 1) % filas) * 9 + col;
+                                    self.inventario_sel = ((row + filas - 1) % filas) * cols + col;
                                 }
                                 Key::Named(NamedKey::ArrowDown) => {
-                                    self.inventario_sel = ((row + 1) % filas) * 9 + col;
+                                    self.inventario_sel = ((row + 1) % filas) * cols + col;
                                 }
                                 Key::Named(NamedKey::Enter) => self.elegir_del_inventario(),
                                 // 0.28-0.30: el bucle de l.java cambia `selected`
@@ -3843,6 +3869,10 @@ impl App {
     /// Mob.tick: airSupply de 300 ticks. `isUnderWater` del jar mira el
     /// bloque 0.12 por encima de los pies, no la altura de los ojos.
     fn actualizar_aire(&mut self) {
+        // Arnés: RD_SMOKE_AIRE fija el aire para la foto de las burbujas.
+        if std::env::var_os("RD_SMOKE_AIRE").is_some() {
+            return;
+        }
         if !es_supervivencia(self.version) || self.muerto {
             self.aire = 300;
             return;
@@ -5121,7 +5151,9 @@ impl App {
     /// Botones del menu de pausa (c/m.java): 200x20 centrados, a h/4 y luego
     /// cada 24; el de volver al juego va en h/4+120.
     fn ancho_boton_pausa(&self, i: usize) -> f32 {
-        if (self.pausa_pagina == 1 && es_opciones_largas(self.version) && i >= 2)
+        if (self.pausa_pagina == 1
+            && (es_opciones_largas(self.version) || es_opciones_7(self.version))
+            && i >= 2)
             || (self.pausa_pagina == 3 && i < 10)
         {
             150.0
@@ -5151,9 +5183,11 @@ impl App {
             let row = (i / 2) as f32;
             return (wg / 2.0 - 155.0 + col * 160.0, hg / 6.0 + row * 24.0);
         }
-        if self.pausa_pagina == 1 && es_opciones_largas(self.version) {
-            // e/f.java: ocho opciones de 150x20 en dos columnas, Controls...
-            // en c/6+132 y Done en c/6+168.
+        if self.pausa_pagina == 1
+            && (es_opciones_largas(self.version) || es_opciones_7(self.version))
+        {
+            // e/f.java y c/e.java: ajustes de 150x20 en dos columnas,
+            // Controls... en c/6+132 y Done en c/6+168.
             if i == 0 {
                 return (wg / 2.0 - 100.0, hg / 6.0 + 168.0);
             }
@@ -5233,6 +5267,30 @@ impl App {
                 ),
             ];
         }
+        if self.pausa_pagina == 1 && es_opciones_7(self.version) {
+            // c/e.java (0.24/0.25): siete ajustes, Controls... y Done.
+            let distancias = ["FAR", "NORMAL", "SHORT", "TINY"];
+            return vec![
+                "Done".to_string(),
+                "Controls...".to_string(),
+                format!("Music: {}", if self.musica { "ON" } else { "OFF" }),
+                format!("Sound: {}", if self.sonido { "ON" } else { "OFF" }),
+                format!(
+                    "Invert mouse: {}",
+                    if self.invertir_y { "ON" } else { "OFF" }
+                ),
+                format!("Show FPS: {}", if self.show_fps { "ON" } else { "OFF" }),
+                format!(
+                    "Render distance: {}",
+                    distancias[self.vista.min(3) as usize]
+                ),
+                format!(
+                    "View bobbing: {}",
+                    if self.bobbing { "ON" } else { "OFF" }
+                ),
+                format!("3d anaglyph: {}", if self.anaglifo { "ON" } else { "OFF" }),
+            ];
+        }
         if self.pausa_pagina == 1 {
             vec![
                 "Done".to_string(),
@@ -5252,7 +5310,11 @@ impl App {
                 "Back to game".to_string(),
                 "Options...".to_string(),
                 "Generate new level...".to_string(),
-                "Save level..".to_string(),
+                if es_024(self.version) {
+                    "&7Save level..".to_string()
+                } else {
+                    "Save level..".to_string()
+                },
                 if es_opciones_largas(self.version) {
                     "Load level..".to_string()
                 } else {
@@ -5265,7 +5327,7 @@ impl App {
 
     fn boton_pausa_en(&self, mx: f32, my: f32) -> Option<usize> {
         for i in 0..self.etiquetas_pausa().len() {
-            if self.pausa_pagina == 0 && i == 4 && !es_opciones_largas(self.version) {
+            if self.pausa_boton_apagado(i) {
                 continue;
             }
             let (bx, by) = self.boton_pausa_pos(i);
@@ -5285,8 +5347,13 @@ impl App {
     fn botones_muerte_hud(&self) -> Vec<([f32; 4], u8)> {
         let (mx, my) = self.raton_gui();
         let (wg, hg) = self.tamano_gui();
-        [72.0f32, 96.0]
-            .iter()
+        // c/p.java: 0.24 solo tiene Generate; 0.25 anade Load, apagado.
+        let dys: &[f32] = if es_024(self.version) {
+            &[72.0]
+        } else {
+            &[72.0, 96.0]
+        };
+        dys.iter()
             .enumerate()
             .map(|(i, dy)| {
                 let bx = wg / 2.0 - 100.0;
@@ -5312,9 +5379,7 @@ impl App {
                 let ancho = self.ancho_boton_pausa(i);
                 let dentro = mx >= bx && mx < bx + ancho && my >= by && my < by + 20.0;
                 // Estado 0 de gui.png = boton apagado.
-                let apagado = self.pausa_pagina == 0
-                    && i == 4
-                    && !es_opciones_largas(self.version);
+                let apagado = self.pausa_boton_apagado(i);
                 let estado = if apagado {
                     0
                 } else if dentro {
@@ -5347,7 +5412,10 @@ impl App {
     /// construccion y encendida con F3 en 0.24-0.30.
     fn contador_visible(&self) -> bool {
         self.contador
-            && if es_supervivencia(self.version) || es_tardia(self.version) {
+            && if es_023a(self.version)
+                || es_supervivencia(self.version)
+                || es_tardia(self.version)
+            {
                 self.show_fps
             } else {
                 self.hud_visible
@@ -5358,20 +5426,27 @@ impl App {
         let n = self.etiquetas_pausa().len().max(1) as isize;
         for _ in 0..n {
             self.pausa_sel = ((self.pausa_sel as isize + delta + n) % n) as usize;
-            if !(self.pausa_pagina == 0
-                && self.pausa_sel == 4
-                && !es_opciones_largas(self.version))
-            {
+            if !self.pausa_boton_apagado(self.pausa_sel) {
                 break;
             }
         }
+    }
+
+    /// Botones apagados del menu de pausa: Load en 0.24/0.25 y Save en 0.24.
+    fn pausa_boton_apagado(&self, i: usize) -> bool {
+        if self.pausa_pagina != 0 {
+            return false;
+        }
+        (i == 4 && !es_opciones_largas(self.version)) || (i == 3 && es_024(self.version))
     }
 
     /// Flechas izquierda/derecha en las pantallas de dos columnas (Options y
     /// Controls de 0.27-0.30). En las listas de una columna se comportan como
     /// arriba/abajo para no dejar el cursor atrapado.
     fn mover_pausa_col(&mut self, delta: isize) {
-        if self.pausa_pagina == 1 && es_opciones_largas(self.version) {
+        if self.pausa_pagina == 1
+            && (es_opciones_largas(self.version) || es_opciones_7(self.version))
+        {
             if self.pausa_sel >= 2 {
                 let j = self.pausa_sel - 2;
                 let row = j / 2;
@@ -5458,6 +5533,33 @@ impl App {
                     7 => self.bobbing = !self.bobbing,
                     8 => self.anaglifo = !self.anaglifo,
                     9 => self.limitar_fps = !self.limitar_fps,
+                    _ => {}
+                }
+                return;
+            }
+            if es_opciones_7(self.version) {
+                match self.pausa_sel {
+                    0 => {
+                        self.pausa_pagina = 0;
+                        self.pausa_sel = 0;
+                    }
+                    1 => {
+                        self.pausa_pagina = 3;
+                        self.pausa_sel = 0;
+                    }
+                    2 => self.musica = !self.musica,
+                    3 => {
+                        self.sonido = !self.sonido;
+                        self.audio.activar(self.sonido);
+                    }
+                    4 => self.invertir_y = !self.invertir_y,
+                    5 => self.show_fps = !self.show_fps,
+                    6 => {
+                        self.vista = (self.vista + 1) & 3;
+                        self.distancia_corta = self.vista >= 2;
+                    }
+                    7 => self.bobbing = !self.bobbing,
+                    8 => self.anaglifo = !self.anaglifo,
                     _ => {}
                 }
                 return;
@@ -5865,7 +5967,7 @@ impl App {
         // Inventario de rejilla (0.0.20a): tocar una casilla elige ese bloque.
         if self.inventario_abierto && !es_tardia(self.version) {
             for (i, ((bx, by), (bw, bh))) in
-                crate::render::inventario_rects(ancho, alto, 4, false)
+                crate::render::inventario_rects(ancho, alto, 5, false)
                     .into_iter()
                     .enumerate()
             {
@@ -6247,8 +6349,10 @@ impl ApplicationHandler for App {
                     let (mx, my) = self.raton_gui();
                     let (wg, _) = self.tamano_gui();
                     let x0 = wg / 2.0 - 108.0;
-                    let col = ((mx - (x0 - 12.0)) / 24.0).floor();
-                    let row = ((my - (60.0 - 12.0)) / 24.0).floor();
+                    // e/d.java: n4 = b/2 + col*24 -108 -3 y n5 = c/2 +
+                    // row*24 -60 +3; la caja mide 24x24.
+                    let col = ((mx - (x0 - 3.0)) / 24.0).floor();
+                    let row = ((my - 51.0) / 24.0).floor();
                     if (0.0..9.0).contains(&col) && (0.0..5.0).contains(&row) {
                         let i = (row as usize) * 9 + col as usize;
                         if i < self.inventario_ids.len() {
@@ -7864,7 +7968,7 @@ impl ApplicationHandler for App {
             if es_020a(self.version) || es_tardia(self.version) {
                 r.inventario_gris = es_021a(self.version);
                 r.set_select_block(es_tardia(self.version));
-                r.set_inventario_filas(if es_tardia(self.version) { 5 } else { 4 });
+                r.set_inventario_filas(5);
                 r.set_inventario(
                     &self.inventario_ids,
                     self.inventario_sel,
@@ -9556,7 +9660,7 @@ mod tests {
         let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
         app.pausa = true;
         app.pausa_pagina = 1;
-        app.pausa_sel = 4;
+        app.pausa_sel = 5;
         let hud_antes = app.hud_visible;
         app.accion_pausa();
         assert!(app.show_fps);
@@ -9569,19 +9673,19 @@ mod tests {
         app.pausa = true;
         app.pausa_pagina = 1;
         let hud = app.hud_visible;
-        app.pausa_sel = 1;
+        app.pausa_sel = 3;
         let sonido = app.sonido;
         app.accion_pausa();
         assert_eq!(app.sonido, !sonido);
-        app.pausa_sel = 2;
+        app.pausa_sel = 4;
         let invertir = app.invertir_y;
         app.accion_pausa();
         assert_eq!(app.invertir_y, !invertir);
-        app.pausa_sel = 3;
-        let distancia = app.distancia_corta;
+        app.pausa_sel = 6;
+        let vista = app.vista;
         app.accion_pausa();
-        assert_eq!(app.distancia_corta, !distancia);
-        app.pausa_sel = 4;
+        assert_eq!(app.vista, (vista + 1) & 3);
+        app.pausa_sel = 5;
         app.accion_pausa();
         assert!(app.show_fps);
         assert_eq!(app.hud_visible, hud);
@@ -9626,6 +9730,57 @@ mod tests {
         let (_, abajo) = rumbo_hacia(5.0, 0.0, -5.0);
         assert!(arriba < 0.0);
         assert!(abajo > 0.0);
+    }
+
+    #[test]
+    fn el_menu_de_024_tiene_siete_ajustes_y_save_apagado() {
+        let mut app = App::new("0.24_SURVIVAL_TEST", Modo::Clasico);
+        app.pausa = true;
+        app.pausa_pagina = 1;
+        let e = app.etiquetas_pausa();
+        // c/e.java: siete ajustes, Controls... y Done. No hay Limit framerate.
+        assert_eq!(e.len(), 9);
+        assert_eq!(e[0], "Done");
+        assert_eq!(e[1], "Controls...");
+        assert_eq!(e[8], "3d anaglyph: OFF");
+        assert!(!e.iter().any(|l| l.contains("Limit framerate")));
+        assert_eq!(app.ancho_boton_pausa(2), 150.0);
+        assert_eq!(app.ancho_boton_pausa(0), 200.0);
+        // Save level.. esta apagado en 0.24; Load tambien.
+        app.pausa_pagina = 0;
+        assert!(app.pausa_boton_apagado(3));
+        assert!(app.pausa_boton_apagado(4));
+        assert!(!app.pausa_boton_apagado(2));
+        // 0.25 enciende Save y deja Load apagado.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.pausa = true;
+        assert!(!app.pausa_boton_apagado(3));
+        assert!(app.pausa_boton_apagado(4));
+        // 0.28 tiene los dos activos.
+        let mut app = App::new("0.28_01", Modo::Clasico);
+        app.pausa = true;
+        assert!(!app.pausa_boton_apagado(3));
+        assert!(!app.pausa_boton_apagado(4));
+    }
+
+    #[test]
+    fn la_muerte_de_024_solo_tiene_generate() {
+        let mut app = App::new("0.24_SURVIVAL_TEST", Modo::Clasico);
+        app.muerto = true;
+        assert_eq!(app.botones_muerte_hud().len(), 1);
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        app.muerto = true;
+        assert_eq!(app.botones_muerte_hud().len(), 2);
+    }
+
+    #[test]
+    fn el_contador_de_023a_lo_enciende_show_fps() {
+        let mut app = App::new("c0.0.23a", Modo::Clasico);
+        assert!(!app.contador_visible());
+        app.show_fps = true;
+        assert!(app.contador_visible());
+        app.hud_visible = false;
+        assert!(app.contador_visible());
     }
 
     #[test]
