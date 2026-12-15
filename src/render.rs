@@ -1175,6 +1175,9 @@ pub struct TactilGeom {
     /// Centro y radio del stick de movimiento (abajo a la izquierda).
     pub stick: (f32, f32),
     pub stick_r: f32,
+    /// Radio base del stick (el de escala 1.0). La velocidad al mover el dedo
+    /// se mide con este radio para que agrandar la GUI no cambie la respuesta.
+    pub stick_respuesta: f32,
     /// Salto abajo a la derecha; romper a su izquierda y colocar en diagonal.
     pub salto: (f32, f32),
     pub romper: (f32, f32),
@@ -1216,10 +1219,14 @@ fn tecla_r(height: f32) -> f32 {
 /// Centros de la fila de teclas extra, centrada en la parte superior. La
 /// comparten el dibujo y `legacy::juego::toque`.
 pub fn teclas_geometria(width: f32, height: f32, n: usize) -> Vec<(f32, f32, f32)> {
+    teclas_geometria_k(width, height, n, escala_interfaz())
+}
+
+/// Igual que `teclas_geometria`, pero con la escala dada (para pruebas).
+fn teclas_geometria_k(width: f32, height: f32, n: usize, k: f32) -> Vec<(f32, f32, f32)> {
     if n == 0 {
         return Vec::new();
     }
-    let k = escala_interfaz();
     let r = tecla_r(height) * k;
     // La primera linea del HUD (version a la izquierda, "Score" a la derecha)
     // vive en y=2..10 del espacio de 240. La fila va centrada arriba y baja lo
@@ -1238,14 +1245,21 @@ pub fn teclas_geometria(width: f32, height: f32, n: usize) -> Vec<(f32, f32, f32
 /// centrada abajo, como la dibuja `hud_hotbar_vertices`; sirve para que un toque
 /// elija casilla.
 pub fn barra_rects(width: u32, height: u32) -> [((f32, f32), (f32, f32)); 9] {
+    barra_rects_k(width, height, escala_interfaz())
+}
+
+/// Casillas de la barra con una escala dada. Las casillas coinciden con el
+/// fondo de 182x22 dibujado: borde de 1, huecos de 20 y anclaje en el centro
+/// de abajo (240). La caja tactil es 10 unidades mas alta para el dedo.
+fn barra_rects_k(width: u32, height: u32, k: f32) -> [((f32, f32), (f32, f32)); 9] {
     let alto = height.max(1) as f32;
     let sw = width as f32 * 240.0 / alto;
     let s = alto / 240.0;
-    let k = escala_interfaz();
     let mut out = [((0.0, 0.0), (0.0, 0.0)); 9];
     for (i, hueco) in out.iter_mut().enumerate() {
-        // Misma escala que la barra dibujada: anclada al centro de abajo.
-        let x = sw / 2.0 + (-100.0 + i as f32 * 20.0) * k;
+        // x0 del fondo = sw/2 - 91k; el primer hueco empieza en x0 + k y mide
+        // 20k, igual que el marco de la casilla dibujada.
+        let x = sw / 2.0 + (-90.0 + i as f32 * 20.0) * k;
         let y = 240.0 - 30.0 * k;
         *hueco = ((x * s, y * s), (20.0 * k * s, 30.0 * k * s));
     }
@@ -1276,18 +1290,25 @@ pub fn inventario_rects(width: u32, height: u32, filas: usize, select_block: boo
 }
 
 pub fn tactil_geometria(width: f32, height: f32) -> TactilGeom {
+    tactil_geometria_k(width, height, escala_interfaz())
+}
+
+/// Geometria tactil con una escala dada. El radio visual y la zona sensible
+/// crecen con k; la respuesta del stick se mide con el radio base.
+fn tactil_geometria_k(width: f32, height: f32, k: f32) -> TactilGeom {
     let lado = width.min(height);
-    let k = escala_interfaz();
     // En un telefono el lado corto pasa de 1000 px y el stick queda en ~160 px
     // de radio, comodo para el pulgar; en una ventana pequena no baja de 56.
     // La escala de interfaz crece los radios sin que invadan toda la pantalla.
-    let stick_r = ((lado * 0.15).clamp(56.0, 190.0) * k).min(lado * 0.35);
+    let stick_base = (lado * 0.15).clamp(56.0, 190.0);
+    let stick_r = (stick_base * k).min(lado * 0.35);
     let boton_r = ((lado * 0.082).clamp(34.0, 100.0) * k).min(lado * 0.18);
     let m = lado * 0.03 + 10.0;
     let salto = (width - m - boton_r, height - m - boton_r);
     TactilGeom {
         stick: (m + stick_r, height - m - stick_r),
         stick_r,
+        stick_respuesta: stick_base,
         salto,
         romper: (salto.0 - boton_r * 2.3, salto.1),
         colocar: (salto.0 - boton_r * 1.15, salto.1 - boton_r * 1.9),
@@ -2659,6 +2680,10 @@ fn hud_cubo_vertices_en(
 // /gui/gui.png y /gui/icons.png. Se dibujan en el mismo espacio de la GUI que
 // el original (240 de alto) y con la UV de esos sprites, sin rectangulos
 // pintados a mano.
+/// Rectangulo de textura en espacio de GUI (240 de alto). `w`/`h` son lo que
+/// ocupa en pantalla y `uw`/`uh` lo que se recorta de la textura: al escalar
+/// la GUI cambia el tamano dibujado, no la parte del sprite que se lee.
+#[allow(clippy::too_many_arguments)]
 fn hud_tex_quad(
     out: &mut Vec<Vertex>,
     x: f32,
@@ -2667,6 +2692,8 @@ fn hud_tex_quad(
     h: f32,
     u: f32,
     v: f32,
+    uw: f32,
+    uh: f32,
     tw: f32,
     th: f32,
     sw: f32,
@@ -2675,7 +2702,7 @@ fn hud_tex_quad(
     let x1 = 2.0 * (x + w) / sw - 1.0;
     let y0 = 1.0 - 2.0 * y / 240.0;
     let y1 = 1.0 - 2.0 * (y + h) / 240.0;
-    let (u0, v0, u1, v1) = (u / tw, v / th, (u + w) / tw, (v + h) / th);
+    let (u0, v0, u1, v1) = (u / tw, v / th, (u + uw) / tw, (v + uh) / th);
     let vert = |px: f32, py: f32, tu: f32, tv: f32| Vertex {
         pos: [px, py, 0.0],
         uv: [tu, tv],
@@ -2755,20 +2782,20 @@ fn hud_corazones_tex(
             y += rnd.next_int(2) as f32 * k;
         }
         let lado = 9.0 * k;
-        hud_tex_quad(out, x, y, lado, lado, (16 + parpadeo * 9) as f32, 0.0, tw, th, sw);
+        hud_tex_quad(out, x, y, lado, lado, (16 + parpadeo * 9) as f32, 0.0, 9.0, 9.0, tw, th, sw);
         if parpadeo != 0 {
             if i * 2 + 1 < previa {
-                hud_tex_quad(out, x, y, lado, lado, 70.0, 0.0, tw, th, sw);
+                hud_tex_quad(out, x, y, lado, lado, 70.0, 0.0, 9.0, 9.0, tw, th, sw);
             }
             if i * 2 + 1 == previa {
-                hud_tex_quad(out, x, y, lado, lado, 79.0, 0.0, tw, th, sw);
+                hud_tex_quad(out, x, y, lado, lado, 79.0, 0.0, 9.0, 9.0, tw, th, sw);
             }
         }
         if i * 2 + 1 < salud {
-            hud_tex_quad(out, x, y, lado, lado, 52.0, 0.0, tw, th, sw);
+            hud_tex_quad(out, x, y, lado, lado, 52.0, 0.0, 9.0, 9.0, tw, th, sw);
         }
         if i * 2 + 1 == salud {
-            hud_tex_quad(out, x, y, lado, lado, 61.0, 0.0, tw, th, sw);
+            hud_tex_quad(out, x, y, lado, lado, 61.0, 0.0, 9.0, 9.0, tw, th, sw);
         }
     }
 }
@@ -2796,7 +2823,7 @@ fn hud_aire_tex(
         let y = 240.0 - 41.0 * k;
         let (u, v) = if i < llenas { (16.0, 18.0) } else { (25.0, 18.0) };
         let lado = 9.0 * k;
-        hud_tex_quad(out, x, y, lado, lado, u, v, tw, th, sw);
+        hud_tex_quad(out, x, y, lado, lado, u, v, 9.0, 9.0, tw, th, sw);
     }
 }
 
@@ -2818,10 +2845,21 @@ fn hud_icono_barra_025(
     if id == 6 || matches!(id, 36..=39) {
         // El arbusto y las plantas no son cubos: se dibujan como dos planos
         // cruzados, con la misma escala 10 de la matriz del jar (no 0.625).
+        // Se generan a escala 1 y luego se escalan sus vertices alrededor del
+        // centro inferior, igual que el resto de iconos de la barra.
         let sw = width as f32 * 240.0 / height.max(1) as f32;
-        let stx = sw / 2.0 + (tx - sw / 2.0) * k;
-        let sty = 240.0 + (ty - 240.0) * k;
-        return hud_cubo_vertices_en(id, width, height, stx, sty, k, pop);
+        let mut vs = hud_cubo_vertices_en(id, width, height, tx, ty, 1.0, pop);
+        if (k - 1.0).abs() > 0.0001 {
+            for v in &mut vs {
+                let gx = (v.pos[0] + 1.0) * 0.5 * sw;
+                let gy = (1.0 - v.pos[1]) * 0.5 * 240.0;
+                let gx2 = sw * 0.5 + (gx - sw * 0.5) * k;
+                let gy2 = 240.0 + (gy - 240.0) * k;
+                v.pos[0] = 2.0 * gx2 / sw - 1.0;
+                v.pos[1] = 1.0 - 2.0 * gy2 / 240.0;
+            }
+        }
+        return vs;
     }
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     let sh = 240.0f32;
@@ -5836,6 +5874,8 @@ impl Renderer {
                     16.0,
                     0.0,
                     0.0,
+                    16.0,
+                    16.0,
                     self.hud_icons_tam[0],
                     self.hud_icons_tam[1],
                     hud_sw,
@@ -5908,7 +5948,7 @@ impl Renderer {
                 let (bx, by, bw, bh) = (caja[0], caja[1], caja[2], caja[3]);
                 let v = 46.0 + 20.0 * *estado as f32;
                 hud_tex_quad(
-                    &mut tex_menu, bx, by, bw / 2.0, bh, 0.0, v, tw, th, hud_sw,
+                    &mut tex_menu, bx, by, bw / 2.0, bh, 0.0, v, bw / 2.0, bh, tw, th, hud_sw,
                 );
                 hud_tex_quad(
                     &mut tex_menu,
@@ -5918,6 +5958,8 @@ impl Renderer {
                     bh,
                     200.0 - bw / 2.0,
                     v,
+                    bw / 2.0,
+                    bh,
                     tw,
                     th,
                     hud_sw,
@@ -6088,7 +6130,7 @@ impl Renderer {
                 // encima de la barra.
                 let (tw, th) = (self.hud_gui_tam[0], self.hud_gui_tam[1]);
                 hud_tex_quad(
-                    &mut tex_gui, x0, y0, 182.0 * k, 22.0 * k, 0.0, 0.0, tw, th, hud_sw,
+                    &mut tex_gui, x0, y0, 182.0 * k, 22.0 * k, 0.0, 0.0, 182.0, 22.0, tw, th, hud_sw,
                 );
                 hud_tex_quad(
                     &mut tex_gui,
@@ -6097,6 +6139,8 @@ impl Renderer {
                     24.0 * k,
                     22.0 * k,
                     0.0,
+                    22.0,
+                    24.0,
                     22.0,
                     tw,
                     th,
@@ -8816,5 +8860,90 @@ mod tests {
         assert_eq!(get(14, 8, 8)[3] < 255, true, "agua translucida");
         assert_ne!(get(64, 8, 8), get(79, 8, 8), "telas distintas");
         assert_eq!(get(1, 3, 3)[3], 255);
+    }
+
+    #[test]
+    fn la_barra_tactil_coincide_con_su_dibujo_en_todas_las_escalas() {
+        for k in [0.8f32, 1.0, 1.25, 1.5] {
+            for (w, h) in [(2400u32, 1080u32), (1920, 1080), (1280, 720)] {
+                let s = h as f32 / 240.0;
+                let sw = w as f32 * 240.0 / h as f32;
+                let rects = barra_rects_k(w, h, k);
+                let x0 = sw / 2.0 - 91.0 * k;
+                for (i, ((bx, by), (bw, bh))) in rects.iter().enumerate() {
+                    // El hueco dibujado empieza en x0 + (1 + 20i)k y mide 20k.
+                    let dib_x = (x0 + (1.0 + i as f32 * 20.0) * k) * s;
+                    assert!((bx - dib_x).abs() < 0.01, "k={k} i={i} x={bx} dib={dib_x}");
+                    assert!((bw - 20.0 * k * s).abs() < 0.01, "k={k} i={i} w={bw}");
+                    // La caja del dedo cubre la barra (240-22k..240) y sube
+                    // un poco por encima para que sea facil de pulsar.
+                    assert!((by - (240.0 - 30.0 * k) * s).abs() < 0.01, "k={k} i={i} y={by}");
+                    assert!((bh - 30.0 * k * s).abs() < 0.01, "k={k} i={i} h={bh}");
+                    assert!(*by <= (240.0 - 22.0 * k) * s + 0.01);
+                }
+                for i in 1..9 {
+                    assert!(rects[i].0.0 >= rects[i - 1].0.0 + rects[i - 1].1.0 - 0.01, "k={k} i={i}");
+                }
+                assert!(rects[0].0.0 >= 0.0, "k={k}");
+                assert!(rects[8].0.0 + rects[8].1.0 <= w as f32, "k={k}");
+            }
+        }
+    }
+
+    #[test]
+    fn escalar_la_gui_no_estira_la_textura_de_corazones_ni_barra() {
+        // Un corazon de 9x9 dibujado a 13.5 (k=1.5) debe seguir leyendo 9 px
+        // de icons.png, no 13.5.
+        let mut out = Vec::new();
+        hud_tex_quad(&mut out, 100.0, 200.0, 13.5, 13.5, 52.0, 0.0, 9.0, 9.0, 256.0, 256.0, 533.3333);
+        let us: Vec<f32> = out.iter().map(|v| v.uv[0]).collect();
+        let vs: Vec<f32> = out.iter().map(|v| v.uv[1]).collect();
+        let (umin, umax) = (
+            us.iter().cloned().fold(f32::MAX, f32::min),
+            us.iter().cloned().fold(f32::MIN, f32::max),
+        );
+        let (vmin, vmax) = (
+            vs.iter().cloned().fold(f32::MAX, f32::min),
+            vs.iter().cloned().fold(f32::MIN, f32::max),
+        );
+        assert!((umax - umin - 9.0 / 256.0).abs() < 1e-5);
+        assert!((vmax - vmin - 9.0 / 256.0).abs() < 1e-5);
+        assert!((umin - 52.0 / 256.0).abs() < 1e-5);
+        // La barra (182x22) a k=1.5 lee 182x22 px de gui.png.
+        let mut bar = Vec::new();
+        hud_tex_quad(&mut bar, 100.0, 200.0, 273.0, 33.0, 0.0, 0.0, 182.0, 22.0, 256.0, 256.0, 533.3333);
+        let umax = bar.iter().map(|v| v.uv[0]).fold(f32::MIN, f32::max);
+        let vmax = bar.iter().map(|v| v.uv[1]).fold(f32::MIN, f32::max);
+        assert!((umax - 182.0 / 256.0).abs() < 1e-5);
+        assert!((vmax - 22.0 / 256.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn la_escala_de_la_gui_no_cambia_la_respuesta_del_stick() {
+        let base = tactil_geometria_k(2400.0, 1080.0, 1.0);
+        for k in [0.8f32, 1.25, 1.5] {
+            let g = tactil_geometria_k(2400.0, 1080.0, k);
+            assert!((g.stick_respuesta - base.stick_respuesta).abs() < 0.01, "k={k}");
+            assert!((g.stick_r - base.stick_r * k).abs() < 0.01, "k={k}");
+            for (cx, cy) in [g.stick, g.salto, g.romper, g.colocar] {
+                assert!(cx > 0.0 && cx < 2400.0 && cy > 0.0 && cy < 1080.0, "k={k} ({cx},{cy})");
+            }
+            let r = g.stick_r;
+            assert!(g.stick.0 - r >= 0.0 && g.stick.0 + r <= 2400.0, "k={k}");
+            assert!(g.stick.1 - r >= 0.0 && g.stick.1 + r <= 1080.0, "k={k}");
+            // El mismo desplazamiento desde el centro da la misma velocidad.
+            for frac in [-1.0f32, -0.4, 0.25, 0.6] {
+                let v1 = (base.stick_respuesta * frac / base.stick_respuesta).clamp(-1.0, 1.0);
+                let vk = (g.stick_respuesta * frac / g.stick_respuesta).clamp(-1.0, 1.0);
+                assert!((v1 - vk).abs() < 1e-5, "k={k}");
+            }
+            let teclas = teclas_geometria_k(2400.0, 1080.0, 5, k);
+            let teclas_base = teclas_geometria_k(2400.0, 1080.0, 5, 1.0);
+            for (t, b) in teclas.iter().zip(teclas_base.iter()) {
+                assert!((t.2 - b.2 * k).abs() < 0.01, "k={k}");
+                assert!(t.0 - t.2 >= 0.0 && t.0 + t.2 <= 2400.0, "k={k}");
+                assert!(t.1 - t.2 >= 0.0 && t.1 + t.2 <= 1080.0, "k={k}");
+            }
+        }
     }
 }

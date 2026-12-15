@@ -5,6 +5,10 @@
 // explota con radio 4 (Level.explode) y suelta 100 particulas de terreno con
 // la textura de TNT. El jar parpadea con alfa 0,4/0,6/0,9; el pipeline de
 // particulas no lleva alfa por vertice, asi que aqui se dibuja opaco.
+//
+// El jar no empuja la TNT: PrimedTnt no sobrescribe Entity.isPushable()
+// (devuelve false), BasicAI solo empuja entidades isPushable() y
+// Player.aiStep solo llama a playerTouch(); en 0.27 PrimedTnt ni lo tiene.
 
 use super::level::Nivel;
 use super::tiles;
@@ -37,6 +41,10 @@ impl Tnt {
     /// `new PrimedTnt(level, x, y, z)`: velocidad aleatoria de 0.02 en el
     /// plano horizontal y 0.2 hacia arriba. El jar calcula el angulo en
     /// radianes y lo pasa a `sin` como si fueran grados; se conserva.
+    /// En el jar `yd` es la vertical y `zd` el otro eje horizontal; en el
+    /// port la vertical es `z`, asi que el 0.2 va en `zd` y el pequeño
+    /// desvio horizontal va en `yd` (antes estaba cambiado y la TNT salia
+    /// siempre despedida hacia +y).
     pub fn new(x: f32, y: f32, z: f32) -> Self {
         let mut t = Tnt {
             xo: 0.0,
@@ -63,8 +71,8 @@ impl Tnt {
         t.set_pos(x, y, z);
         let f4 = crate::entity::randf() * std::f32::consts::TAU;
         t.xd = -(f4 * std::f32::consts::PI / 180.0).sin() * 0.02;
-        t.yd = 0.2;
-        t.zd = -(f4 * std::f32::consts::PI / 180.0).cos() * 0.02;
+        t.yd = -(f4 * std::f32::consts::PI / 180.0).cos() * 0.02;
+        t.zd = 0.2;
         t
     }
 
@@ -226,6 +234,45 @@ impl Tnt {
 #[cfg(test)]
 mod pruebas_alfa {
     use super::*;
+
+    #[test]
+    fn la_tnt_salta_hacia_arriba_y_no_siempre_hacia_el_mismo_lado() {
+        // PrimedTnt (jar 0.27/0.30-s): yd = 0.2 (vertical) y zd =
+        // -cos(angulo)*0.02 (horizontal). En el port la vertical es z.
+        let mut nivel = Nivel::new(0x544E54);
+        for x in 8..=12 {
+            for y in 8..=12 {
+                for z in 28..=40 {
+                    nivel.set(x, y, z, tiles::AIRE);
+                }
+            }
+        }
+        for x in 8..=12 {
+            for y in 8..=12 {
+                nivel.set(x, y, 30, tiles::PIEDRA);
+            }
+        }
+        let mut t = Tnt::new(10.5, 10.5, 31.5);
+        assert!((t.zd - 0.2).abs() < 1e-6, "zd vertical = {}", t.zd);
+        assert!(t.xd.abs() <= 0.02 * (6.2832 * std::f32::consts::PI / 180.0).sin() + 1e-6);
+        assert!((t.yd + 0.02).abs() <= 0.0002, "yd horizontal = {}", t.yd);
+        let (x0, y0) = (t.x, t.y);
+        let mut max_z = t.z;
+        for _ in 0..20 {
+            t.tick(&nivel);
+            max_z = max_z.max(t.z);
+        }
+        let dx = t.x - x0;
+        let dy = t.y - y0;
+        let desvio = (dx * dx + dy * dy).sqrt();
+        assert!(max_z > 31.7, "no salto: max_z = {max_z}");
+        assert!(dx.abs() < 0.05, "dx={dx}");
+        // El constructor del jar (angulo en radianes pasado a grados) deja
+        // cos ~ 1: el desvio horizontal es pequeno y hacia -y, no el +y de
+        // 0,2 fijo que tenia el port con los ejes cambiados.
+        assert!(dy < -0.15 && dy > -0.3, "dy={dy}");
+        assert!(desvio < 0.35, "se fue de lado: dx={dx} dy={dy}");
+    }
 
     #[test]
     fn la_tnt_parpadea_con_los_alfas_del_jar() {

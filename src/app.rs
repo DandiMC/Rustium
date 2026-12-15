@@ -366,10 +366,12 @@ impl App {
                         let g = render::tactil_geometria(ancho as f32, alto as f32);
                         // El stick es fijo, como el de Pocket Edition: el dedo se
                         // mueve alrededor de su centro, no del punto de apoyo.
-                        let rx = (x as f32 - g.stick.0) / g.stick_r;
+                        // Radio base: la escala de GUI no cambia la respuesta.
+                        let radio = g.stick_respuesta.max(1.0);
+                        let rx = (x as f32 - g.stick.0) / radio;
                         // La y de la pantalla crece hacia abajo: el dedo hacia
                         // arriba es avanzar.
-                        let ry = -(y as f32 - g.stick.1) / g.stick_r;
+                        let ry = -(y as f32 - g.stick.1) / radio;
                         self.stick = (
                             zona_muerta(rx.clamp(-1.0, 1.0) as f64) as f32,
                             zona_muerta(ry.clamp(-1.0, 1.0) as f64) as f32,

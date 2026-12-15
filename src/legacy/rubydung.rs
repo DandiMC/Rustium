@@ -28,6 +28,56 @@ pub const VERSIONES: [&str; 2] = ["rd-132211", "rd-132328"];
 /// Frames del arnes de humo (RD_SMOKE).
 const SMOKE_FRAMES: u32 = 12;
 
+/// Superficie de una columna para las capturas: primer bloque solido desde
+/// arriba, con tres bloques de aire encima. None si la columna sale del mapa o
+/// esta tapada.
+fn superficie_foto(level: &Level, x: f32, y: f32) -> Option<i32> {
+    let (bx, by) = (x.floor() as i32, y.floor() as i32);
+    if bx < 1 || by < 1 || bx >= world::WIDTH as i32 - 1 || by >= world::HEIGHT as i32 - 1 {
+        return None;
+    }
+    let mut z = world::DEPTH as i32 - 1;
+    while z > 0 && level.get(bx, by, z) == world::AIR {
+        z -= 1;
+    }
+    for dz in 1..=3 {
+        if level.get(bx, by, z + dz) != world::AIR {
+            return None;
+        }
+    }
+    Some(z)
+}
+
+/// Punto de la camara de capturas: una explanada despejada cerca del centro,
+/// con el yaw mirando hacia ella. Antes era una altura fija (43) y en los
+/// mapas altos quedaba dentro de la hierba, con el zombi enterrado.
+fn sitio_captura(level: &Level) -> (f32, f32, f32) {
+    let (x0, y0) = (128.5, 128.5);
+    for r in 0..=24 {
+        let pasos = (8 * r).max(1);
+        for k in 0..pasos {
+            let a = k as f32 * std::f32::consts::TAU / pasos as f32;
+            let cx = x0 + a.cos() * r as f32 * 2.0;
+            let cy = y0 + a.sin() * r as f32 * 2.0;
+            let Some(s) = superficie_foto(level, cx, cy) else { continue };
+            for d in 0..4 {
+                let b = d as f32 * std::f32::consts::FRAC_PI_2;
+                let (dx, dy) = (b.cos(), b.sin());
+                let llano = (2..=5).all(|dist| {
+                    match superficie_foto(level, cx + dx * dist as f32, cy + dy * dist as f32) {
+                        Some(t) => (t - s).abs() <= 1,
+                        None => false,
+                    }
+                });
+                if llano {
+                    return (cx, cy, dx.atan2(-dy).to_degrees());
+                }
+            }
+        }
+    }
+    (x0, y0, 0.0)
+}
+
 /// Zona de un dedo en la pantalla, con la misma geometria que el resto del
 /// port (`render::tactil_geometria`).
 #[derive(Clone, Copy, PartialEq)]
@@ -112,7 +162,19 @@ impl App {
                 player.e.x_rot = n[1];
             }
         }
-        if smoke {
+        // El test de regresion usa una camara fija conocida. Las capturas van
+        // a una explanada despejada, sobre la superficie de verdad.
+        if foto {
+            let (cx, cy, yaw) = sitio_captura(&level);
+            let suelo = superficie_foto(&level, cx, cy).unwrap_or(world::DEPTH as i32) as f32;
+            player.e.set_pos(cx, cy, suelo + 1.62);
+            player.e.xo = cx;
+            player.e.yo = cy;
+            player.e.zo = suelo + 1.62;
+            player.e.y_rot = yaw;
+            player.e.x_rot = -5.0;
+            println!("FOTO cam={:.1},{:.1} suelo={:.1} yaw={:.1}", cx, cy, suelo, yaw);
+        } else if smoke {
             player.e.set_pos(128.5, 128.5, 43.0);
             player.e.xo = 128.5;
             player.e.yo = 128.5;
@@ -412,8 +474,10 @@ impl App {
                             (self.player.e.x_rot - dy * 0.8).clamp(-90.0, 90.0);
                     }
                     Zona::Stick => {
-                        let rx = ((x - g.stick.0) / g.stick_r).clamp(-1.0, 1.0);
-                        let ry = (-(y - g.stick.1) / g.stick_r).clamp(-1.0, 1.0);
+                        // Radio base para que la escala de GUI no cambie la respuesta.
+                        let radio = g.stick_respuesta.max(1.0);
+                        let rx = ((x - g.stick.0) / radio).clamp(-1.0, 1.0);
+                        let ry = (-(y - g.stick.1) / radio).clamp(-1.0, 1.0);
                         self.stick = (rx, ry);
                         self.dedo = (x, y);
                     }
@@ -516,12 +580,18 @@ impl ApplicationHandler for App {
             match render::cargar_png_del_jar(self.version, "char.png") {
                 Some((w, h, rgba)) => {
                     renderer.pon_piel(w, h, &rgba);
+                    crate::entity::fijar_ancho_piel(w);
                     println!("piel char.png cargada: {w}x{h}");
                 }
-                None => eprintln!(
-                    "aviso: no encontre char.png en {}.jar; los zombis saldran sin piel",
-                    self.version
-                ),
+                None => {
+                    // Sin jar no hay char.png: los zombis usan la variante
+                    // zombi del placeholder Rustium (mismo modelo humanoide)
+                    // en vez de quedarse sin textura.
+                    let piel = super::pieles::piel_zombi_respaldo();
+                    renderer.pon_piel(piel.0, piel.1, &piel.2);
+                    crate::entity::fijar_ancho_piel(piel.0);
+                    println!("piel de respaldo Rustium cargada: {}x{}", piel.0, piel.1);
+                }
             }
         }
         self.renderer = Some(renderer);

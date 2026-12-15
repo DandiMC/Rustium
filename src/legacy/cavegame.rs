@@ -188,8 +188,10 @@ impl App {
                             (self.player.x_rot - dy * 0.8).clamp(-90.0, 90.0);
                     }
                     Zona::Stick => {
-                        let rx = ((x - g.stick.0) / g.stick_r).clamp(-1.0, 1.0);
-                        let ry = (-(y - g.stick.1) / g.stick_r).clamp(-1.0, 1.0);
+                        // Radio base para que la escala de GUI no cambie la respuesta.
+                        let radio = g.stick_respuesta.max(1.0);
+                        let rx = ((x - g.stick.0) / radio).clamp(-1.0, 1.0);
+                        let ry = (-(y - g.stick.1) / radio).clamp(-1.0, 1.0);
                         self.stick = (rx, ry);
                         self.dedo = (x, y);
                     }

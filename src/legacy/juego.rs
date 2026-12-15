@@ -32,8 +32,23 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 const SPAWN_SEED: i64 = 12345;
-// RubyDung usa Timer(20.0f); cada tick es 1/20 de segundo, no 1/60.
+// Las Classic usan Timer(20.0f); cada tick es 1/20 de segundo, no 1/60.
 const TPS: f32 = 20.0;
+
+/// Cuantos ticks de 20 Hz toca simular en este frame. Mismo acumulador que
+/// el Timer del jar: dt se suma en segundos y cada 0.05 s sale un tick, asi
+/// que dibujar a 60 fps no acelera ni frena a los mobs.
+fn pasos_de_tick(tick_acc: &mut f32, dt: f32, pausa: bool) -> i32 {
+    if !pausa {
+        *tick_acc += dt;
+    }
+    let mut steps = if pausa { 0 } else { (*tick_acc * TPS) as i32 };
+    if steps > 100 {
+        steps = 100;
+    }
+    *tick_acc -= steps as f32 / TPS;
+    steps
+}
 // RD_SMOKE: abre una ventana pequena, coloca un zombi delante de la camara y
 // cierra sola tras unos frames. Es el arnes del test de regresion del renderer.
 const SMOKE_FRAMES: u32 = 12;
@@ -1668,9 +1683,10 @@ pub struct App {
     smoke_frames: u32,
     /// El arnes ya imprimio su linea: no repetirla mientras winit cierra.
     smoke_fin: bool,
-    // 0.0.14a: mantener el boton repite la accion cada 0,25 s.
+    // 0.14a-0.30: mantener el boton repite la accion cada 5 ticks (0,25 s).
     mouse_repeat: Option<winit::event::MouseButton>,
-    repeat_acc: f32,
+    /// Ticks desde la ultima pulsacion o repeticion (l.java: M - P).
+    repeat_ticks: i32,
     // 0.24/0.25: objeto en la mano (a/h del jar). `c`/`d` son la subida
     // interpolada, `e`/`f` el vaiven de 7 ticks y `mano_tile` el bloque que se
     // dibuja (0 = brazo).
@@ -2228,7 +2244,7 @@ impl App {
             smoke_frames: 0,
             smoke_fin: false,
             mouse_repeat: None,
-            repeat_acc: 0.0,
+            repeat_ticks: 0,
             mano_c: 0.0,
             mano_d: 0.0,
             mano_e: 0,
@@ -3228,6 +3244,12 @@ impl App {
                         }
                         return;
                     }
+                    // Muerte en Survival Test: la pantalla de muerte (c/r.java)
+                    // no procesa el teclado del jugador (l.java: o != null y
+                    // !o.e). Bloquea 1-9, la paleta, las setas, Tab, inventario...
+                    if self.input_muerto() {
+                        return;
+                    }
                     // 0.0.20a: el inventario se navega con las flechas y Enter; B o
                     // Escape lo cierran. Desde 0.0.21a se puede andar y cambiar de
                     // casilla mientras esta abierto.
@@ -4118,6 +4140,7 @@ impl App {
             self.jugador.morir(desde);
             self.keys.clear();
             self.mouse_repeat = None;
+            self.repeat_ticks = 0;
             self.romper_pos = None;
             self.romper_prog = 0;
             self.romper_espera = 0;
@@ -4256,9 +4279,19 @@ impl App {
         Some(i)
     }
 
+    /// l.java: con el jugador muerto en Survival Test la pantalla de muerte
+    /// (c/r.java) tiene activeEvents=false, asi que no se lee ni raton, ni
+    /// rueda, ni teclado: ni romper, ni colocar, ni cambiar de casilla.
+    fn input_muerto(&self) -> bool {
+        self.muerto && es_supervivencia(self.version)
+    }
+
     /// l.java: las teclas 1-9 ponen `inventory.selected` en cualquier build con
     /// barra (0.0.19a, 0.24/0.25 y 0.28-0.30), tambien con una pantalla abierta.
     fn elegir_casilla(&mut self, n: usize) {
+        if self.input_muerto() {
+            return;
+        }
         if (1..=9).contains(&n) {
             self.hotbar_sel = n - 1;
             self.pintura = self.hotbar[self.hotbar_sel];
@@ -4267,6 +4300,10 @@ impl App {
 
     /// Inventory.swapPaint: `selected -= signo(n)`, con vuelta de 9 en 9.
     fn swap_paint(&mut self, n: f32) {
+        // l.java: la rueda tampoco se procesa con la pantalla de muerte.
+        if self.input_muerto() {
+            return;
+        }
         let paso = if n > 0.0 { 1 } else { -1 };
         let mut sel = self.hotbar_sel as i32 - paso;
         while sel < 0 {
@@ -4362,6 +4399,8 @@ impl App {
                     }
                     let mut mob = Zombie::new_tipo(&self.nivel, fx, fy, fz, tipo);
                     mob.e.set_pos(fx, fy, fz);
+                    // Mob.footSize de 0.27+ (tambien 0.26): sube losas de 0.5.
+                    mob.e.foot_size = if es_027_familia(self.version) { 0.5 } else { 0.0 };
                     if es_024(self.version) {
                         // 0.24 no tiene runSpeed en su AI: todos los tipos
                         // sortean el mismo rango que el zombi, y el esqueleto
@@ -4472,6 +4511,8 @@ impl App {
                     }
                     let mut mob = Zombie::new_tipo(&self.nivel, fx, fy, fz, tipo);
                     mob.e.set_pos(fx, fy, fz);
+                    // Mob.footSize = 0.5 en 0.28-0.30.
+                    mob.e.foot_size = 0.5;
                     // 0.30 usa invulnerableDuration 20; en creativo Mob.hurt
                     // no hace dano, pero el campo queda igual que el jar.
                     mob.invulnerable_max = 20;
@@ -4540,6 +4581,8 @@ impl App {
                     }
                     let mut mob = Zombie::new_tipo(&self.nivel, fx, fy, fz, TipoMob::Oveja);
                     mob.e.set_pos(fx, fy, fz);
+                    // Mob.footSize = 0.5 en 0.28-0.30.
+                    mob.e.foot_size = 0.5;
                     mob.invulnerable_max = 20;
                     mob.creativo = true;
                     if self.nivel.cajas(&mob.e.bb).is_empty() && !self.nivel.liquido(&mob.e.bb) {
@@ -5135,7 +5178,10 @@ impl App {
         let id = self.nivel.get(bx, by, bz);
         if !es_supervivencia(self.version) || tiles::dureza(id) == 0 {
             self.romper(bx, by, bz);
-        } else {
+        } else if self.romper_pos != Some((bx, by, bz)) {
+            // l.java: la repeticion del izquierdo llama a b(0) ->
+            // SurvivalMode.a(x,y,z), que no toca el progreso del pico. Solo
+            // se reinicia al apuntar a otro bloque (o al soltar).
             self.romper_pos = Some((bx, by, bz));
             self.romper_prog = 0;
         }
@@ -5317,6 +5363,9 @@ impl App {
         self.pausa_sel = 0;
         self.pausa_pagina = 0;
         self.aviso_pausa = None;
+        // l.java: al abrir una pantalla deja de repetir el clic (P = M+10000).
+        self.mouse_repeat = None;
+        self.repeat_ticks = 0;
         if let Some(w) = self.window.clone() {
             let _ = w.set_cursor_grab(winit::window::CursorGrabMode::None);
             w.set_cursor_visible(true);
@@ -5328,6 +5377,13 @@ impl App {
         self.pausa = false;
         self.pausa_pagina = 0;
         self.pausa_sel = 0;
+        // c/r.java: al cancelar "Generate new level" estando muerto se vuelve
+        // a la pantalla de muerte, con el raton libre como en el jar; capturarlo
+        // ahi dejaba el cursor invisible sobre el menu de muerte.
+        if self.input_muerto() {
+            self.grabbed = false;
+            return;
+        }
         if let Some(w) = self.window.clone() {
             if w.set_cursor_grab(winit::window::CursorGrabMode::Locked).is_ok() {
                 w.set_cursor_visible(false);
@@ -5950,13 +6006,30 @@ impl App {
         self.cerrar_inventario();
     }
 
-    /// 0.0.14a: mantener el izquierdo construye o rompe cada 0,25 s, como el
-    /// original. Solo se repite el izquierdo; el derecho cambia de modo.
+    /// l.java: b(0)/b(1) repetidos con el boton mantenido. El izquierdo
+    /// golpea al mob apuntado o pasa por SurvivalMode.a(x,y,z) (sin tocar
+    /// el progreso del pico); el derecho prueba la seta y coloca.
     fn repetir_clic(&mut self) {
-        if self.muerto && es_supervivencia(self.version) {
+        if self.input_muerto() {
             return;
         }
         let a = (self.tick_acc * TPS).clamp(0.0, 1.0);
+        // l.java b(1): cada repeticion vuelve a probar SurvivalMode.a(Player,
+        // elegido); si es una seta se come y no se coloca nada.
+        if es_supervivencia(self.version)
+            && self.mouse_repeat == Some(MouseButton::Right)
+            && self.usar_seleccionado()
+        {
+            self.reconstruir_cambios();
+            return;
+        }
+        // l.java b(0): el golpe arranca el vaiven de la mano en cada llamada.
+        if (es_supervivencia(self.version) || es_tardia(self.version))
+            && self.mouse_repeat == Some(MouseButton::Left)
+        {
+            self.mano_e = -1;
+            self.mano_f = true;
+        }
         // 0.24/0.25: el izquierdo golpea al mob apuntado o rompe, y el derecho
         // coloca, igual que la pulsacion inicial.
         if es_supervivencia(self.version) && self.mouse_repeat == Some(MouseButton::Left) {
@@ -5982,6 +6055,191 @@ impl App {
             }
         }
         self.reconstruir_cambios();
+    }
+
+    /// l.java: con el boton mantenido, b(0)/b(1) se repite cuando pasan 5
+    /// ticks desde la ultima pulsacion o repeticion: `(M - P) >= timer.a /
+    /// 4.0f` con timer.a = 20 tps. Se llama una vez por tick.
+    fn repetir_en_tick(&mut self) -> bool {
+        // Con una pantalla delante (pausa, muerte, inventario, consola) el
+        // jar deja de repetir porque no lee el raton.
+        if self.pausa || self.muerto || self.chat_abierto || self.inventario_abierto {
+            self.mouse_repeat = None;
+            self.repeat_ticks = 0;
+            return false;
+        }
+        if self.mouse_repeat.is_none() {
+            return false;
+        }
+        self.repeat_ticks += 1;
+        if self.repeat_ticks >= 5 {
+            self.repeat_ticks = 0;
+            self.repetir_clic();
+            return true;
+        }
+        false
+    }
+
+    /// l.java b(0)/b(1) y el resto de acciones del raton dentro del juego.
+    /// Va aparte de window_event (que captura el cursor) para poder probarlo
+    /// sin ventana.
+    fn raton_pulsado(&mut self, button: MouseButton) {
+        // Muerte en Survival Test: la pantalla de muerte (c/r.java) no procesa
+        // el raton del jugador; ni romper, ni colocar, ni repetir.
+        if self.input_muerto() {
+            self.mouse_repeat = None;
+            self.repeat_ticks = 0;
+            return;
+        }
+        let a = (self.tick_acc * TPS).clamp(0.0, 1.0);
+        // 0.0.14a: el boton central copia el bloque apuntado si esta
+        // en la paleta de las teclas 1-9.
+        if button == MouseButton::Middle && self.modo == Modo::Clasico {
+            if let Some(((bx, by, bz), _)) = self.raycast(self.jugador.camara(a)) {
+                let id = self.nivel.get(bx, by, bz);
+                if tiles::pintable_014(id) {
+                    self.pintura = id;
+                }
+            }
+        }
+        // l.java: con el boton pulsado, b(0)/b(1) se repite cada
+        // timer.a / 4.0f ticks = 20 / 4 = 5 ticks (0,25 s) en 0.24/0.25,
+        // 0.27, 0.30-s y 0.28-0.30 creativo (`(M - P) >= J.a / 4.0f`).
+        // 0.0.14a-0.23a tambien repiten cada 0,25 s, pero solo el izquierdo.
+        let repite = match button {
+            MouseButton::Left => {
+                es_familia_014(self.version)
+                    || es_supervivencia(self.version)
+                    || es_tardia(self.version)
+            }
+            MouseButton::Right => es_supervivencia(self.version) || es_tardia(self.version),
+            _ => false,
+        };
+        if self.modo == Modo::Clasico && repite {
+            self.mouse_repeat = Some(button);
+            self.repeat_ticks = 0;
+        }
+        // l.java b(0): el golpe arranca el vaiven del objeto en la
+        // mano (e = -1 para que el primer tick lo suba a 0).
+        if (es_supervivencia(self.version) || es_tardia(self.version))
+            && button == MouseButton::Left
+        {
+            self.mano_e = -1;
+            self.mano_f = true;
+        }
+        if self.modo == Modo::Clasico && !self.modo_edicion {
+            // c0.0.3a, antes del modo que anadio 0.0.9a: el
+            // izquierdo coloca (aun dentro del jugador, como el
+            // fallo que 0.0.9a arreglo) y el derecho rompe.
+            if let Some(((bx, by, bz), normal)) = self.raycast(self.jugador.camara(a)) {
+                match button {
+                    MouseButton::Left => {
+                        let (nx, ny, nz) = (bx + normal.0, by + normal.1, bz + normal.2);
+                        self.colocar(nx, ny, nz);
+                    }
+                    MouseButton::Right => {
+                        self.romper(bx, by, bz);
+                    }
+                    _ => {}
+                }
+            }
+            self.reconstruir_cambios();
+        } else if self.modo == Modo::Clasico && es_tardia(self.version) {
+            // 0.28/0.29 creativo (l.b(0)/l.b(1)): el izquierdo quita
+            // el bloque al instante y el derecho pone el elegido. No
+            // hay alternancia de modo como en 0.0.11a.
+            match button {
+                MouseButton::Left => {
+                    if let Some(((bx, by, bz), _)) = self.raycast(self.jugador.camara(a)) {
+                        self.romper(bx, by, bz);
+                    }
+                }
+                MouseButton::Right => {
+                    if let Some(((bx, by, bz), normal)) = self.raycast(self.jugador.camara(a)) {
+                        let (nx, ny, nz) = (bx + normal.0, by + normal.1, bz + normal.2);
+                        if self.casilla_libre(nx, ny, nz) {
+                            self.colocar(nx, ny, nz);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.reconstruir_cambios();
+        } else if self.modo == Modo::Clasico && es_supervivencia(self.version) {
+            match button {
+                MouseButton::Left => {
+                    if let Some(i) = self.mob_apuntado() {
+                        self.golpear_mob(i);
+                    } else if let Some(((bx, by, bz), _)) =
+                        self.raycast(self.jugador.camara(a))
+                    {
+                        self.empezar_romper(bx, by, bz);
+                    }
+                }
+                MouseButton::Right => {
+                    // SurvivalMode.a(Player, elegido): si es una
+                    // seta se usa en vez de colocar el bloque.
+                    if !self.usar_seleccionado() {
+                        if let Some(((bx, by, bz), normal)) =
+                            self.raycast(self.jugador.camara(a))
+                        {
+                            let (nx, ny, nz) =
+                                (bx + normal.0, by + normal.1, bz + normal.2);
+                            // Solo gasta una unidad si la casilla esta
+                            // libre, como GameMode.b del jar. Antes
+                            // se llamaba a colocar siempre y mirando
+                            // al suelo se consumia el stack entero.
+                            if self.casilla_libre(nx, ny, nz) {
+                                self.colocar(nx, ny, nz);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.reconstruir_cambios();
+        } else if self.modo == Modo::Clasico {
+            // Minecraft.handleMouseClick: el izquierdo rompe o
+            // pinta segun editMode y el derecho alterna el modo.
+            match button {
+                MouseButton::Right => {
+                    self.edit_mode = (self.edit_mode + 1) % 2;
+                }
+                MouseButton::Left => {
+                    if let Some(((bx, by, bz), normal)) = self.raycast(self.jugador.camara(a)) {
+                        if self.edit_mode == 0 {
+                            self.romper(bx, by, bz);
+                        } else {
+                            let (nx, ny, nz) = (bx + normal.0, by + normal.1, bz + normal.2);
+                            if self.casilla_libre(nx, ny, nz) {
+                                self.colocar(nx, ny, nz);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.reconstruir_cambios();
+        } else if let Some(((bx, by, bz), normal)) = self.raycast(self.jugador.camara(a)) {
+            match button {
+                // Boton derecho: romper + las 64 particulas del tile
+                MouseButton::Right => {
+                    self.romper(bx, by, bz);
+                }
+                // Boton izquierdo: colocar el bloque elegido
+                MouseButton::Left => {
+                    let (nx, ny, nz) = (bx + normal.0, by + normal.1, bz + normal.2);
+                    // RubyDung no comprueba solidez al colocar: el
+                    // setTile de la cara contigua sustituye lo que
+                    // hubiera (tambien un arbusto).
+                    self.colocar(nx, ny, nz);
+                }
+                _ => {}
+            }
+            // El set de arriba ya anoto la columna en Nivel; ahora
+            // se reconstruyen los chunks afectados.
+            self.reconstruir_cambios();
+        }
     }
 }
 
@@ -6071,8 +6329,11 @@ impl App {
                         self.mirar_dy += dy * sens;
                     }
                     ZonaTactil::Stick => {
-                        let rx = ((x - g.stick.0) / g.stick_r).clamp(-1.0, 1.0);
-                        let ry = (-(y - g.stick.1) / g.stick_r).clamp(-1.0, 1.0);
+                        // La respuesta usa el radio base: agrandar la GUI no
+                        // cambia la velocidad para el mismo movimiento del dedo.
+                        let radio = g.stick_respuesta.max(1.0);
+                        let rx = ((x - g.stick.0) / radio).clamp(-1.0, 1.0);
+                        let ry = (-(y - g.stick.1) / radio).clamp(-1.0, 1.0);
                         self.stick = (rx, ry);
                         self.dedo = (x, y);
                     }
@@ -6451,50 +6712,34 @@ impl ApplicationHandler for App {
         let propia = std::env::var_os("RD_SKIN")
             .map(PathBuf::from)
             .and_then(|p| crate::render::cargar_png_de_ruta(&p));
-        let base = propia
-            .or_else(|| pedir_piel(nombres[0]))
-            .or_else(|| crate::render::cargar_png_de_bytes(PIEL_MOBS_ALT));
-        if let Some(base) = base {
-            let ancho = 64 * nombres.len() as u32;
-            let mut tira = vec![0u8; (ancho * 32 * 4) as usize];
-            for (i, nombre) in nombres.iter().enumerate() {
-                // Si el jar no trae la de un mob, ese tipo repite a Steve.
-                let piel = if i == 0 {
-                    base.clone()
-                } else {
-                    pedir_piel(nombre).unwrap_or_else(|| base.clone())
-                };
-                for y in 0..32u32.min(piel.1) {
-                    for x in 0..64u32.min(piel.0) {
-                        let src = ((y * piel.0 + x) * 4) as usize;
-                        let dst = ((y * ancho + i as u32 * 64 + x) * 4) as usize;
-                        tira[dst..dst + 4].copy_from_slice(&piel.2[src..src + 4]);
-                    }
+        // El jugador usa su piel (RD_SKIN), luego el char.png del jar y, si
+        // no hay ninguno, el placeholder original de Rustium. Los mobs usan
+        // su textura del jar y, si falta, un respaldo de su propio tipo;
+        // nunca la piel del jugador. Ver legacy/pieles.rs.
+        let (ancho, mut tira) =
+            super::pieles::construir_tira(&nombres, propia, &pedir_piel);
+        // Modo opcional del launcher: humanos con otra piel y cara
+        // cambiada en creeper y arana. Apagado, la tira queda como el jar.
+        if std::env::var_os("RD_MOBS_ALT").is_some() {
+            if let Some(piel) = crate::render::cargar_png_de_bytes(PIEL_MOBS_ALT) {
+                pegar_piel_humanoide(&mut tira, ancho, 1, &piel);
+                pegar_piel_humanoide(&mut tira, ancho, 2, &piel);
+                if let Some(i) = nombres.iter().position(|n| *n == "mob/creeper.png") {
+                    // d/c del jar: cabeza en (0,0), cara frontal en (8,8).
+                    pegar_cara(&mut tira, ancho, i as u32, 8, 8, &piel);
+                }
+                if let Some(i) = nombres.iter().position(|n| *n == "mob/spider.png") {
+                    // d/j del jar: cabeza en (32,4), cara frontal en (40,12).
+                    pegar_cara(&mut tira, ancho, i as u32, 40, 12, &piel);
                 }
             }
-            // Modo opcional del launcher: humanos con otra piel y cara
-            // cambiada en creeper y arana. Apagado, la tira queda como el jar.
-            if std::env::var_os("RD_MOBS_ALT").is_some() {
-                if let Some(piel) = crate::render::cargar_png_de_bytes(PIEL_MOBS_ALT) {
-                    pegar_piel_humanoide(&mut tira, ancho, 1, &piel);
-                    pegar_piel_humanoide(&mut tira, ancho, 2, &piel);
-                    if let Some(i) = nombres.iter().position(|n| *n == "mob/creeper.png") {
-                        // d/c del jar: cabeza en (0,0), cara frontal en (8,8).
-                        pegar_cara(&mut tira, ancho, i as u32, 8, 8, &piel);
-                    }
-                    if let Some(i) = nombres.iter().position(|n| *n == "mob/spider.png") {
-                        // d/j del jar: cabeza en (32,4), cara frontal en (40,12).
-                        pegar_cara(&mut tira, ancho, i as u32, 40, 12, &piel);
-                    }
-                }
-            }
-            renderer.pon_piel(ancho, 32, &tira);
-            crate::entity::fijar_ancho_piel(ancho);
-            if let Some(i) = armadura_piel {
-                // Cada trozo de la tira mide 64 texels: el modelo de armadura
-                // suma este desplazamiento a su u como el resto de pieles.
-                crate::entity::fijar_piel_armadura(64 * i as u32);
-            }
+        }
+        renderer.pon_piel(ancho, 32, &tira);
+        crate::entity::fijar_ancho_piel(ancho);
+        if let Some(i) = armadura_piel {
+            // Cada trozo de la tira mide 64 texels: el modelo de armadura
+            // suma este desplazamiento a su u como el resto de pieles.
+            crate::entity::fijar_piel_armadura(64 * i as u32);
         }
         renderer.mostrar_cruz = true;
         // rd-160052 pinta la GUI en pixeles (glOrtho(0, width, height, 0)): el
@@ -6542,6 +6787,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 self.keys.clear();
                 self.mouse_repeat = None;
+                self.repeat_ticks = 0;
                 self.grabbed = false;
             }
             WindowEvent::Resized(size) => {
@@ -6559,6 +6805,10 @@ impl ApplicationHandler for App {
             // llama a Inventory.swapPaint(getEventDWheel()), que resta el signo
             // y da la vuelta de 9 en 9 (`l.java`).
             WindowEvent::MouseWheel { delta, .. } => {
+                // l.java: con la pantalla de muerte la rueda no llega al juego.
+                if self.input_muerto() {
+                    return;
+                }
                 // "Select block" de 0.28-0.30: la rueda mueve la seleccion
                 // por filas, como las flechas; el jar solo tiene clic y 1-9.
                 if self.inventario_abierto && es_tardia(self.version) {
@@ -6641,6 +6891,14 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                // Muerte en Survival Test: c/r.java no lee ningun boton del
+                // jugador (l.java salta el raton con o != null && !o.e), asi
+                // que aqui no se captura el cursor ni se coloca ni se rompe.
+                if self.input_muerto() {
+                    self.mouse_repeat = None;
+                    self.repeat_ticks = 0;
+                    return;
+                }
                 // e/d.java: en Select block el clic izquierdo elige el cubo y
                 // lo copia a la casilla activa; la pantalla se cierra.
                 if self.inventario_abierto
@@ -6669,6 +6927,7 @@ impl ApplicationHandler for App {
                 }
                 if state == ElementState::Released && self.mouse_repeat == Some(button) {
                     self.mouse_repeat = None;
+                    self.repeat_ticks = 0;
                     self.romper_pos = None;
                     self.romper_prog = 0;
                     self.romper_espera = 0;
@@ -6685,159 +6944,7 @@ impl ApplicationHandler for App {
                         // El original arranca con el raton capturado: el primer
                         // clic tambien rompe o coloca.
                     }
-                    let a = (self.tick_acc * TPS).clamp(0.0, 1.0);
-                    // 0.0.14a: el boton central copia el bloque apuntado si esta
-                    // en la paleta de las teclas 1-9.
-                    if button == MouseButton::Middle && self.modo == Modo::Clasico {
-                        if let Some(((bx, by, bz), _)) = self.raycast(self.jugador.camara(a)) {
-                            let id = self.nivel.get(bx, by, bz);
-                            if tiles::pintable_014(id) {
-                                self.pintura = id;
-                            }
-                        }
-                    }
-                    // 0.0.14a repite solo el izquierdo, cada 0,25 s.
-                    // 0.24/0.25 (c/l.java) repiten los dos con `(L - N) /
-                    // timer.a >= 4.0f` y el Timer vale 20 tps: 80 ticks = 4 s.
-                    // Tenerlo a 0,25 s hacia que mantener pulsado arrasara
-                    // bloques (el "instamine" que se notaba al jugar).
-                    let repite = match button {
-                        MouseButton::Left => {
-                            es_familia_014(self.version) || es_supervivencia(self.version)
-                        }
-                        MouseButton::Right => es_supervivencia(self.version),
-                        _ => false,
-                    };
-                    if self.modo == Modo::Clasico && repite {
-                        self.mouse_repeat = Some(button);
-                        self.repeat_acc = 0.0;
-                    }
-                    // l.java b(0): el golpe arranca el vaiven del objeto en la
-                    // mano (e = -1 para que el primer tick lo suba a 0).
-                    if (es_supervivencia(self.version) || es_tardia(self.version))
-                        && button == MouseButton::Left
-                    {
-                        self.mano_e = -1;
-                        self.mano_f = true;
-                    }
-                    if self.modo == Modo::Clasico && !self.modo_edicion {
-                        // c0.0.3a, antes del modo que anadio 0.0.9a: el
-                        // izquierdo coloca (aun dentro del jugador, como el
-                        // fallo que 0.0.9a arreglo) y el derecho rompe.
-                        if let Some(((bx, by, bz), normal)) = self.raycast(self.jugador.camara(a)) {
-                            match button {
-                                MouseButton::Left => {
-                                    let (nx, ny, nz) = (bx + normal.0, by + normal.1, bz + normal.2);
-                                    self.colocar(nx, ny, nz);
-                                }
-                                MouseButton::Right => {
-                                    self.romper(bx, by, bz);
-                                }
-                                _ => {}
-                            }
-                        }
-                        self.reconstruir_cambios();
-                    } else if self.modo == Modo::Clasico && es_tardia(self.version) {
-                        // 0.28/0.29 creativo (l.b(0)/l.b(1)): el izquierdo quita
-                        // el bloque al instante y el derecho pone el elegido. No
-                        // hay alternancia de modo como en 0.0.11a.
-                        match button {
-                            MouseButton::Left => {
-                                if let Some(((bx, by, bz), _)) =
-                                    self.raycast(self.jugador.camara(a))
-                                {
-                                    self.romper(bx, by, bz);
-                                }
-                            }
-                            MouseButton::Right => {
-                                if let Some(((bx, by, bz), normal)) =
-                                    self.raycast(self.jugador.camara(a))
-                                {
-                                    let (nx, ny, nz) =
-                                        (bx + normal.0, by + normal.1, bz + normal.2);
-                                    if self.casilla_libre(nx, ny, nz) {
-                                        self.colocar(nx, ny, nz);
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                        self.reconstruir_cambios();
-                    } else if self.modo == Modo::Clasico && es_supervivencia(self.version) {
-                        match button {
-                            MouseButton::Left => {
-                                if let Some(i) = self.mob_apuntado() {
-                                    self.golpear_mob(i);
-                                } else if let Some(((bx, by, bz), _)) =
-                                    self.raycast(self.jugador.camara(a))
-                                {
-                                    self.empezar_romper(bx, by, bz);
-                                }
-                            }
-                            MouseButton::Right => {
-                                // SurvivalMode.a(Player, elegido): si es una
-                                // seta se usa en vez de colocar el bloque.
-                                if !self.usar_seleccionado() {
-                                    if let Some(((bx, by, bz), normal)) =
-                                        self.raycast(self.jugador.camara(a))
-                                    {
-                                        let (nx, ny, nz) =
-                                            (bx + normal.0, by + normal.1, bz + normal.2);
-                                        // Solo gasta una unidad si la casilla esta
-                                        // libre, como GameMode.b del jar. Antes
-                                        // se llamaba a colocar siempre y mirando
-                                        // al suelo se consumia el stack entero.
-                                        if self.casilla_libre(nx, ny, nz) {
-                                            self.colocar(nx, ny, nz);
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                        self.reconstruir_cambios();
-                    } else if self.modo == Modo::Clasico {
-                        // Minecraft.handleMouseClick: el izquierdo rompe o
-                        // pinta segun editMode y el derecho alterna el modo.
-                        match button {
-                            MouseButton::Right => {
-                                self.edit_mode = (self.edit_mode + 1) % 2;
-                            }
-                            MouseButton::Left => {
-                                if let Some(((bx, by, bz), normal)) = self.raycast(self.jugador.camara(a)) {
-                                    if self.edit_mode == 0 {
-                                        self.romper(bx, by, bz);
-                                    } else {
-                                        let (nx, ny, nz) = (bx + normal.0, by + normal.1, bz + normal.2);
-                                        if self.casilla_libre(nx, ny, nz) {
-                                            self.colocar(nx, ny, nz);
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                        self.reconstruir_cambios();
-                    } else if let Some(((bx, by, bz), normal)) = self.raycast(self.jugador.camara(a)) {
-                        match button {
-                            // Boton derecho: romper + las 64 particulas del tile
-                            MouseButton::Right => {
-                                self.romper(bx, by, bz);
-                            }
-                            // Boton izquierdo: colocar el bloque elegido
-                            MouseButton::Left => {
-                                let (nx, ny, nz) = (bx + normal.0, by + normal.1, bz + normal.2);
-                                // RubyDung no comprueba solidez al colocar: el
-                                // setTile de la cara contigua sustituye lo que
-                                // hubiera (tambien un arbusto).
-                                self.colocar(nx, ny, nz);
-                            }
-                            _ => {}
-                        }
-                        // El set de arriba ya anoto la columna en Nivel; ahora
-                        // se reconstruyen los chunks afectados.
-                        self.reconstruir_cambios();
-                    }
+                    self.raton_pulsado(button);
                 }
             }
             _ => {}
@@ -6934,27 +7041,6 @@ impl App {
             self.jugador.set_pos(-6.0, 128.0, z);
             self.tick_acc = 0.0;
         }
-        if es_familia_014(self.version) || es_supervivencia(self.version) || es_tardia(self.version) {
-            // Con una pantalla delante (pausa, muerte, inventario, consola) el
-            // jar deja de repetir porque no lee el raton; el port tiene que
-            // soltarlo el mismo o seguiria rompiendo a escondidas.
-            if self.pausa || self.muerto || self.chat_abierto || self.inventario_abierto {
-                self.mouse_repeat = None;
-            }
-            if self.mouse_repeat.is_some() {
-                // 0.24/0.25: (L - N) / 20 >= 4.0 -> 80 ticks. El resto de
-                // versiones con repeticion usan 0,25 s.
-                let intervalo = if es_supervivencia(self.version) { 4.0 } else { 0.25 };
-                self.repeat_acc += dt;
-                if self.repeat_acc >= intervalo {
-                    self.repeat_acc -= intervalo;
-                    self.repetir_clic();
-                }
-            } else {
-                self.repeat_acc = 0.0;
-            }
-        }
-
         // Con la consola abierta el jugador no se mueve: las teclas son texto.
         let bloqueado = self.chat_abierto
             || (self.inventario_abierto && !es_021a(self.version))
@@ -7031,16 +7117,7 @@ impl App {
             || es_familia_014(self.version)
             || es_027_o_030_s(self.version)
             || es_tardia(self.version);
-        if !self.pausa {
-            self.tick_acc += dt;
-        }
-        let mut steps = if self.pausa {
-            0
-        } else {
-            (self.tick_acc * TPS) as i32
-        };
-        if steps > 100 { steps = 100; }
-        self.tick_acc -= steps as f32 / TPS;
+        let steps = pasos_de_tick(&mut self.tick_acc, dt, self.pausa);
         self.red_paso(dt);
         self.captura_t += dt;
         // El rayo dura 0,55 s: potente y corto, sin tocar el movimiento.
@@ -7189,6 +7266,11 @@ impl App {
             self.invulnerable = (self.invulnerable - 1).max(0);
             self.hurt_time = (self.hurt_time - 1).max(0);
             self.ticks = self.ticks.wrapping_add(1);
+            // l.java: con el boton mantenido, b(0)/b(1) se repite cada
+            // 5 ticks (timer.a / 4.0f = 20 / 4), sin depender de los fps.
+            if es_familia_014(self.version) || es_supervivencia(self.version) || es_tardia(self.version) {
+                self.repetir_en_tick();
+            }
             // Inventory.tick: popTime baja uno por tick.
             for p in self.inv_pop.iter_mut() {
                 if *p > 0 {
@@ -10606,6 +10688,132 @@ mod tests_casillas_y_pila {
         assert_eq!(app.inv_count[0], 99);
         assert_eq!(app.bloques[tiles::PIEDRA as usize], 1);
     }
+
+    /// Muro de piedra en (100,96,60) y jugador en (100.5,100.5,60.5)
+    /// mirando al norte (-y). El rayo pega en la cara +y: deja libres las
+    /// casillas (100,97,60), (100,98,60) y (100,99,60).
+    fn app_apuntando_al_muro(version: &'static str) -> App {
+        let mut app = App::new(version, Modo::Clasico);
+        for y in 94..=102 {
+            for z in 57..=63 {
+                app.nivel.set(100, y, z, tiles::AIRE);
+            }
+        }
+        app.nivel.set(100, 96, 60, tiles::PIEDRA);
+        app.jugador.set_pos(100.5, 100.5, 60.5);
+        // La camara interpola con xo/yo/zo; sin un tick previo hay que
+        // igualarlos a la posicion actual para que camara(0) sea la de ahora.
+        app.jugador.xo = 100.5;
+        app.jugador.yo = 100.5;
+        app.jugador.zo = 60.5;
+        app.jugador.y_rot = 0.0;
+        app.jugador.x_rot = 0.0;
+        app.inv_slots = [-1; 9];
+        app.inv_count = [0; 9];
+        app.inv_slots[0] = tiles::MADERA as i32;
+        app.inv_count[0] = 64;
+        app.hotbar_sel = 0;
+        app.sincronizar_barra();
+        app.bloques[tiles::MADERA as usize] = 64;
+        app
+    }
+
+    #[test]
+    fn muerto_no_rompe_ni_coloca_ni_cambia_de_casilla() {
+        // c/r.java: la pantalla de muerte tiene activeEvents=false y l.java
+        // salta todo el input del jugador (o != null && !o.e). Antes, tras
+        // varios Escape y clic derecho, se colocaba un bloque estando muerto.
+        for version in [
+            "0.24_SURVIVAL_TEST",
+            "0.25_SURVIVAL_TEST",
+            "0.27_SURVIVAL_TEST",
+            "0.30-s",
+        ] {
+            let mut app = app_apuntando_al_muro(version);
+            app.muerto = true;
+            app.salud = 0;
+            // Clic derecho: no coloca ni gasta.
+            app.raton_pulsado(MouseButton::Right);
+            assert_eq!(app.nivel.get(100, 97, 60), tiles::AIRE, "{version}");
+            assert_eq!(app.inv_count[0], 64, "{version}");
+            assert!(app.mouse_repeat.is_none(), "{version}");
+            // Clic izquierdo: no empieza a romper el muro.
+            app.raton_pulsado(MouseButton::Left);
+            assert_eq!(app.nivel.get(100, 96, 60), tiles::PIEDRA, "{version}");
+            assert!(app.romper_pos.is_none(), "{version}");
+            assert!(app.mouse_repeat.is_none(), "{version}");
+            // Teclas 1-9 y rueda: la casilla activa no cambia.
+            app.hotbar_sel = 0;
+            app.elegir_casilla(4);
+            app.swap_paint(1.0);
+            assert_eq!(app.hotbar_sel, 0, "{version}");
+            assert_eq!(app.pintura, tiles::MADERA, "{version}");
+            // Al revivir el mismo clic si coloca.
+            app.muerto = false;
+            app.raton_pulsado(MouseButton::Right);
+            assert_eq!(app.nivel.get(100, 97, 60), tiles::MADERA, "{version}");
+            assert_eq!(app.inv_count[0], 63, "{version}");
+        }
+    }
+
+    #[test]
+    fn mantener_el_derecho_coloca_cada_5_ticks_y_gasta_un_bloque() {
+        // l.java: con el boton pulsado, b(1) se repite cuando (M - P) >=
+        // timer.a / 4.0f = 20 / 4 = 5 ticks (0,25 s), y cada colocacion gasta
+        // una unidad con Inventory.removeResource. Antes el port usaba 4 s
+        // (80 ticks) en supervivencia y no colocaba nada al mantener.
+        for version in ["0.25_SURVIVAL_TEST", "0.30-s"] {
+            let mut app = app_apuntando_al_muro(version);
+            app.mouse_repeat = Some(MouseButton::Right);
+            app.repeat_ticks = 0;
+            for tick in 1..=15 {
+                let repitio = app.repetir_en_tick();
+                assert_eq!(repitio, tick % 5 == 0, "{version} tick {tick}");
+                assert_eq!(
+                    app.inv_count[0],
+                    64 - (tick / 5) as u32,
+                    "{version} tick {tick}"
+                );
+            }
+            assert_eq!(app.nivel.get(100, 97, 60), tiles::MADERA, "{version}");
+            assert_eq!(app.nivel.get(100, 98, 60), tiles::MADERA, "{version}");
+            assert_eq!(app.nivel.get(100, 99, 60), tiles::MADERA, "{version}");
+            assert_eq!(app.inv_count[0], 61, "{version}");
+        }
+    }
+
+    #[test]
+    fn mantener_el_derecho_en_creativo_coloca_cada_5_ticks() {
+        // 0.28-0.30 creativo (`l.java`): los dos botones tambien repiten cada
+        // timer.a / 4.0f = 5 ticks; el creativo no gasta inventario.
+        let mut app = app_apuntando_al_muro("0.30_01c");
+        app.mouse_repeat = Some(MouseButton::Right);
+        app.repeat_ticks = 0;
+        for tick in 1..=10 {
+            let repitio = app.repetir_en_tick();
+            assert_eq!(repitio, tick % 5 == 0, "tick {tick}");
+        }
+        assert_eq!(app.nivel.get(100, 97, 60), tiles::MADERA);
+        assert_eq!(app.nivel.get(100, 98, 60), tiles::MADERA);
+        assert_eq!(app.inv_count[0], 64);
+    }
+
+    #[test]
+    fn la_repeticion_del_izquierdo_no_reinicia_el_picado() {
+        // l.java b(0) llama a SurvivalMode.a(x,y,z), que solo rompe al
+        // instante los bloques de dureza 0; el progreso del pico solo se
+        // reinicia al apuntar a otro bloque o al soltar.
+        let mut app = app_apuntando_al_muro("0.25_SURVIVAL_TEST");
+        app.nivel.set(100, 95, 60, tiles::PIEDRA);
+        app.romper_pos = Some((100, 96, 60));
+        app.romper_prog = 7;
+        app.empezar_romper(100, 96, 60);
+        assert_eq!(app.romper_pos, Some((100, 96, 60)));
+        assert_eq!(app.romper_prog, 7);
+        app.empezar_romper(100, 95, 60);
+        assert_eq!(app.romper_pos, Some((100, 95, 60)));
+        assert_eq!(app.romper_prog, 0);
+    }
 }
 
 #[cfg(test)]
@@ -10679,5 +10887,42 @@ mod tests_paridad_tactil_y_pausa {
         app.stick = (0.0, 1.0);
         let (f, _) = app.stick_actual();
         assert!((f - 1.0).abs() < 1e-5, "f={f}");
+    }
+}
+
+#[cfg(test)]
+mod tests_tps {
+    use super::pasos_de_tick;
+
+    #[test]
+    fn un_segundo_da_20_ticks_aunque_se_dibuje_a_60_fps() {
+        // Un segundo de reloj son 20 ticks de 0.05 s.
+        let mut acc = 0.0;
+        assert_eq!(pasos_de_tick(&mut acc, 1.0, false), 20);
+        assert!(acc.abs() < 1e-6, "acc={acc}");
+        // A 64 fps (dt exacto en binario), tras 64 frames (1 s) salen 20 ticks
+        // contando el que puede quedar pendiente en el acumulador para el
+        // siguiente frame: el redondeo de 1/20 en f32 no pierde ticks.
+        let mut acc = 0.0;
+        let mut total = 0;
+        for _ in 0..64 {
+            total += pasos_de_tick(&mut acc, 1.0 / 64.0, false);
+        }
+        assert!(
+            (total as f32 + acc * 20.0 - 20.0).abs() < 0.01,
+            "total={total} pendiente={}",
+            acc * 20.0
+        );
+        // A 60 fps en 10 s salen 200 ticks; el acumulador compensa el redondeo.
+        let mut acc = 0.0;
+        let mut total = 0;
+        for _ in 0..600 {
+            total += pasos_de_tick(&mut acc, 1.0 / 60.0, false);
+        }
+        assert!((total - 200).abs() <= 1, "600 frames a 60 fps dieron {total} ticks");
+        // En pausa no avanza ni gasta el acumulador.
+        let mut acc = 0.5;
+        assert_eq!(pasos_de_tick(&mut acc, 1.0, true), 0);
+        assert_eq!(acc, 0.5);
     }
 }

@@ -188,6 +188,16 @@ pub struct Entity {
     /// 0.6x1.8; el cerdo 1.0x1.2 y la arana 1.4x0.9.
     pub ancho: f32,
     pub alto: f32,
+    /// Entity.footSize: 0.5 en Mob de 0.27+ (sube losas de medio bloque al
+    /// chocar de lado); 0 en 0.24/0.25 y en el jugador de RubyDung.
+    pub foot_size: f32,
+    /// Entity.ySlideOffset tal como lo deja Entity.move (se multiplica por
+    /// 0.4 al final de cada tick). La condicion de footSize exige < 0.05.
+    pub y_slide: f32,
+    /// ySlideOffset usado para colocar la entidad en este tick (antes del
+    /// 0.4) y en el anterior: el render del jar interpola la altura con ellos.
+    pub y_slide_pinta: f32,
+    pub y_slide_pinta_o: f32,
 }
 
 impl Entity {
@@ -202,6 +212,10 @@ impl Entity {
             height_offset: 0.0,
             ancho: 0.6,
             alto: 1.8,
+            foot_size: 0.0,
+            y_slide: 0.0,
+            y_slide_pinta: 0.0,
+            y_slide_pinta_o: 0.0,
         };
         e.reset_pos(level);
         e
@@ -250,11 +264,13 @@ impl Entity {
         self.xo = self.x;
         self.yo = self.y;
         self.zo = self.z;
+        self.y_slide_pinta_o = self.y_slide_pinta;
     }
 
     // Entity.move: vertical -> x -> profundidad, y luego resitua el centro.
     pub fn mover(&mut self, xa: f32, ya: f32, za: f32, level: &dyn Mundo) {
         let (xa0, ya0, za0) = (xa, ya, za);
+        let bb_inicial = self.bb;
         let area = self.bb.expanded(xa, ya, za);
         let cubes = level.cajas(&area);
         let mut bb = self.bb;
@@ -277,6 +293,44 @@ impl Entity {
         }
         bb.move_by(0.0, dy, 0.0);
 
+        // `n3` del jar: pisaba suelo antes de moverse o aterriza en este tick.
+        let apoyo = self.on_ground || (za0 != dz && za0 < 0.0);
+        if self.foot_size > 0.0
+            && apoyo
+            && self.y_slide < 0.05
+            && (xa0 != dx || ya0 != dy)
+        {
+            // Entity.move de 0.27+: reintenta el movimiento desde la caja
+            // inicial subiendo footSize. Si el segundo intento avanza mas que
+            // el primero, se queda arriba y ySlideOffset sube 0.5.
+            let mut paso = bb_inicial;
+            let mut sx = xa0;
+            let mut sy = ya0;
+            let mut sz = self.foot_size;
+            let cubes = level.cajas(&paso.expanded(sx, sy, sz));
+            for c in &cubes {
+                sz = c.clip_z(&paso, sz);
+            }
+            paso.move_by(0.0, 0.0, sz);
+            for c in &cubes {
+                sx = c.clip_x(&paso, sx);
+            }
+            paso.move_by(sx, 0.0, 0.0);
+            for c in &cubes {
+                sy = c.clip_y(&paso, sy);
+            }
+            paso.move_by(0.0, sy, 0.0);
+            // El jar compara el avance horizontal al cuadrado del primer
+            // intento (ya recortado) con el del segundo.
+            if dx * dx + dy * dy < sx * sx + sy * sy {
+                bb = paso;
+                dx = sx;
+                dy = sy;
+                dz = sz;
+                self.y_slide += 0.5;
+            }
+        }
+
         self.on_ground = za0 != dz && za0 < 0.0;
         if xa0 != dx { self.xd = 0.0; }
         if za0 != dz { self.zd = 0.0; }
@@ -289,6 +343,10 @@ impl Entity {
         // quedaban flotando 1,72/0,72 bloques sobre el suelo.
         self.z = bb.z0;
         self.y = (bb.y0 + bb.y1) / 2.0;
+        // Entity.move: la altura visible usa el ySlideOffset de antes de
+        // multiplicar por 0.4, para que la subida de 0.5 sea suave.
+        self.y_slide_pinta = self.y_slide;
+        self.y_slide *= 0.4;
     }
 
     // moveRelative: igual que en el jugador ya portado (misma convencion de yRot).
@@ -1004,9 +1062,10 @@ impl Zombie {
         self.yrot_a *= 0.9;
 
         // Entity.moveRelative con la direccion de este port: avanzar es
-        // (sin rot, cos rot) y el lateral (cos rot, -sin rot). El jar normaliza
-        // el vector de entrada (si mide menos de 1 lo sube a 1), asi que la
-        // velocidad no depende de runSpeed.
+        // (sin rot, cos rot) y el lateral (cos rot, -sin rot). Como en el jar,
+        // el vector de entrada solo se normaliza si mide mas de 1: si mide
+        // menos, la aceleracion se divide entre 1 y el empuje queda multiplicado
+        // por su longitud. Por eso runSpeed si cambia la velocidad (0.3 -> 0.03).
         let (sr, cr) = self.rot.sin_cos();
         let accel = if agua || lava {
             0.02
@@ -1161,7 +1220,12 @@ impl Zombie {
         };
         let px = self.e.xo + (self.e.x - self.e.xo) * a;
         let py = self.e.yo + (self.e.y - self.e.yo) * a;
-        let pz = self.e.zo + (self.e.z - self.e.zo) * a + subida;
+        // Entity.move: la y del jar es pies + heightOffset - ySlideOffset y el
+        // render interpola entre la de este tick y la del anterior. Restarlo
+        // aqui suaviza la subida de 0.5 de footSize como en el original.
+        let z_visual = self.e.z - self.e.y_slide_pinta;
+        let zo_visual = self.e.zo - self.e.y_slide_pinta_o;
+        let pz = zo_visual + (z_visual - zo_visual) * a + subida;
         let rot_y = (180.0 - yaw_cuerpo).to_radians();
         let (sr, cr) = rot_y.sin_cos();
         // Mob.render: inclinacion por daño y caida al morir. `hurtDir` gira el
@@ -1561,32 +1625,102 @@ mod tests_velocidad_mobs {
         }
     }
 
-    // BasicAI.travel de 0.30-s: con entrada 1.0, cada tick se mueve
-    // 0.1 / (1 - 0.91*0.6) = 0.22 bloques (4.4 bloques/s a 20 tps), igual para
-    // los cuatro hostiles (el runSpeed solo cambia la entrada aleatoria, que
-    // moveRelative sube a 1).
+    // BasicAI.travel en suelo llano: persiguiendo, BasicAI pone yya = runSpeed
+    // cada tick; Mob.travel lo multiplica por 0.98 y aplica la aceleracion
+    // 0.1 y la friccion 0.91*0.6. La velocidad estable es
+    // 0.1 * 0.98 * runSpeed / (1 - 0.91*0.6) bloques/tick. moveRelative NO
+    // sube la entrada a 1: por eso runSpeed si cambia la velocidad.
+    // A 20 ticks/s, los valores del jar 0.25/0.27/0.30-s son:
+    // zombi 4.317 b/s, esqueleto 1.295, creeper 3.022 y arana 2.418.
     #[test]
     fn la_velocidad_en_suelo_sigue_al_jar() {
-        for (nombre, tipo) in [
-            ("zombi", TipoMob::Zombi),
-            ("esqueleto", TipoMob::Esqueleto),
-            ("arana", TipoMob::Arana),
-            ("creeper", TipoMob::Creeper),
+        for (nombre, tipo, run_speed, b_s) in [
+            ("zombi", TipoMob::Zombi, 1.0f32, 4.317f32),
+            ("esqueleto", TipoMob::Esqueleto, 0.3, 1.295),
+            ("creeper", TipoMob::Creeper, 0.7, 3.022),
+            ("arana", TipoMob::Arana, 0.56, 2.418),
         ] {
             let mut z = Zombie::new_tipo(&Piso, 0.5, 0.5, 0.9, tipo);
             // setPos centra la caja: con z=0.9 los pies quedan en z=0.
             z.e.set_pos(0.5, 0.5, 0.9);
-            z.atacando = true;
-            let (x0, y0) = (z.e.x, z.e.y);
-            for _ in 0..200 {
-                // IA fija: empuje a tope hacia delante en cada tick.
-                z.yya = 1.0;
+            z.rot = 0.0;
+            assert_eq!(z.run_speed, run_speed, "{nombre}: runSpeed");
+            // Arranque hasta velocidad estable (la friccion tarda ~20 ticks).
+            for _ in 0..100 {
+                z.yya = z.run_speed;
                 z.xxa = 0.0;
                 z.tick_survival(&Piso, false, false, false);
             }
-            let d = ((z.e.x - x0).powi(2) + (z.e.y - y0).powi(2)).sqrt() / 200.0;
-            assert!((d - 0.22).abs() < 0.01, "{}: {} bloques/tick", nombre, d);
+            let y0 = z.e.y;
+            for _ in 0..100 {
+                z.yya = z.run_speed;
+                z.xxa = 0.0;
+                z.tick_survival(&Piso, false, false, false);
+            }
+            let b_tick = (z.e.y - y0) / 100.0;
+            let medida = b_tick * 20.0;
+            assert!(
+                (medida - b_s).abs() < 0.02,
+                "{nombre}: {medida} bloques/s (el jar da {b_s})"
+            );
         }
+    }
+
+    // 0.27+ tiene Mob.footSize = 0.5: el mob sube una losa de medio bloque al
+    // chocar de lado, sin saltar. 0.24/0.25 no lo tienen y la losa los para.
+    #[test]
+    fn el_mob_sube_una_losa_de_medio_bloque_como_el_jar() {
+        use crate::legacy::level::Nivel;
+        use crate::legacy::tiles;
+        let mut nivel = Nivel::new(12345);
+        for x in 98..104 {
+            for y in 98..112 {
+                for z in 0..nivel.fondo {
+                    let id = if z <= 30 { tiles::PIEDRA } else { tiles::AIRE };
+                    nivel.set(x, y, z as i32, id);
+                }
+            }
+        }
+        nivel.set(100, 101, 31, tiles::LOSA_MITAD);
+        let mut z = Zombie::new_tipo(&nivel, 100.5, 100.5, 31.9, TipoMob::Zombi);
+        z.e.set_pos(100.5, 100.5, 31.9);
+        z.e.foot_size = 0.5;
+        z.rot = 0.0; // avanza hacia +y, contra la losa
+        let mut subio_en = None;
+        for t in 0..25 {
+            z.yya = z.run_speed;
+            z.xxa = 0.0;
+            z.tick_survival(&nivel, false, false, false);
+            if subio_en.is_none() && z.e.bb.z0 >= 31.49 {
+                subio_en = Some(t);
+            }
+        }
+        assert!(
+            subio_en.is_some(),
+            "el zombi de 0.27+ no subio la losa: z0={}",
+            z.e.bb.z0
+        );
+        assert!(subio_en.unwrap() < 15, "tardo demasiado: {:?} ticks", subio_en);
+        assert!(z.e.bb.y0 > 101.0, "no avanzo sobre la losa: y0={}", z.e.bb.y0);
+        // Mismo mob con footSize 0 (0.24/0.25): la losa lo bloquea.
+        let mut viejo = Zombie::new_tipo(&nivel, 100.5, 100.5, 31.9, TipoMob::Zombi);
+        viejo.e.set_pos(100.5, 100.5, 31.9);
+        viejo.rot = 0.0;
+        for _ in 0..25 {
+            viejo.yya = viejo.run_speed;
+            viejo.xxa = 0.0;
+            viejo.tick_survival(&nivel, false, false, false);
+        }
+        assert!(
+            viejo.e.bb.z0 < 31.1,
+            "0.24 subio una losa que su jar no sube: z0={}",
+            viejo.e.bb.z0
+        );
+        assert!(
+            viejo.e.bb.y1 <= 101.001,
+            "0.24 atraveso la losa: y1={}",
+            viejo.e.bb.y1
+        );
     }
 }
 
