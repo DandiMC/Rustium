@@ -1196,6 +1196,18 @@ pub struct Tactil {
     pub acciones: bool,
 }
 
+/// Escala de la interfaz tactil (controles y barra rapida), en `RD_GUI_ESCALA`.
+/// El menu del telefono la guarda en config.txt como `gui=`; 1.0 es el tamano
+/// base del jar. Se limita para que los controles no se salgan de la pantalla.
+pub fn escala_interfaz() -> f32 {
+    std::env::var("RD_GUI_ESCALA")
+        .ok()
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.8, 1.5))
+        .unwrap_or(1.0)
+}
+
 /// Radio de los botones de tecla de la fila de arriba.
 fn tecla_r(height: f32) -> f32 {
     (height * 0.042).clamp(16.0, 46.0)
@@ -1207,7 +1219,8 @@ pub fn teclas_geometria(width: f32, height: f32, n: usize) -> Vec<(f32, f32, f32
     if n == 0 {
         return Vec::new();
     }
-    let r = tecla_r(height);
+    let k = escala_interfaz();
+    let r = tecla_r(height) * k;
     // La primera linea del HUD (version a la izquierda, "Score" a la derecha)
     // vive en y=2..10 del espacio de 240. La fila va centrada arriba y baja lo
     // justo para no taparla.
@@ -1228,10 +1241,13 @@ pub fn barra_rects(width: u32, height: u32) -> [((f32, f32), (f32, f32)); 9] {
     let alto = height.max(1) as f32;
     let sw = width as f32 * 240.0 / alto;
     let s = alto / 240.0;
+    let k = escala_interfaz();
     let mut out = [((0.0, 0.0), (0.0, 0.0)); 9];
     for (i, hueco) in out.iter_mut().enumerate() {
-        let x = sw / 2.0 - 100.0 + i as f32 * 20.0;
-        *hueco = ((x * s, 210.0 * s), (20.0 * s, 30.0 * s));
+        // Misma escala que la barra dibujada: anclada al centro de abajo.
+        let x = sw / 2.0 + (-100.0 + i as f32 * 20.0) * k;
+        let y = 240.0 - 30.0 * k;
+        *hueco = ((x * s, y * s), (20.0 * k * s, 30.0 * k * s));
     }
     out
 }
@@ -1261,10 +1277,12 @@ pub fn inventario_rects(width: u32, height: u32, filas: usize, select_block: boo
 
 pub fn tactil_geometria(width: f32, height: f32) -> TactilGeom {
     let lado = width.min(height);
+    let k = escala_interfaz();
     // En un telefono el lado corto pasa de 1000 px y el stick queda en ~160 px
     // de radio, comodo para el pulgar; en una ventana pequena no baja de 56.
-    let stick_r = (lado * 0.15).clamp(56.0, 190.0);
-    let boton_r = (lado * 0.082).clamp(34.0, 100.0);
+    // La escala de interfaz crece los radios sin que invadan toda la pantalla.
+    let stick_r = ((lado * 0.15).clamp(56.0, 190.0) * k).min(lado * 0.35);
+    let boton_r = ((lado * 0.082).clamp(34.0, 100.0) * k).min(lado * 0.18);
     let m = lado * 0.03 + 10.0;
     let salto = (width - m - boton_r, height - m - boton_r);
     TactilGeom {
@@ -1460,12 +1478,13 @@ fn ui_icono_mini(
     let bg = [0.05, 0.06, 0.09, 0.92];
     match etiqueta {
         "II" => {
-            // Pausa: dos barras redondeadas.
-            let bw = s * 0.36;
-            let bh = s * 1.15;
-            let sep = s * 0.30;
-            ui_rect_redondo(out, cx - sep - bw, cy - bh * 0.5, bw, bh, bw * 0.35, color, width, height);
-            ui_rect_redondo(out, cx + sep, cy - bh * 0.5, bw, bh, bw * 0.35, color, width, height);
+            // Pausa: dos barras redondeadas y juntas. El hueco es de 0.16s
+            // (antes 0.60s): se leen como pausa y no como dos palillos.
+            let bw = s * 0.40;
+            let bh = s * 1.20;
+            let sep = s * 0.08;
+            ui_rect_redondo(out, cx - sep - bw, cy - bh * 0.5, bw, bh, bw * 0.32, color, width, height);
+            ui_rect_redondo(out, cx + sep, cy - bh * 0.5, bw, bh, bw * 0.32, color, width, height);
         }
         "F3" => {
             // Bicho: cuerpo, cabeza, antenas y patas.
@@ -1479,60 +1498,54 @@ fn ui_icono_mini(
             }
         }
         "TAB_FLECHA" => {
-            // Arco con flecha: en supervivencia TAB dispara la flecha.
-            // Cuerda fina entre las puntas, arco grueso a la derecha, asta con
-            // punta y plumas a la izquierda.
-            let (arc_cx, arc_cy) = (cx - s * 0.18, cy);
-            let radio = s * 0.80;
-            let ang = 58.0f32.to_radians();
-            let (tx, ty) = (arc_cx + ang.cos() * radio, arc_cy - ang.sin() * radio);
-            let (bx, by) = (arc_cx + ang.cos() * radio, arc_cy + ang.sin() * radio);
-            // Cuerda.
-            ui_segmento(out, tx, ty, bx, by, (g * 0.62).max(1.0), [color[0], color[1], color[2], color[3] * 0.55], width, height);
-            // Arco del arco (de arriba a abajo, abombado hacia la derecha).
-            let pasos = 12usize;
-            let mut prev = (tx, ty);
+            // Arco y flecha de lado, girados 32° hacia arriba a la derecha:
+            // arco curvo con las puntas finas y el centro grueso, cuerda tensa
+            // y flecha con punta y plumas. Todo se dibuja en un sistema local
+            // girado para que el conjunto quede inclinado y se lea mejor.
+            let ang = 32.0f32.to_radians();
+            let (sa, ca) = ang.sin_cos();
+            let l = s * 0.90;
+            let j = |x: f32, y: f32| -> (f32, f32) {
+                let (x, y) = (x * l, y * l);
+                (cx + x * ca + y * sa, cy - x * sa + y * ca - s * 0.02)
+            };
+            let pluma = [color[0], color[1], color[2], color[3] * 0.85];
+            // Arco: circunferencia de lado que abre a la izquierda.
+            let (acx, acy, radio, medio) = (0.10f32, 0.0f32, 0.62f32, 62.0f32);
+            let punta = |a: f32| {
+                let r = a.to_radians();
+                j(acx + r.cos() * radio, acy + r.sin() * radio)
+            };
+            let (pt, pb) = (punta(-medio), punta(medio));
+            // Cuerda entre las dos puntas.
+            ui_segmento(
+                out, pt.0, pt.1, pb.0, pb.1, (g * 0.55).max(1.0),
+                [color[0], color[1], color[2], color[3] * 0.5], width, height,
+            );
+            // Arco: puntas finas, centro grueso.
+            let pasos = 16usize;
+            let mut prev = pt;
+            ui_disco(out, pt.0, pt.1, (s * 0.048).max(0.8), color, width, height);
             for i in 1..=pasos {
-                let a = (-58.0 + 116.0 * i as f32 / pasos as f32).to_radians();
-                let p = (arc_cx + a.cos() * radio, arc_cy + a.sin() * radio);
-                ui_segmento(out, prev.0, prev.1, p.0, p.1, (s * 0.22).max(1.6), color, width, height);
-                if i == 1 {
-                    ui_disco(out, prev.0, prev.1, (s * 0.11).max(0.8), color, width, height);
-                }
-                ui_disco(out, p.0, p.1, (s * 0.11).max(0.8), color, width, height);
+                let t = i as f32 / pasos as f32;
+                let p = punta(-medio + 2.0 * medio * t);
+                let centro = 1.0 - (t * 2.0 - 1.0).abs();
+                let grosor = (s * (0.095 + 0.115 * centro)).max(1.4);
+                ui_segmento(out, prev.0, prev.1, p.0, p.1, grosor, color, width, height);
+                ui_disco(out, p.0, p.1, (grosor * 0.5).max(0.8), color, width, height);
                 prev = p;
             }
-            // Asta de la flecha: cruza el arco y apunta a la derecha.
-            ui_segmento(out, cx - s * 0.86, cy, cx + s * 0.52, cy, (s * 0.17).max(1.4), color, width, height);
-            // Punta.
-            ui_tri(
-                out,
-                (cx + s * 0.46, cy - s * 0.38),
-                (cx + s * 0.46, cy + s * 0.38),
-                (cx + s * 1.02, cy),
-                color,
-                width,
-                height,
-            );
-            // Plumas.
-            ui_tri(
-                out,
-                (cx - s * 0.96, cy - s * 0.06),
-                (cx - s * 0.58, cy - s * 0.30),
-                (cx - s * 0.74, cy - s * 0.02),
-                color,
-                width,
-                height,
-            );
-            ui_tri(
-                out,
-                (cx - s * 0.96, cy + s * 0.06),
-                (cx - s * 0.58, cy + s * 0.30),
-                (cx - s * 0.74, cy + s * 0.02),
-                color,
-                width,
-                height,
-            );
+            // Asta de la flecha, atravesando el arco hacia la derecha.
+            let (a0, a1) = (j(-0.78, 0.0), j(0.52, 0.0));
+            ui_segmento(out, a0.0, a0.1, a1.0, a1.1, (s * 0.16).max(1.4), color, width, height);
+            // Punta triangular.
+            let (t1, t2, t3) = (j(0.46, -0.25), j(0.46, 0.25), j(1.0, 0.0));
+            ui_tri(out, t1, t2, t3, color, width, height);
+            // Plumas arriba y abajo.
+            let (f1, f2, f3) = (j(-0.84, -0.02), j(-0.50, -0.32), j(-0.60, -0.02));
+            ui_tri(out, f1, f2, f3, pluma, width, height);
+            let (f4, f5, f6) = (j(-0.84, 0.02), j(-0.50, 0.32), j(-0.60, 0.02));
+            ui_tri(out, f4, f5, f6, pluma, width, height);
         }
         "F2" => {
             // Camara: cuerpo redondeado, visor arriba, lente con aro y flash.
@@ -2728,32 +2741,34 @@ fn hud_corazones_tex(
     th: f32,
 ) {
     let sw = width as f32 * 240.0 / height.max(1) as f32;
-    let x0 = hud_hotbar_x0_gui(width, height);
+    let k = escala_interfaz();
+    let x0 = sw / 2.0 - 91.0 * k;
     let mut rnd = JavaRnd::new(tick as i64 * 312871);
     let mut parpadeo = 0;
     if invulnerable / 3 % 2 == 1 && invulnerable >= 10 {
         parpadeo = 1;
     }
     for i in 0..10i32 {
-        let x = x0 + i as f32 * 8.0;
-        let mut y = 208.0;
+        let x = x0 + i as f32 * 8.0 * k;
+        let mut y = 240.0 - 32.0 * k;
         if salud <= 4 {
-            y += rnd.next_int(2) as f32;
+            y += rnd.next_int(2) as f32 * k;
         }
-        hud_tex_quad(out, x, y, 9.0, 9.0, (16 + parpadeo * 9) as f32, 0.0, tw, th, sw);
+        let lado = 9.0 * k;
+        hud_tex_quad(out, x, y, lado, lado, (16 + parpadeo * 9) as f32, 0.0, tw, th, sw);
         if parpadeo != 0 {
             if i * 2 + 1 < previa {
-                hud_tex_quad(out, x, y, 9.0, 9.0, 70.0, 0.0, tw, th, sw);
+                hud_tex_quad(out, x, y, lado, lado, 70.0, 0.0, tw, th, sw);
             }
             if i * 2 + 1 == previa {
-                hud_tex_quad(out, x, y, 9.0, 9.0, 79.0, 0.0, tw, th, sw);
+                hud_tex_quad(out, x, y, lado, lado, 79.0, 0.0, tw, th, sw);
             }
         }
         if i * 2 + 1 < salud {
-            hud_tex_quad(out, x, y, 9.0, 9.0, 52.0, 0.0, tw, th, sw);
+            hud_tex_quad(out, x, y, lado, lado, 52.0, 0.0, tw, th, sw);
         }
         if i * 2 + 1 == salud {
-            hud_tex_quad(out, x, y, 9.0, 9.0, 61.0, 0.0, tw, th, sw);
+            hud_tex_quad(out, x, y, lado, lado, 61.0, 0.0, tw, th, sw);
         }
     }
 }
@@ -2769,23 +2784,20 @@ fn hud_aire_tex(
     th: f32,
 ) {
     let sw = width as f32 * 240.0 / height.max(1) as f32;
-    let x0 = hud_hotbar_x0_gui(width, height);
+    let k = escala_interfaz();
+    let x0 = sw / 2.0 - 91.0 * k;
     // Hud.a: n7 = ceil((airSupply - 2) * 10 / 300) llenas y n6 = ceil(airSupply
     // * 10 / 300) - n7 vacias. Solo dibuja n7 + n6, no siempre diez.
     let llenas = (((aire - 2) as f32 * 10.0 / 300.0).ceil() as i32).clamp(0, 10);
     let total = ((aire as f32 * 10.0 / 300.0).ceil() as i32).clamp(0, 10);
     for i in 0..total {
-        let x = x0 + i as f32 * 8.0;
+        let x = x0 + i as f32 * 8.0 * k;
         // Hud.a: (g - 32 - 9), justo encima de los corazones (208).
-        let y = 199.0;
+        let y = 240.0 - 41.0 * k;
         let (u, v) = if i < llenas { (16.0, 18.0) } else { (25.0, 18.0) };
-        hud_tex_quad(out, x, y, 9.0, 9.0, u, v, tw, th, sw);
+        let lado = 9.0 * k;
+        hud_tex_quad(out, x, y, lado, lado, u, v, tw, th, sw);
     }
-}
-
-fn hud_hotbar_x0_gui(width: u32, height: u32) -> f32 {
-    let sw = width as f32 * 240.0 / height.max(1) as f32;
-    (sw - 182.0) / 2.0
 }
 
 /// Icono de la barra rapida de 0.24/0.25 con la cadena de matrices de c/l.java:
@@ -2801,11 +2813,15 @@ fn hud_icono_barra_025(
     tx: f32,
     ty: f32,
     pop: Option<(f32, f32, f32)>,
+    k: f32,
 ) -> Vec<Vertex> {
     if id == 6 || matches!(id, 36..=39) {
         // El arbusto y las plantas no son cubos: se dibujan como dos planos
         // cruzados, con la misma escala 10 de la matriz del jar (no 0.625).
-        return hud_cubo_vertices_en(id, width, height, tx, ty, 1.0, pop);
+        let sw = width as f32 * 240.0 / height.max(1) as f32;
+        let stx = sw / 2.0 + (tx - sw / 2.0) * k;
+        let sty = 240.0 + (ty - 240.0) * k;
+        return hud_cubo_vertices_en(id, width, height, stx, sty, k, pop);
     }
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     let sh = 240.0f32;
@@ -2855,6 +2871,9 @@ fn hud_icono_barra_025(
                 gx = (gx - tx - 10.0) * sx + tx + 10.0;
                 gy = (gy - ty - 10.0) * sy + ty + 10.0 + dy;
             }
+            // Escala de interfaz alrededor del centro inferior de la GUI.
+            gx = sw * 0.5 + (gx - sw * 0.5) * k;
+            gy = 240.0 + (gy - 240.0) * k;
             p[i] = [
                 2.0 * gx / sw - 1.0,
                 1.0 - 2.0 * gy / sh,
@@ -2882,6 +2901,7 @@ fn hud_hotbar_vertices(
 ) -> Vec<Vertex> {
     let sh = 240.0f32;
     let sw = width as f32 * 240.0 / height.max(1) as f32;
+    let k = escala_interfaz();
     let mut out = Vec::with_capacity(ids.len().min(9) * HUD_VERTS);
     for (i, id) in ids.iter().take(9).enumerate() {
         // Casilla vacia: solo queda el fondo de gui.png.
@@ -2900,16 +2920,16 @@ fn hud_hotbar_vertices(
             } else {
                 None
             };
-            out.extend(hud_icono_barra_025(*id, width, height, tx, ty, pop));
+            out.extend(hud_icono_barra_025(*id, width, height, tx, ty, pop, k));
         } else {
-            let tx = sw / 2.0 + (i as f32 - 4.0) * 20.0;
+            let tx = sw / 2.0 + (i as f32 - 4.0) * 20.0 * k;
             out.extend(hud_cubo_vertices_en(
                 *id,
                 width,
                 height,
                 tx,
-                sh - 12.0,
-                0.66,
+                240.0 - 12.0 * k,
+                0.66 * k,
                 None,
             ));
         }
@@ -2931,12 +2951,15 @@ fn hud_corazones_vertices(salud: i32, width: u32, height: u32) -> Vec<f32> {
         "...o#o...",
         "....o....",
     ];
-    let esc = height as f32 / 240.0;
-    let x0 = hud_hotbar_x0_gui(width, height);
+    let base = height as f32 / 240.0;
+    let k = escala_interfaz();
+    let esc = base * k;
+    let sw = width as f32 * 240.0 / height.max(1) as f32;
+    let x0 = sw / 2.0 - 91.0 * k;
     let mut out = Vec::with_capacity(10 * 81 * 6 * 7);
     for i in 0..10 {
-        let x = x0 + i as f32 * 8.0;
-        let y = 208.0;
+        let x = x0 + i as f32 * 8.0 * k;
+        let y = 240.0 - 32.0 * k;
         let lleno = salud >= (i as i32 + 1) * 2;
         let medio = salud == i as i32 * 2 + 1;
         for (py, fila) in MASCARA.iter().enumerate() {
@@ -2951,8 +2974,8 @@ fn hud_corazones_vertices(salud: i32, width: u32, height: u32) -> Vec<f32> {
                 };
                 ui_rect(
                     &mut out,
-                    (x + px as f32) * esc,
-                    (y + py as f32) * esc,
+                    (x + px as f32 * k) * base,
+                    (y + py as f32 * k) * base,
                     esc,
                     esc,
                     color,
@@ -5936,12 +5959,14 @@ impl Renderer {
                             &mut tv, &mut tv2, &mut tv3,
                         );
                     }
+                    let k = escala_interfaz();
                     for texto in &self.hud_abajo_derecha {
                         // Como el original: el contador empieza a la derecha del
                         // centro de la pantalla, no pegado al borde derecho.
-                        let x = (sw / 2.0 + 8.0).max(2.0);
+                        // Con la escala de interfaz sube junto a corazones y barra.
+                        let x = (sw / 2.0 + 8.0 * k).max(2.0);
                         repartir_texto(
-                            texto, x, 207.0, w, h, *fw, *fh, 1.0, anchos, sombra,
+                            texto, x, 240.0 - 33.0 * k, w, h, *fw, *fh, 1.0, anchos, sombra,
                             &mut tv, &mut tv2, &mut tv3,
                         );
                     }
@@ -6037,13 +6062,14 @@ impl Renderer {
                     ui_verts.extend(ui_text_gui(texto, self.config.width, self.config.height, *x, *y));
                 }
                 let sw = self.config.width as f32 * 240.0 / self.config.height.max(1) as f32;
+                let k = escala_interfaz();
                 for texto in &self.hud_abajo_derecha {
                     ui_verts.extend(ui_text_gui(
                         texto,
                         self.config.width,
                         self.config.height,
-                        (sw / 2.0 + 8.0).max(2.0),
-                        207.0,
+                        (sw / 2.0 + 8.0 * k).max(2.0),
+                        240.0 - 33.0 * k,
                     ));
                 }
             }
@@ -6052,20 +6078,24 @@ impl Renderer {
         // van en el pase del HUD, encima de este fondo.
         if !self.hotbar.is_empty() {
             let esc = self.config.height as f32 / 240.0;
-            let x0 = hud_hotbar_x0_gui(self.config.width, self.config.height);
-            let y0 = 218.0;
+            let k = escala_interfaz();
+            // Barra centrada abajo, escalada alrededor de ese ancla.
+            let x0 = hud_sw / 2.0 - 91.0 * k;
+            let y0 = 240.0 - 22.0 * k;
             if self.hud_barra_jar && self.hud_gui_bg.is_some() {
                 // Hud.a del 0.25: gui.png (0,0) 182x22 para la barra y
                 // gui.png (0,22) 24x22 para la casilla elegida, un pixel por
                 // encima de la barra.
                 let (tw, th) = (self.hud_gui_tam[0], self.hud_gui_tam[1]);
-                hud_tex_quad(&mut tex_gui, x0, y0, 182.0, 22.0, 0.0, 0.0, tw, th, hud_sw);
+                hud_tex_quad(
+                    &mut tex_gui, x0, y0, 182.0 * k, 22.0 * k, 0.0, 0.0, tw, th, hud_sw,
+                );
                 hud_tex_quad(
                     &mut tex_gui,
-                    x0 - 1.0 + self.hotbar_sel as f32 * 20.0,
-                    y0 - 1.0,
-                    24.0,
-                    22.0,
+                    x0 + (-1.0 + self.hotbar_sel as f32 * 20.0) * k,
+                    y0 - k,
+                    24.0 * k,
+                    22.0 * k,
                     0.0,
                     22.0,
                     tw,
@@ -6075,16 +6105,43 @@ impl Renderer {
             } else {
                 // 0.19a-0.23a sin gui.png a mano: el panel plano que ya habia.
                 let fondo = [0.13, 0.125, 0.02, 0.73];
-                ui_rect(&mut ui_verts, x0 * esc, y0 * esc, 182.0 * esc, 22.0 * esc, fondo, self.config.width, self.config.height);
+                ui_rect(
+                    &mut ui_verts,
+                    x0 * esc,
+                    y0 * esc,
+                    182.0 * k * esc,
+                    22.0 * k * esc,
+                    fondo,
+                    self.config.width,
+                    self.config.height,
+                );
                 for i in 0..9usize {
-                    let sx = x0 + 1.0 + i as f32 * 20.0;
+                    let sx = x0 + (1.0 + i as f32 * 20.0) * k;
                     let borde = if i == self.hotbar_sel {
                         [0.95, 0.95, 0.95, 0.95]
                     } else {
                         [0.36, 0.36, 0.36, 0.95]
                     };
-                    ui_rect(&mut ui_verts, sx * esc, (y0 + 1.0) * esc, 18.0 * esc, 18.0 * esc, borde, self.config.width, self.config.height);
-                    ui_rect(&mut ui_verts, (sx + 1.0) * esc, (y0 + 2.0) * esc, 16.0 * esc, 16.0 * esc, fondo, self.config.width, self.config.height);
+                    ui_rect(
+                        &mut ui_verts,
+                        sx * esc,
+                        (y0 + k) * esc,
+                        18.0 * k * esc,
+                        18.0 * k * esc,
+                        borde,
+                        self.config.width,
+                        self.config.height,
+                    );
+                    ui_rect(
+                        &mut ui_verts,
+                        (sx + k) * esc,
+                        (y0 + 2.0 * k) * esc,
+                        16.0 * k * esc,
+                        16.0 * k * esc,
+                        fondo,
+                        self.config.width,
+                        self.config.height,
+                    );
                 }
             }
         }

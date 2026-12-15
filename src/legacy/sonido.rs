@@ -448,9 +448,13 @@ fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> 
         fn AAudioStream_close(stream: *mut AaudioStream) -> Result;
     }
 
-    const DIRECTION_OUTPUT: i32 = 1;
-    const SHARING_SHARED: i32 = 0;
-    const PERF_NONE: i32 = 0;
+    // Valores de AAudio.h (NDK): salida = 0 (la entrada es 1), compartido = 1
+    // (el exclusivo es 0), PCM de 16 bits = 1 y PERF_NONE = 10. Con los
+    // valores cambiados openStream daba -898 (argumento ilegal) o -896 al
+    // intentar abrir un microfono.
+    const DIRECTION_OUTPUT: i32 = 0;
+    const SHARING_SHARED: i32 = 1;
+    const PERF_NONE: i32 = 10;
     const FORMAT_PCM_I16: i32 = 1;
 
     // Los samples se disparan en hilos distintos: un solo stream a la vez para

@@ -58,6 +58,77 @@ fn pedir_orientacion(event_loop: &ActiveEventLoop, cual: i32) {
     }
 }
 
+/// Oculta las barras de navegacion y estado (modo inmersivo) para que el boton
+/// III/Recents de Android no quede encima de los controles del juego al pulsar
+/// Jump. En Android 11+ usa WindowInsetsController; antes, los flags clasicos.
+#[cfg(target_os = "android")]
+fn ocultar_barras_sistema(event_loop: &ActiveEventLoop) {
+    use winit::platform::android::ActiveEventLoopExtAndroid;
+    let app = event_loop.android_app();
+    // SAFETY: winit garantiza que ambos punteros son validos mientras el
+    // EventLoop viva, y esto corre en el hilo de la UI de Android.
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else {
+        return;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return;
+    };
+    let actividad =
+        unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
+    let res = (|| -> jni::errors::Result<()> {
+        use jni::objects::JValue;
+        let ventana = env.call_method(
+            &actividad,
+            "getWindow",
+            "()Landroid/view/Window;",
+            &[],
+        )?.l()?;
+        let sdk_clase = env.find_class("android/os/Build$VERSION")?;
+        let sdk = env
+            .get_static_field(sdk_clase, "SDK_INT", "I")?
+            .i()
+            .unwrap_or(0);
+        if sdk >= 30 {
+            let control = env.call_method(
+                &ventana,
+                "getInsetsController",
+                "()Landroid/view/WindowInsetsController;",
+                &[],
+            )?.l()?;
+            let tipos = env.find_class("android/view/WindowInsets$Type")?;
+            let mascara = env.call_static_method(tipos, "systemBars", "()I", &[])?.i()?;
+            // 2 = BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE.
+            env.call_method(
+                &control,
+                "setSystemBarsBehavior",
+                "(I)V",
+                &[JValue::Int(2)],
+            )?;
+            env.call_method(&control, "hide", "(I)V", &[JValue::Int(mascara)])?;
+        } else {
+            let vista = env.call_method(
+                &ventana,
+                "getDecorView",
+                "()Landroid/view/View;",
+                &[],
+            )?.l()?;
+            // FULLSCREEN | HIDE_NAVIGATION | LAYOUT_STABLE |
+            // LAYOUT_HIDE_NAVIGATION | LAYOUT_FULLSCREEN | IMMERSIVE_STICKY.
+            let flags: i32 = 0x4 | 0x2 | 0x100 | 0x200 | 0x400 | 0x1000;
+            env.call_method(
+                &vista,
+                "setSystemUiVisibility",
+                "(I)V",
+                &[JValue::Int(flags)],
+            )?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
+        eprintln!("barras del sistema: {e}");
+    }
+}
+
 // Paleta del launcher de escritorio (`src/bin/rustium.rs`, modulo `ui`).
 const BG_TOP: egui::Color32 = egui::Color32::from_rgb(34, 16, 33);
 const BG_BOTTOM: egui::Color32 = egui::Color32::from_rgb(9, 6, 12);
@@ -101,6 +172,7 @@ enum Estado {
 enum Seccion {
     Jugar,
     Mundos,
+    Instancias,
     Capturas,
     Ajustes,
 }
@@ -119,6 +191,23 @@ struct MundoMovil {
     dir: PathBuf,
     level: Option<u64>,
     when: Option<std::time::SystemTime>,
+}
+
+/// Una instancia del telefono: un nombre, una build y su carpeta de mundo.
+/// El id es el nombre de la carpeta dentro de `mundos/`; una instancia por
+/// defecto usa el id de la build para conservar los mundos ya guardados.
+#[derive(Clone)]
+struct InstanciaMovil {
+    id: String,
+    nombre: String,
+    build: String,
+}
+
+/// Estado del perfil publico en Supabase (usuarios de Rustium Mobile).
+enum EstadoPerfil {
+    Cargando,
+    Registrado(crate::online::Perfil),
+    Error(String),
 }
 
 struct Gpu {
@@ -151,6 +240,19 @@ pub struct Launcher {
     nombre: String,
     /// Sensibilidad tactil (grados por pixel), guardada como `sens=`.
     sens: f32,
+    /// Escala de la interfaz tactil (controles y barra rapida), `gui=`.
+    escala_gui: f32,
+    /// Instancias con nombre y la elegida ahora mismo.
+    instancias: Vec<InstanciaMovil>,
+    instancia_sel: usize,
+    /// Formulario de instancia nueva.
+    nueva_nombre: String,
+    nueva_build: usize,
+    /// Instancia marcada para borrar: el segundo toque confirma.
+    borrar_instancia: Option<String>,
+    /// Perfil publico en la base de datos del telefono.
+    perfil: EstadoPerfil,
+    perfil_rx: Option<std::sync::mpsc::Receiver<Result<crate::online::Perfil, String>>>,
     /// Texto del buscador de builds (no se guarda).
     filtro: String,
     /// Donde quedo el boton Escanear: RD_MENU_CLICK lo pulsa para probarlo.
@@ -197,10 +299,19 @@ impl Launcher {
             info_abierto: std::env::var_os("RD_MENU_INFO").is_some(),
             nombre: leer_nombre(),
             sens: leer_sens(),
+            escala_gui: leer_escala(),
+            instancias: Vec::new(),
+            instancia_sel: 0,
+            nueva_nombre: String::new(),
+            nueva_build: recordada.unwrap_or_else(primera_disponible),
+            borrar_instancia: None,
+            perfil: EstadoPerfil::Cargando,
+            perfil_rx: None,
             filtro: String::new(),
             rect_escanear: None,
             seccion: match std::env::var("RD_MENU_TAB").ok().as_deref() {
                 Some("mundos") => Seccion::Mundos,
+                Some("instancias") => Seccion::Instancias,
                 Some("capturas") => Seccion::Capturas,
                 Some("ajustes") => Seccion::Ajustes,
                 _ => Seccion::Jugar,
@@ -223,13 +334,20 @@ impl Launcher {
             online_rx: None,
             online_t: std::time::Instant::now() - std::time::Duration::from_secs(60),
         };
-        // El juego corre en el mismo proceso: la sensibilidad guardada llega
-        // por entorno a los dos motores tactiles.
+        // El juego corre en el mismo proceso: la sensibilidad y la escala de
+        // interfaz guardadas llegan por entorno a los motores tactiles.
         std::env::set_var("RD_SENS_TACTIL", format!("{:.2}", l.sens));
+        std::env::set_var("RD_GUI_ESCALA", format!("{:.2}", l.escala_gui));
         l.escanear();
         l.escanear_mundos();
         l.escanear_capturas();
-        l.contar_jugadores();
+        l.cargar_instancias(recordada);
+        // RD_SIN_PERFIL: el arnes de capturas del PC no llama a Supabase (no
+        // crea ids ni perfiles de prueba en la base de datos).
+        if std::env::var_os("RD_SIN_PERFIL").is_none() {
+            l.iniciar_perfil();
+            l.contar_jugadores();
+        }
         l
     }
 
@@ -245,6 +363,9 @@ impl Launcher {
     }
 
     fn recoger_jugadores(&mut self) {
+        if std::env::var_os("RD_SIN_PERFIL").is_some() {
+            return;
+        }
         if let Some(rx) = self.online_rx.take() {
             match rx.try_recv() {
                 Ok(n) => self.online = n,
@@ -256,6 +377,267 @@ impl Launcher {
         if self.online_rx.is_none() && self.online_t.elapsed().as_secs() >= 60 {
             self.contar_jugadores();
         }
+    }
+
+    // ------------------------------------------------------------- Perfil
+
+    /// Consulta (y registra si hace falta) el perfil publico al abrir el menu.
+    fn iniciar_perfil(&mut self) {
+        let nombre = self.nombre.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.perfil_rx = Some(rx);
+        self.perfil = EstadoPerfil::Cargando;
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::online::iniciar_perfil(&nombre));
+        });
+    }
+
+    /// Guarda el nombre actual en el perfil publico (boton de Ajustes).
+    fn registrar_perfil(&mut self) {
+        if self.perfil_rx.is_some() {
+            return;
+        }
+        let nombre = self.nombre.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.perfil_rx = Some(rx);
+        self.perfil = EstadoPerfil::Cargando;
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::online::registrar_perfil(&nombre));
+        });
+    }
+
+    fn recoger_perfil(&mut self) {
+        let Some(rx) = &self.perfil_rx else { return };
+        match rx.try_recv() {
+            Ok(Ok(p)) => {
+                self.perfil = EstadoPerfil::Registrado(p);
+                self.perfil_rx = None;
+            }
+            Ok(Err(e)) => {
+                self.perfil = EstadoPerfil::Error(e);
+                self.perfil_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(_) => {
+                self.perfil = EstadoPerfil::Error("offline".to_string());
+                self.perfil_rx = None;
+            }
+        }
+    }
+
+    // --------------------------------------------------------- Instancias
+
+    fn build_pos(&self, id: &str) -> Option<usize> {
+        versiones::BUILDS.iter().position(|b| b.id == id)
+    }
+
+    /// Lee `instances.txt` o, si no existe, arma una instancia por cada mundo
+    /// ya guardado con el id de su build. Las instancias no borran mundos.
+    fn cargar_instancias(&mut self, recordada: Option<usize>) {
+        let mut lista = leer_instancias();
+        if lista.is_empty() {
+            let base = base_mundos();
+            let mut ids: Vec<String> = Vec::new();
+            if let Ok(entradas) = std::fs::read_dir(&base) {
+                for e in entradas.flatten() {
+                    let dir = e.path();
+                    if !dir.is_dir() || !dir.join("level.dat").is_file() {
+                        continue;
+                    }
+                    if let Some(id) = e.file_name().to_str() {
+                        ids.push(id.to_string());
+                    }
+                }
+            }
+            ids.sort();
+            for id in ids {
+                if let Some(b) = versiones::BUILDS.iter().find(|b| b.id == id) {
+                    lista.push(InstanciaMovil {
+                        id,
+                        nombre: b.id.to_string(),
+                        build: b.id.to_string(),
+                    });
+                } else if let Some(bid) = build_de_mundo(&id) {
+                    lista.push(InstanciaMovil {
+                        nombre: id.clone(),
+                        id,
+                        build: bid,
+                    });
+                }
+            }
+        }
+        // La build recordada en config siempre tiene su instancia por defecto.
+        if let Some(pos) = recordada {
+            if let Some(b) = versiones::BUILDS.get(pos) {
+                if !lista.iter().any(|i| i.id == b.id) {
+                    lista.push(InstanciaMovil {
+                        id: b.id.to_string(),
+                        nombre: b.id.to_string(),
+                        build: b.id.to_string(),
+                    });
+                }
+            }
+        }
+        if lista.is_empty() {
+            let pos = recordada.unwrap_or_else(primera_disponible);
+            let b = versiones::BUILDS.get(pos).unwrap_or(&versiones::BUILDS[0]);
+            lista.push(InstanciaMovil {
+                id: b.id.to_string(),
+                nombre: b.id.to_string(),
+                build: b.id.to_string(),
+            });
+        }
+        self.instancias = lista;
+        let guardada = leer_clave("instancia");
+        let pref = recordada
+            .and_then(|i| versiones::BUILDS.get(i))
+            .map(|b| b.id.to_string());
+        let idx = guardada
+            .as_deref()
+            .and_then(|id| self.instancias.iter().position(|i| i.id == id))
+            .or_else(|| {
+                pref.as_deref()
+                    .and_then(|id| self.instancias.iter().position(|i| i.id == id))
+            })
+            .unwrap_or(0);
+        self.instancia_sel = idx;
+        let build = self.instancias[idx].build.clone();
+        if let Some(pos) = self.build_pos(&build) {
+            self.seleccion = pos;
+            self.nueva_build = pos;
+        }
+    }
+
+    fn elegir_instancia(&mut self, idx: usize) {
+        let Some(inst) = self.instancias.get(idx).cloned() else { return };
+        self.instancia_sel = idx;
+        if let Some(pos) = self.build_pos(&inst.build) {
+            self.seleccion = pos;
+            if leer_clave("build").as_deref() != Some(inst.build.as_str()) {
+                guardar_clave("build", &inst.build);
+            }
+        }
+        if leer_clave("instancia").as_deref() != Some(inst.id.as_str()) {
+            guardar_clave("instancia", &inst.id);
+        }
+    }
+
+    /// Elige una build desde la pestana Jugar: usa su instancia por defecto (o
+    /// la primera de esa build) y, si no hay ninguna, crea la de por defecto.
+    fn cambiar_build(&mut self, pos: usize) {
+        if pos >= versiones::BUILDS.len() {
+            return;
+        }
+        self.seleccion = pos;
+        let bid = versiones::BUILDS[pos].id.to_string();
+        if leer_clave("build").as_deref() != Some(bid.as_str()) {
+            guardar_clave("build", &bid);
+        }
+        if versiones::BUILDS[pos].disponible {
+            self.asegurar_instancia_build(&bid);
+        }
+    }
+
+    fn asegurar_instancia_build(&mut self, build_id: &str) -> usize {
+        if let Some(idx) = self.instancias.iter().position(|i| i.id == build_id) {
+            self.elegir_instancia(idx);
+            return idx;
+        }
+        if let Some(idx) = self.instancias.iter().position(|i| i.build == build_id) {
+            self.elegir_instancia(idx);
+            return idx;
+        }
+        self.instancias.push(InstanciaMovil {
+            id: build_id.to_string(),
+            nombre: build_id.to_string(),
+            build: build_id.to_string(),
+        });
+        let idx = self.instancias.len() - 1;
+        self.elegir_instancia(idx);
+        guardar_instancias(&self.instancias);
+        idx
+    }
+
+    /// Primer id libre para una instancia nueva: no pisa ninguna instancia ni
+    /// carpeta de mundo existente.
+    fn id_instancia_libre(&self, build_id: &str) -> String {
+        let base = base_mundos();
+        let libre = |cand: &str| {
+            !self.instancias.iter().any(|i| i.id == cand) && !base.join(cand).exists()
+        };
+        if libre(build_id) {
+            return build_id.to_string();
+        }
+        for n in 2..10_000u32 {
+            let cand = format!("{build_id}-{n}");
+            if libre(&cand) {
+                return cand;
+            }
+        }
+        format!("{build_id}-local")
+    }
+
+    /// Abre un mundo de la pestana Mundos con su instancia (la crea si el
+    /// mundo venia de antes de las instancias).
+    fn abrir_mundo_movil(&mut self, world_id: &str) {
+        if let Some(idx) = self.instancias.iter().position(|i| i.id == world_id) {
+            self.elegir_instancia(idx);
+            self.seccion = Seccion::Jugar;
+            return;
+        }
+        let Some(build) = build_de_mundo(world_id) else {
+            self.aviso = format!("No se sabe que build usa el mundo {world_id}");
+            return;
+        };
+        if !versiones::BUILDS
+            .iter()
+            .any(|b| b.id == build && b.disponible)
+        {
+            self.aviso = format!("{build} no entra en el APK");
+            return;
+        }
+        let nombre = limpiar_nombre_instancia(world_id);
+        self.instancias.push(InstanciaMovil {
+            id: world_id.to_string(),
+            nombre: if nombre.is_empty() { build.clone() } else { nombre },
+            build,
+        });
+        guardar_instancias(&self.instancias);
+        let idx = self.instancias.len() - 1;
+        self.elegir_instancia(idx);
+        self.seccion = Seccion::Jugar;
+        self.escanear_mundos();
+    }
+
+    /// Borra la instancia de la lista sin tocar su carpeta de mundo.
+    fn borrar_instancia_confirmada(&mut self, id: &str) {
+        let Some(idx) = self.instancias.iter().position(|i| i.id == id) else {
+            return;
+        };
+        let era_activa = idx == self.instancia_sel;
+        let nombre = self.instancias[idx].nombre.clone();
+        self.instancias.remove(idx);
+        if self.instancias.is_empty() {
+            let pos = self.seleccion.min(versiones::BUILDS.len() - 1);
+            let b = &versiones::BUILDS[pos];
+            self.instancias.push(InstanciaMovil {
+                id: b.id.to_string(),
+                nombre: b.id.to_string(),
+                build: b.id.to_string(),
+            });
+        }
+        if idx < self.instancia_sel {
+            self.instancia_sel -= 1;
+        }
+        if era_activa || self.instancia_sel >= self.instancias.len() {
+            let pos = self.instancia_sel.min(self.instancias.len() - 1);
+            guardar_instancias(&self.instancias);
+            self.elegir_instancia(pos);
+        } else {
+            guardar_instancias(&self.instancias);
+        }
+        self.aviso = format!("Instancia borrada: {nombre} (su mundo se conserva)");
+        self.escanear_mundos();
     }
 
     fn escanear(&mut self) {
@@ -392,19 +774,22 @@ impl Launcher {
 
     /// Tira la ventana y el pintor del menu y arranca la build elegida en este
     /// mismo bucle.
-    fn arrancar(&mut self, event_loop: &ActiveEventLoop, build: &'static Build) {
+    fn arrancar(&mut self, event_loop: &ActiveEventLoop, build: &'static Build, instancia_id: &str) {
         // El menu vive en vertical; el juego del jar necesita horizontal. Se
         // pide antes de montar la ventana para que el primer frame ya salga
         // apaisado (Android gira la Activity y winit avisa con un resize).
         #[cfg(target_os = "android")]
         pedir_orientacion(event_loop, ORIENTACION_HORIZONTAL);
+        #[cfg(target_os = "android")]
+        ocultar_barras_sistema(event_loop);
         self.gpu = None;
         std::env::set_var("RD_MC", &self.raiz_jars);
-        // Cada build guarda su level.dat en su propia carpeta. Los ids de bloque
-        // cambian entre versiones: cargar el mundo de otra dejaba el terreno
-        // lleno de piedra, porque cada numero pintaba otro bloque.
+        std::env::set_var("RD_GUI_ESCALA", format!("{:.2}", self.escala_gui));
+        // Cada instancia guarda su level.dat en su propia carpeta. El id de la
+        // carpeta es el de la instancia, no siempre el de la build: las
+        // instancias nuevas van en `mundos/<id>` para no pisar otros mundos.
         if let Some(dir) = std::env::var_os("RD_ANDROID_FILES").map(PathBuf::from) {
-            let mundo = dir.join("mundos").join(build.id);
+            let mundo = dir.join("mundos").join(instancia_id);
             if std::fs::create_dir_all(&mundo).is_ok() && std::env::set_current_dir(&mundo).is_ok()
             {
                 eprintln!("mundo: {}", mundo.display());
@@ -480,7 +865,8 @@ impl Launcher {
             }
         }
         self.recoger_jugadores();
-        let mut jugar: Option<&'static Build> = None;
+        self.recoger_perfil();
+        let mut jugar: Option<usize> = None;
         let mut escanear = false;
         let salida = gpu.egui.run(entrada, |ctx| {
             self.menu(ctx, &mut jugar, &mut escanear);
@@ -652,15 +1038,28 @@ impl Launcher {
         }
         if jugar.is_none() && self.frames >= 3 {
             if let Some(b) = self.auto.take() {
-                jugar = Some(b);
+                if b.disponible {
+                    let idx = self.asegurar_instancia_build(b.id);
+                    jugar = Some(idx);
+                } else {
+                    self.aviso = format!("{} no entra en el APK", b.id);
+                }
             }
         }
-        if let Some(b) = jugar {
+        if let Some(idx) = jugar {
+            let Some(inst) = self.instancias.get(idx).cloned() else {
+                return;
+            };
+            let Some(b) = versiones::BUILDS.iter().find(|b| b.id == inst.build) else {
+                self.aviso = format!("Build desconocida: {}", inst.build);
+                return;
+            };
             if !b.disponible {
                 self.aviso = format!("{} no entra en el APK", b.id);
                 return;
             }
-            self.arrancar(event_loop, b);
+            self.elegir_instancia(idx);
+            self.arrancar(event_loop, b, &inst.id);
         }
     }
 
@@ -813,10 +1212,10 @@ impl Launcher {
             );
             return;
         }
+        let mut abrir_mundo: Option<String> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let mut elegida: Option<usize> = None;
                 let mut abrir = false;
                 for m in &self.mundos {
                     let marco = egui::Frame::NONE
@@ -873,25 +1272,250 @@ impl Launcher {
                         })
                         .response;
                     if abrir {
-                        if let Some(pos) = versiones::BUILDS
-                            .iter()
-                            .position(|b| b.id == m.id && b.disponible)
-                        {
-                            elegida = Some(pos);
-                        } else {
-                            self.aviso = format!("{} no entra en el APK", m.id);
-                        }
+                        abrir_mundo = Some(m.id.clone());
                         abrir = false;
                     }
                     let _ = resp;
                     ui.add_space(6.0);
                 }
-                if let Some(pos) = elegida {
-                    self.seleccion = pos;
-                    guardar_clave("build", versiones::BUILDS[pos].id);
-                    self.seccion = Seccion::Jugar;
+            });
+        if let Some(id) = abrir_mundo {
+            self.abrir_mundo_movil(&id);
+        }
+    }
+
+    /// Instancias: copias con nombre de una build, cada una con su mundo.
+    fn seccion_instancias(&mut self, ui: &mut egui::Ui, jugar: &mut Option<usize>) {
+        let n = self.instancias.len();
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Instancias")
+                    .font(display(22.0))
+                    .color(TEXT),
+            );
+            chip(ui, &format!("{n}"), if n > 0 { GREEN } else { MUTED });
+        });
+        ui.label(
+            egui::RichText::new("Cada instancia tiene su build y su propia carpeta de mundo.")
+                .size(10.5)
+                .color(MUTED),
+        );
+        ui.add_space(8.0);
+
+        // Formulario de instancia nueva.
+        let mut nombre = self.nueva_nombre.clone();
+        let mut build_idx = self
+            .nueva_build
+            .min(versiones::BUILDS.len().saturating_sub(1));
+        let mut crear = false;
+        card(ui, |ui| {
+            ui.label(
+                egui::RichText::new("Nueva instancia")
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut nombre)
+                    .hint_text("Nombre (ej. Mi mundo)")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(4.0);
+            egui::ComboBox::from_id_salt("instancia_build")
+                .selected_text(
+                    versiones::BUILDS
+                        .get(build_idx)
+                        .map(|b| b.id)
+                        .unwrap_or(""),
+                )
+                .width(ui.available_width())
+                .height(260.0)
+                .show_ui(ui, |ui| {
+                    for (i, b) in versiones::BUILDS.iter().enumerate() {
+                        if !b.disponible {
+                            continue;
+                        }
+                        ui.selectable_value(&mut build_idx, i, b.id);
+                    }
+                });
+            ui.add_space(4.0);
+            let limpio = limpiar_nombre_instancia(&nombre);
+            let boton = egui::Button::new(
+                egui::RichText::new("Crear instancia")
+                    .font(display(16.0))
+                    .color(egui::Color32::WHITE),
+            )
+            .fill(if limpio.is_empty() { GLASS } else { MAGENTA })
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(10)
+            .min_size(egui::vec2(ui.available_width(), 40.0));
+            if ui.add_enabled(!limpio.is_empty(), boton).clicked() {
+                crear = true;
+            }
+            ui.label(
+                egui::RichText::new(
+                    "No borra mundos: la instancia nueva guarda su partida en su propia carpeta.",
+                )
+                .size(10.0)
+                .color(MUTED),
+            );
+        });
+        self.nueva_nombre = limpiar_nombre_instancia(&nombre);
+        self.nueva_build = build_idx;
+        if crear {
+            let nombre = self.nueva_nombre.clone();
+            if let Some(b) = versiones::BUILDS.get(self.nueva_build) {
+                let build_id = b.id.to_string();
+                let disponible = b.disponible;
+                if disponible && !nombre.is_empty() {
+                    let id = self.id_instancia_libre(&build_id);
+                    self.instancias.push(InstanciaMovil {
+                        id,
+                        nombre: nombre.clone(),
+                        build: build_id,
+                    });
+                    guardar_instancias(&self.instancias);
+                    let idx = self.instancias.len() - 1;
+                    self.borrar_instancia = None;
+                    self.elegir_instancia(idx);
+                    self.nueva_nombre.clear();
+                    self.aviso = format!("Instancia creada: {nombre}");
+                    self.escanear_mundos();
+                }
+            }
+        }
+        ui.add_space(8.0);
+
+        let base = base_mundos();
+        let activa = self.instancia_sel;
+        let armado_actual = self.borrar_instancia.clone();
+        let mut elegir: Option<usize> = None;
+        let mut lanzar: Option<usize> = None;
+        let mut borrar_armar: Option<String> = None;
+        let mut borrar_hecho: Option<String> = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (idx, inst) in self.instancias.iter().enumerate() {
+                    let id = inst.id.clone();
+                    let nombre = inst.nombre.clone();
+                    let build = inst.build.clone();
+                    let es_activa = idx == activa;
+                    let level = base.join(&id).join("level.dat");
+                    let info = match std::fs::metadata(&level) {
+                        Ok(m) => match m.modified().ok() {
+                            Some(w) => format!(
+                                "Mundo: {} · {}",
+                                tamano_txt(m.len()),
+                                hace_tiempo(w)
+                            ),
+                            None => format!("Mundo: {}", tamano_txt(m.len())),
+                        },
+                        Err(_) => "Sin mundo guardado todavía".to_string(),
+                    };
+                    let armado = armado_actual.as_deref() == Some(id.as_str());
+                    let marco = egui::Frame::NONE
+                        .fill(if es_activa { SELECTED } else { GLASS })
+                        .stroke(egui::Stroke::new(
+                            if es_activa { 1.5 } else { 1.0 },
+                            if es_activa { MAGENTA } else { EDGE },
+                        ))
+                        .corner_radius(13)
+                        .inner_margin(egui::Margin::symmetric(12, 10));
+                    marco.show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&nombre)
+                                        .font(display(18.0))
+                                        .color(TEXT),
+                                )
+                                .truncate(),
+                            );
+                            if es_activa {
+                                chip(ui, "EN USO", GREEN);
+                            }
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "Build {build} · carpeta {id}"
+                                ))
+                                .size(10.5)
+                                .color(MUTED),
+                            )
+                            .truncate(),
+                        );
+                        ui.label(egui::RichText::new(info).size(10.5).color(MUTED));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let b_jugar = egui::Button::new(
+                                egui::RichText::new("Jugar")
+                                    .font(display(14.0))
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(MAGENTA)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(10)
+                            .min_size(egui::vec2(78.0, 34.0));
+                            if ui.add(b_jugar).clicked() {
+                                lanzar = Some(idx);
+                            }
+                            if !es_activa {
+                                let b_elegir = egui::Button::new(
+                                    egui::RichText::new("Elegir")
+                                        .font(display(14.0))
+                                        .color(TEXT),
+                                )
+                                .fill(GLASS)
+                                .stroke(egui::Stroke::new(1.0, EDGE))
+                                .corner_radius(10)
+                                .min_size(egui::vec2(78.0, 34.0));
+                                if ui.add(b_elegir).clicked() {
+                                    elegir = Some(idx);
+                                }
+                            }
+                            let texto = if armado { "¿Seguro?" } else { "Borrar" };
+                            let b_borrar = egui::Button::new(
+                                egui::RichText::new(texto)
+                                    .font(display(13.0))
+                                    .color(if armado { AMBER } else { MUTED }),
+                            )
+                            .fill(GLASS)
+                            .stroke(egui::Stroke::new(1.0, EDGE))
+                            .corner_radius(10)
+                            .min_size(egui::vec2(78.0, 34.0));
+                            if ui.add(b_borrar).clicked() {
+                                if armado {
+                                    borrar_hecho = Some(id.clone());
+                                } else {
+                                    borrar_armar = Some(id.clone());
+                                }
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
                 }
             });
+        if let Some(id) = borrar_armar {
+            self.borrar_instancia = Some(id);
+        } else if borrar_hecho.is_some() || elegir.is_some() || lanzar.is_some() {
+            self.borrar_instancia = None;
+        }
+        if let Some(id) = borrar_hecho {
+            self.borrar_instancia = None;
+            self.borrar_instancia_confirmada(&id);
+        }
+        if let Some(idx) = elegir {
+            self.borrar_instancia = None;
+            self.elegir_instancia(idx);
+            self.aviso = format!("Instancia activa: {}", self.instancias[idx].nombre);
+        }
+        if let Some(idx) = lanzar {
+            self.borrar_instancia = None;
+            self.elegir_instancia(idx);
+            *jugar = Some(idx);
+        }
     }
 
     /// Capturas hechas con el boton de camara o F2: rejilla y visor.
@@ -1008,12 +1632,26 @@ impl Launcher {
     fn seccion_ajustes(&mut self, ui: &mut egui::Ui) {
         let mut nombre = self.nombre.clone();
         let mut sens = self.sens;
+        let mut escala = self.escala_gui;
+        let mut registrar_perfil = false;
         let mut red_modo = self.red_modo.clone();
         let mut red_ip = self.red_ip.clone();
         let mut reescanear = false;
         let cuantos = self.jars.iter().filter(|v| **v).count();
         let raiz = self.raiz_jars.clone();
         let aviso = self.aviso.clone();
+        let perfil_libre = self.perfil_rx.is_none();
+        let (perfil_texto, perfil_color) = match &self.perfil {
+            EstadoPerfil::Cargando => ("Base de datos: consultando…".to_string(), MUTED),
+            EstadoPerfil::Registrado(p) => match &p.nombre {
+                Some(n) => (format!("Base de datos: registrado como {n}"), GREEN),
+                None => ("Base de datos: sin nombre registrado".to_string(), AMBER),
+            },
+            EstadoPerfil::Error(e) => (
+                format!("Base de datos: sin registrar ({})", perfil_error_txt(e)),
+                AMBER,
+            ),
+        };
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1037,6 +1675,26 @@ impl Launcher {
                             .size(10.5)
                             .color(MUTED),
                     );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(&perfil_texto)
+                            .size(10.5)
+                            .color(perfil_color),
+                    );
+                    if perfil_libre {
+                        let b = egui::Button::new(
+                            egui::RichText::new("Registrar nombre en la base de datos")
+                                .font(display(13.0))
+                                .color(TEXT),
+                        )
+                        .fill(GLASS)
+                        .stroke(egui::Stroke::new(1.0, EDGE))
+                        .corner_radius(10)
+                        .min_size(egui::vec2(ui.available_width(), 34.0));
+                        if ui.add(b).clicked() {
+                            registrar_perfil = true;
+                        }
+                    }
                 });
                 ui.add_space(8.0);
 
@@ -1055,6 +1713,28 @@ impl Launcher {
                         egui::RichText::new("Giro de la cámara por dedo. Menos es más lento.")
                             .size(10.5)
                             .color(MUTED),
+                    );
+                });
+                ui.add_space(8.0);
+
+                card(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("Escala de la interfaz")
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut escala, 0.8..=1.5)
+                            .step_by(0.05)
+                            .fixed_decimals(2)
+                            .show_value(true),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Aumenta los controles táctiles y la barra rápida para poder tocar mejor las casillas.",
+                        )
+                        .size(10.5)
+                        .color(MUTED),
                     );
                 });
                 ui.add_space(8.0);
@@ -1179,6 +1859,14 @@ impl Launcher {
             guardar_clave("sens", &format!("{sens:.2}"));
             std::env::set_var("RD_SENS_TACTIL", format!("{sens:.2}"));
         }
+        if (escala - self.escala_gui).abs() > 0.001 {
+            self.escala_gui = escala;
+            guardar_clave("gui", &format!("{escala:.2}"));
+            std::env::set_var("RD_GUI_ESCALA", format!("{escala:.2}"));
+        }
+        if registrar_perfil && self.perfil_rx.is_none() {
+            self.registrar_perfil();
+        }
         if red_modo != self.red_modo {
             self.red_modo = red_modo;
             guardar_clave("red", &self.red_modo);
@@ -1192,7 +1880,7 @@ impl Launcher {
         }
     }
 
-    fn menu(&mut self, ctx: &egui::Context, jugar: &mut Option<&'static Build>, escanear: &mut bool) {
+    fn menu(&mut self, ctx: &egui::Context, jugar: &mut Option<usize>, escanear: &mut bool) {
         fondo(ctx);
 
         let jars = self.jars.clone();
@@ -1268,27 +1956,29 @@ impl Launcher {
         egui::TopBottomPanel::top("pestanas")
             .frame(
                 egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(14, 4))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
                     .fill(egui::Color32::TRANSPARENT),
             )
             .show(ctx, |ui| {
                 let ancho = ui.available_width();
-                let sep = 6.0;
-                let w = ((ancho - sep * 3.0) / 4.0).max(60.0);
+                let sep = 3.0;
+                let w = ((ancho - sep * 4.0) / 5.0).max(54.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = sep;
+                    ui.spacing_mut().button_padding = egui::vec2(1.0, 6.0);
                     // Sin iconos de fuente: los glifos ▶▦▣⚙ no estan en las
                     // fuentes del launcher y egui los pintaba como "?".
                     for (sec, nombre) in [
                         (Seccion::Jugar, "Jugar"),
                         (Seccion::Mundos, "Mundos"),
+                        (Seccion::Instancias, "Instancias"),
                         (Seccion::Capturas, "Capturas"),
                         (Seccion::Ajustes, "Ajustes"),
                     ] {
                         let activa = self.seccion == sec;
                         let boton = egui::Button::new(
                             egui::RichText::new(nombre)
-                                .font(display(15.0))
+                                .font(display(11.0))
                                 .color(if activa { egui::Color32::WHITE } else { MUTED }),
                         )
                         .fill(if activa { MAGENTA } else { GLASS })
@@ -1302,6 +1992,7 @@ impl Launcher {
                             self.seccion = sec;
                             match sec {
                                 Seccion::Mundos => self.escanear_mundos(),
+                                Seccion::Instancias => self.escanear_mundos(),
                                 Seccion::Capturas => self.escanear_capturas(),
                                 _ => {}
                             }
@@ -1338,7 +2029,7 @@ impl Launcher {
                         .corner_radius(14)
                         .min_size(egui::vec2(150.0, 52.0));
                         if ui.add_enabled(puede, boton).clicked() {
-                            *jugar = Some(build);
+                            *jugar = Some(self.instancia_sel);
                         }
                         let respuesta = ui.add(
                             egui::Button::new(egui::RichText::new("↻  Escanear").size(14.0))
@@ -1381,11 +2072,24 @@ impl Launcher {
                 if self.seccion != Seccion::Jugar {
                     match self.seccion {
                         Seccion::Mundos => self.seccion_mundos(ui),
+                        Seccion::Instancias => self.seccion_instancias(ui, jugar),
                         Seccion::Capturas => self.seccion_capturas(ui),
                         Seccion::Ajustes => self.seccion_ajustes(ui),
                         Seccion::Jugar => {}
                     }
                     return;
+                }
+                if let Some(inst) = self.instancias.get(self.instancia_sel) {
+                    if inst.build == versiones::BUILDS[seleccion].id {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Instancia: {} · {}",
+                                inst.nombre, inst.build
+                            ))
+                            .size(10.5)
+                            .color(MUTED),
+                        );
+                    }
                 }
                 // Con 48 builds, un buscador ahorra mucho desplazamiento.
                 ui.horizontal(|ui| {
@@ -1454,6 +2158,9 @@ impl Launcher {
                             ui.add_space(10.0);
                             self.lista(ui, &jars, &mut seleccion, &filtro);
                         });
+                }
+                if seleccion != self.seleccion {
+                    self.cambiar_build(seleccion);
                 }
             });
 
@@ -1601,10 +2308,6 @@ impl Launcher {
         }
 
         self.filtro = filtro;
-        if seleccion != self.seleccion {
-            self.seleccion = seleccion;
-            guardar_clave("build", versiones::BUILDS[seleccion].id);
-        }
     }
 
     /// Ficha grande de la build elegida: portada, nombre, etiquetas y estado.
@@ -2096,6 +2799,133 @@ fn leer_sens() -> f32 {
         .unwrap_or(0.5)
 }
 
+/// Escala de interfaz guardada como `gui=` (0.8..1.5). Sin linea, 1.0.
+fn leer_escala() -> f32 {
+    std::fs::read_to_string(ruta_config())
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("gui=").map(|v| v.trim().to_string()))
+        })
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.8, 1.5))
+        .unwrap_or(1.0)
+}
+
+/// `instances.txt`: mismo formato basico que el launcher de PC
+/// (`id|nombre|build` por linea, se ignoran columnas extra). Vive junto a
+/// config.txt; los mundos siguen en `mundos/<id>`.
+fn instances_path() -> PathBuf {
+    if let Ok(v) = std::env::var("RD_ANDROID_FILES") {
+        return PathBuf::from(v).join("instances.txt");
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("instances.txt")
+}
+
+fn limpiar_token(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+        .collect::<String>()
+        .trim_matches('.')
+        .to_string()
+}
+
+fn limpiar_nombre_instancia(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && *c != '|')
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(24)
+        .collect()
+}
+
+fn leer_instancias() -> Vec<InstanciaMovil> {
+    let Ok(texto) = std::fs::read_to_string(instances_path()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<InstanciaMovil> = Vec::new();
+    for linea in texto.lines().map(str::trim) {
+        if linea.is_empty() || linea.starts_with('#') {
+            continue;
+        }
+        let mut f = linea.split('|');
+        let (Some(id), Some(nombre), Some(build)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let id = limpiar_token(id);
+        let build = build.trim();
+        if id.is_empty() || out.iter().any(|i| i.id == id) {
+            continue;
+        }
+        if !versiones::BUILDS.iter().any(|b| b.id == build) {
+            continue;
+        }
+        let nombre = limpiar_nombre_instancia(nombre);
+        out.push(InstanciaMovil {
+            id,
+            nombre: if nombre.is_empty() {
+                build.to_string()
+            } else {
+                nombre
+            },
+            build: build.to_string(),
+        });
+    }
+    out
+}
+
+fn guardar_instancias(lista: &[InstanciaMovil]) {
+    let ruta = instances_path();
+    if let Some(dir) = ruta.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut out = String::from("# id|nombre|build\n");
+    for i in lista {
+        out.push_str(&format!(
+            "{}|{}|{}\n",
+            limpiar_token(&i.id),
+            limpiar_nombre_instancia(&i.nombre),
+            i.build.trim()
+        ));
+    }
+    let _ = std::fs::write(ruta, out);
+}
+
+/// Build de un mundo por el nombre de su carpeta: el id exacto o `<build>-N`
+/// (las instancias nuevas usan ese sufijo).
+fn build_de_mundo(id: &str) -> Option<String> {
+    versiones::BUILDS
+        .iter()
+        .filter(|b| id == b.id || id.starts_with(&format!("{}-", b.id)))
+        .max_by_key(|b| b.id.len())
+        .map(|b| b.id.to_string())
+}
+
+/// Traduce el codigo de error del perfil a un texto corto para Ajustes.
+fn perfil_error_txt(err: &str) -> String {
+    let (code, secs) = err
+        .split_once(':')
+        .map(|(c, s)| (c, s.parse::<u64>().ok()))
+        .unwrap_or((err, None));
+    match code {
+        "bad_id" => "id de instalación no válido".to_string(),
+        "invalid_name" => {
+            "el nombre debe tener 3–16 letras, números o _ (sin __ ni _ final)".to_string()
+        }
+        "reserved_name" => "ese nombre está reservado; elige otro".to_string(),
+        "name_taken" => "ese nombre ya está ocupado; elige otro".to_string(),
+        "rate_limited" => match secs {
+            Some(s) => format!("demasiados cambios; espera {} min", (s / 60).max(1)),
+            None => "demasiados cambios; prueba más tarde".to_string(),
+        },
+        _ => "sin conexión con el servidor".to_string(),
+    }
+}
+
 /// Ultima build elegida en el menu, guardada como `build=<id>`.
 fn leer_build() -> Option<usize> {
     build_del_texto(&std::fs::read_to_string(ruta_config()).ok()?)
@@ -2150,6 +2980,8 @@ fn primera_disponible() -> usize {
 
 impl ApplicationHandler for Launcher {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        ocultar_barras_sistema(event_loop);
         if matches!(self.estado, Estado::Menu) && self.gpu.is_none() {
             self.crear_gpu(event_loop);
         } else if let Estado::Juego(app) = &mut self.estado {

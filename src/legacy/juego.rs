@@ -2939,14 +2939,16 @@ impl App {
         // solo se dibuja cuando hay mas de una unidad.
         if es_supervivencia(self.version) && self.hud_visible {
             let (wg, _) = self.tamano_gui();
+            // Misma escala que la barra rapida (RD_GUI_ESCALA).
+            let k = crate::render::escala_interfaz();
             for i in 0..9usize {
                 if self.inv_slots[i] > 0 && self.inv_count[i] > 1 {
                     let n = self.inv_count[i].to_string();
                     let ancho = self.ancho_hud(&n);
                     lineas.push((
                         n,
-                        wg / 2.0 - 90.0 + i as f32 * 20.0 + 19.0 - ancho,
-                        230.0,
+                        wg / 2.0 + (-90.0 + i as f32 * 20.0 + 19.0) * k - ancho,
+                        240.0 - 10.0 * k,
                     ));
                 }
             }
