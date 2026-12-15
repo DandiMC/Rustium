@@ -5693,6 +5693,8 @@ enum Pieza {
     Trazo { a: [f32; 2], b: [f32; 2], grosor: f32, color: [u8; 4], redondo: bool },
     /// Cuadro de pixel art: se pinta sin suavizado, alineado a la rejilla.
     Pixel { x: f32, y: f32, lado: f32, color: [u8; 4] },
+    /// Rectangulo con esquinas redondeadas y color plano.
+    Redondo { r: [f32; 4], radio: f32, color: [u8; 4] },
 }
 
 /// Segundos que dura el arranque entero.
@@ -5771,28 +5773,8 @@ fn rejilla_r(lado: f32, cx: f32, base: f32) -> (f32, f32, f32) {
 }
 
 
-/// Pinta la letra con la rejilla del glifo: halo de una celda y el glifo
-/// magenta encima, todo en cuadros opacos.
-fn letra(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
-    let (cell, x0, y0) = rejilla_r(lado, cx, base);
-    for gy in -1..=7 {
-        for gx in -1..=7 {
-            if r_pixel(gx, gy) {
-                continue;
-            }
-            let vecino = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                .iter()
-                .any(|(dx, dy)| r_pixel(gx + dx, gy + dy));
-            if vecino {
-                v.push(Pieza::Pixel {
-                    x: x0 + gx as f32 * cell,
-                    y: y0 + gy as f32 * cell,
-                    lado: cell,
-                    color: rgba([0.19, 0.02, 0.09], alfa),
-                });
-            }
-        }
-    }
+/// R blanca del icono, en pixeles alineados a la rejilla del glifo.
+fn letra_blanca(v: &mut Vec<Pieza>, x0: f32, y0: f32, cell: f32, alfa: f32) {
     for gy in 0..7 {
         for gx in 0..7 {
             if r_pixel(gx, gy) {
@@ -5800,28 +5782,7 @@ fn letra(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
                     x: x0 + gx as f32 * cell,
                     y: y0 + gy as f32 * cell,
                     lado: cell,
-                    color: rgba(R_MAGENTA, alfa),
-                });
-            }
-        }
-    }
-}
-
-
-/// Capa casi blanca encima de la letra: el destello del golpe de entrada.
-fn letra_clara(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, alfa: f32) {
-    if alfa <= 0.0 {
-        return;
-    }
-    let (cell, x0, y0) = rejilla_r(lado, cx, base);
-    for gy in 0..7 {
-        for gx in 0..7 {
-            if r_pixel(gx, gy) {
-                v.push(Pieza::Pixel {
-                    x: x0 + gx as f32 * cell,
-                    y: y0 + gy as f32 * cell,
-                    lado: cell,
-                    color: rgba([1.0, 0.94, 0.98], alfa),
+                    color: rgba([1.0, 0.985, 0.995], alfa),
                 });
             }
         }
@@ -5865,86 +5826,61 @@ fn destello_borde(v: &mut Vec<Pieza>, centro: [f32; 2], lado: f32, fuerza: f32) 
     }
 }
 
-/// Shine diagonal recortado a la letra. La rejilla del glifo hace de mascara:
-/// cada trozo de franja se pinta solo si la celda es parte de la R, asi que
-/// fuera de la letra el fondo sigue negro. La franja va a 45 grados, es
-/// estrecha, tiene caida suave y un punto mas brillante en el centro; lo que
-/// ya paso queda un poco mas claro, sin borde marcado.
-fn glow_diagonal(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, avance: f32, alfa: f32) {
-    let (cell, x0, y0) = rejilla_r(lado, cx, base);
-    let lado_letra = cell * 7.0;
+/// Shine diagonal recortado al icono. La franja va a 45 grados, es estrecha y
+/// deja una cola suave; se recorta con la silueta redondeada de la pastilla
+/// para que el brillo no se salga por las esquinas.
+fn brillo_tile(v: &mut Vec<Pieza>, tx: f32, ty: f32, tf: f32, radio: f32, avance: f32, alfa: f32) {
     let avance = avance.clamp(0.0, 1.0);
     let n = std::f32::consts::FRAC_1_SQRT_2;
-    // Coordenada a lo largo del barrido: p = (x + y) * n. Vale p_lo en la
-    // esquina de arriba a la izquierda y crece hasta la de abajo a la derecha.
-    // Las lineas de la franja van a 45 grados, de abajo-izquierda a
-    // arriba-derecha.
-    let p_lo = (x0 + y0) * n;
-    let diagonal = lado_letra * std::f32::consts::SQRT_2;
-    // Franja estrecha: 34 % del lado de la letra, 17 % a cada lado del centro.
-    let mitad = lado * 0.17;
+    let p_lo = (tx + ty) * n;
+    let diagonal = tf * std::f32::consts::SQRT_2;
+    let mitad = tf * 0.19;
     let media_s = mitad / diagonal;
-    // El centro entra desde fuera y sale por el otro lado, asi la franja no
-    // aparece cortada ni antes ni despues.
     let s_centro = -media_s + (1.0 + 2.0 * media_s) * avance;
-    let s_frente = s_centro + media_s;
-    let brillo = 0.82 * alfa;
-    let subido = 0.16 * alfa;
     let color = [1.0, 0.965, 0.995];
-    // Lo que ya paso queda un poco mas claro: una capa tenue por celda del
-    // glifo, con el frente suavizado para que el escalon no se note.
-    if subido > 0.004 {
-        for gy in 0..7 {
-            for gx in 0..7 {
-                if !r_pixel(gx, gy) {
-                    continue;
-                }
-                let px = x0 + gx as f32 * cell + cell * 0.5;
-                let py = y0 + gy as f32 * cell + cell * 0.5;
-                let s = ((px + py) * n - p_lo) / diagonal;
-                let barrido = ((s_frente - s) / 0.045).clamp(0.0, 1.0);
-                let a = barrido * subido;
-                if a > 0.004 {
-                    v.push(Pieza::Recto {
-                        r: [x0 + gx as f32 * cell, y0 + gy as f32 * cell, cell, cell],
-                        color: rgba(color, a),
-                    });
-                }
-            }
-        }
-    }
-    // Filas de 1 px cortadas por la rejilla del glifo: el brillo se pinta por
-    // dentro de la letra y con la caida de la franja.
     let paso = 2.0f32;
-    let mut y = y0;
-    while y < y0 + lado_letra {
-        let gy = ((y - y0) / cell).floor() as i32;
+    let mut y = ty;
+    while y < ty + tf {
         let yc = y + 0.5;
-        let x_centro = p_lo / n + s_centro * diagonal / n - yc;
+        let mut izq = tx;
+        let mut der = tx + tf;
+        if yc < ty + radio {
+            let dy = (ty + radio) - yc;
+            let inset = radio - (radio * radio - dy * dy).max(0.0).sqrt();
+            izq = izq.max(tx + inset);
+            der = der.min(tx + tf - inset);
+        } else if yc > ty + tf - radio {
+            let dy = yc - (ty + tf - radio);
+            let inset = radio - (radio * radio - dy * dy).max(0.0).sqrt();
+            izq = izq.max(tx + inset);
+            der = der.min(tx + tf - inset);
+        }
+        let x_c = (p_lo + s_centro * diagonal) / n - yc;
         let ancho = mitad / n;
-        let mut x = (x_centro - ancho).max(x0).floor();
-        let x_fin = (x_centro + ancho).min(x0 + lado_letra);
-        while x < x_fin {
-            let trozo = (x_fin - x).min(paso);
-            let gx = ((x - x0) / cell).floor() as i32;
-            let gxd = ((x + trozo - 0.5 - x0) / cell).floor() as i32;
-            // Mascara: el trozo solo se pinta si toda su anchura cae dentro de
-            // celdas del glifo. Asi no se sale ni un pixel de la letra.
-            if r_pixel(gx, gy) && r_pixel(gxd, gy) {
-                let pv = (x + trozo * 0.5 + yc) * n;
-                let d = (pv - p_lo) / diagonal - s_centro;
-                let banda = if d.abs() < media_s {
-                    (1.0 - (d / media_s).powi(2)).powf(1.6)
-                } else {
-                    0.0
-                };
-                let a = (banda * brillo).min(alfa);
-                if a > 0.004 {
-                    v.push(Pieza::Recto {
-                        r: [x, y, trozo, 1.0],
-                        color: rgba(color, a),
-                    });
-                }
+        let xa = (x_c - ancho).max(izq);
+        let xb = (x_c + ancho).min(der);
+        let mut x = xa;
+        while x < xb {
+            let trozo = (xb - x).min(paso);
+            let px = x + trozo * 0.5;
+            let s = ((px + yc) * n - p_lo) / diagonal;
+            let d = s - s_centro;
+            let banda = if d.abs() < media_s {
+                (1.0 - (d / media_s).powi(2)).powf(1.6)
+            } else {
+                0.0
+            };
+            let cola = if s < s_centro {
+                0.12 * ((s - (s_centro - 0.45)) / 0.45).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let a = ((banda * 0.85 + cola) * alfa).min(alfa);
+            if a > 0.004 {
+                v.push(Pieza::Recto {
+                    r: [x, y, trozo, 1.0],
+                    color: rgba(color, a),
+                });
             }
             x += paso;
         }
@@ -5953,6 +5889,9 @@ fn glow_diagonal(v: &mut Vec<Pieza>, lado: f32, cx: f32, base: f32, avance: f32,
 }
 
 /// La escena del arranque en el instante `t`, con la opacidad general `out`.
+/// El logo es el icono original: pastilla rosa redondeada con la R blanca en
+/// pixeles. Conserva la entrada con golpe, el destello, los rayos y el brillo
+/// diagonal, pero sin el halo oscuro que engordaba la letra.
 pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
     let out = out.clamp(0.0, 1.0);
     let mut v = Vec::new();
@@ -5963,42 +5902,61 @@ pub fn escena_arranque(t: f32, out: f32, w: f32, h: f32) -> Vec<Pieza> {
     if out <= 0.0 {
         return v;
     }
-    // Entrada: la R aparece ya en el centro de la pantalla, grande de mas
-    // (un 30 % mas), y en 0,18 s se asienta en su tamano final. El golpe es
-    // ahi mismo: no hay recorrido por la pantalla.
-    let lado_final = (w.min(h) * 0.40).max(120.0);
+    // Entrada: el icono aparece ya en el centro de la pantalla, un 30 % mas
+    // grande, y en 0,18 s se asienta en su tamano final.
+    let lado_final = (w.min(h) * 0.20).max(64.0);
     let asentar = (t / ASIENTO_DURACION).clamp(0.0, 1.0);
     let escala = 1.0 + 0.30 * (1.0 - asentar).powi(3);
     let lado = lado_final * escala;
+    let cell = celda_r(lado);
     // Centro exacto de la ventana: la rejilla se alinea por el centro.
     let cx = w * 0.5;
     // Temblor corto del golpe: 2-3 px, solo en vertical, y se apaga en 0,3 s.
-    // Se redondea para no romper la rejilla de pixeles.
     let temblor = if t < 0.30 {
         (2.5 * (t * 58.0).sin() * (-t * 20.0).exp()).round()
     } else {
         0.0
     };
-    // La letra queda centrada en los dos ejes. Se usa el lado real de la
-    // rejilla (celdas enteras), no el pedido, para que los margenes de arriba
-    // y de abajo midan lo mismo.
-    let base = (h * 0.5 + celda_r(lado) * 3.5 + temblor).round();
+    // La R (7x7 celdas) queda centrada en los dos ejes.
+    let base = (h * 0.5 + cell * 3.5 + temblor).round();
+    let (_, x0, y0) = rejilla_r(cell * 7.0, cx, base);
+    // Pastilla: 14 celdas de lado (la R ocupa la mitad, como en el icono).
+    let tf = cell * 14.0;
+    let radio = tf * 0.17;
+    let tx = (cx - tf * 0.5).round();
+    let ty = ((base - cell * 3.5) - tf * 0.5).round();
 
-    letra(&mut v, lado, cx, base, out);
-
-    // Destello del golpe: la letra se enciende casi blanca un instante y el
-    // borde suelta rayos cortos. Se apaga en 0,16 s.
-    if t < DESTELLO_DURACION {
+    // Destello del golpe: la pastilla se enciende casi blanca un instante y el
+    // borde suelta rayos cortos hacia fuera. Se apaga en 0,13 s.
+    let destello = if t < DESTELLO_DURACION {
         let k = 1.0 - (t / DESTELLO_DURACION).clamp(0.0, 1.0);
-        letra_clara(&mut v, lado, cx, base, out * 0.48 * k * k);
-        destello_borde(&mut v, [cx, base - lado * 0.5], lado, out * k);
+        Some(k)
+    } else {
+        None
+    };
+
+    v.push(Pieza::Redondo {
+        r: [tx, ty, tf, tf],
+        radio,
+        color: rgba(R_MAGENTA, out),
+    });
+    if let Some(k) = destello {
+        v.push(Pieza::Redondo {
+            r: [tx, ty, tf, tf],
+            radio,
+            color: rgba([1.0, 0.96, 0.99], out * 0.48 * k * k),
+        });
+    }
+    letra_blanca(&mut v, x0, y0, cell, out);
+    if let Some(k) = destello {
+        destello_borde(&mut v, [cx, base - cell * 3.5], tf * 1.08, out * k);
     }
 
-    // Glow diagonal: cruza la letra de una esquina a la contraria y deja el
+    // Glow diagonal: cruza la pastilla de una esquina a la contraria y deja el
     // neon encendido por detras hasta que la cortina se desvanece.
     if t > BARRIDO_INICIO {
         let avance = ((t - BARRIDO_INICIO) / BARRIDO_DURACION).clamp(0.0, 1.0);
-        glow_diagonal(&mut v, lado, cx, base, avance, out);
+        brillo_tile(&mut v, tx, ty, tf, radio, avance, out);
     }
     v
 }
@@ -6064,6 +6022,36 @@ pub fn rasteriza(piezas: &[Pieza], w: u32, h: u32) -> Vec<u8> {
                 for yy in y0..y1.min(ah) {
                     for xx in x0..x1.min(aw) {
                         pinta(xx, yy, col, 1.0);
+                    }
+                }
+            }
+            Pieza::Redondo { r, radio, color } => {
+                let col = [
+                    color[0] as f32 / 255.0,
+                    color[1] as f32 / 255.0,
+                    color[2] as f32 / 255.0,
+                    color[3] as f32 / 255.0,
+                ];
+                let x0 = (r[0] * ss as f32).floor().max(0.0) as usize;
+                let y0 = (r[1] * ss as f32).floor().max(0.0) as usize;
+                let x1 = (((r[0] + r[2]) * ss as f32).ceil().max(0.0) as usize).min(aw);
+                let y1 = (((r[1] + r[3]) * ss as f32).ceil().max(0.0) as usize).min(ah);
+                let radio = radio.min(r[2] * 0.5).min(r[3] * 0.5).max(0.0);
+                let (cx, cy) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+                let (hx, hy) = ((r[2] * 0.5 - radio).max(0.0), (r[3] * 0.5 - radio).max(0.0));
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let qx = (x as f32 + 0.5) / ss as f32;
+                        let qy = (y as f32 + 0.5) / ss as f32;
+                        let dx = (qx - cx).abs() - hx;
+                        let dy = (qy - cy).abs() - hy;
+                        let sd = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt()
+                            + dx.max(dy).min(0.0)
+                            - radio;
+                        let cov = (0.5 - sd * ss as f32).clamp(0.0, 1.0);
+                        if cov > 0.0 {
+                            pinta(x, y, col, cov);
+                        }
                     }
                 }
             }
@@ -7196,32 +7184,46 @@ mod ui {
                 ));
             }
             NavIcon::Skins => {
-                // Una camiseta: hombros, cuerpo y dos mangas cortas.
-                let body = egui::Rect::from_center_size(c, egui::vec2(8.0, 12.0));
-                p.rect_stroke(body, 1.8, ink, egui::StrokeKind::Inside);
-                p.add(egui::Shape::line(
-                    vec![
-                        egui::pos2(c.x - 4.0, c.y - 5.0),
-                        egui::pos2(c.x - 7.5, c.y - 2.2),
-                        egui::pos2(c.x - 7.5, c.y + 1.0),
-                    ],
-                    thin,
-                ));
-                p.add(egui::Shape::line(
-                    vec![
-                        egui::pos2(c.x + 4.0, c.y - 5.0),
-                        egui::pos2(c.x + 7.5, c.y - 2.2),
-                        egui::pos2(c.x + 7.5, c.y + 1.0),
-                    ],
-                    thin,
-                ));
+                // Busto de jugador: cabeza con cara y hombros. La camiseta de
+                // alambre anterior se leia como una bolsa y era el icono mas
+                // flojo del rail.
+                let head = egui::Rect::from_center_size(
+                    c + egui::vec2(0.0, -3.4),
+                    egui::vec2(9.4, 9.4),
+                );
+                p.rect(
+                    head,
+                    2.2,
+                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 42),
+                    ink,
+                    egui::StrokeKind::Inside,
+                );
+                p.circle_filled(
+                    egui::pos2(head.left() + 3.0, head.top() + 3.6),
+                    1.05,
+                    color,
+                );
+                p.circle_filled(
+                    egui::pos2(head.right() - 3.0, head.top() + 3.6),
+                    1.05,
+                    color,
+                );
                 p.line_segment(
                     [
-                        egui::pos2(c.x, c.y - 5.0),
-                        egui::pos2(c.x, c.y + 2.0),
+                        egui::pos2(head.left() + 3.4, head.bottom() - 2.6),
+                        egui::pos2(head.right() - 3.4, head.bottom() - 2.6),
                     ],
                     thin,
                 );
+                p.add(egui::Shape::line(
+                    vec![
+                        egui::pos2(c.x - 7.8, c.y + 7.8),
+                        egui::pos2(c.x - 4.4, c.y + 4.4),
+                        egui::pos2(c.x + 4.4, c.y + 4.4),
+                        egui::pos2(c.x + 7.8, c.y + 7.8),
+                    ],
+                    ink,
+                ));
             }
             NavIcon::Instances => {
                 // Tres fichas apiladas: la lista de instalaciones.
@@ -8781,6 +8783,16 @@ mod ui {
                                         ),
                                     ),
                                     0.0,
+                                    col(color),
+                                );
+                            }
+                            Pieza::Redondo { r, radio, color } => {
+                                p.rect_filled(
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(zona.left() + r[0], zona.top() + r[1]),
+                                        egui::vec2(r[2].max(0.0), r[3].max(0.0)),
+                                    ),
+                                    radio,
                                     col(color),
                                 );
                             }

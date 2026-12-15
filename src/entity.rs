@@ -25,6 +25,19 @@ pub fn ancho_piel() -> u32 {
     ANCHO_PIEL.load(Ordering::Relaxed)
 }
 
+/// Desplazamiento en texels de `armor/plate.png` dentro de la tira de pieles.
+/// Va al final de la tira y solo existe en las build de supervivencia; con 0
+/// los modelos de armadura sin textura propia caen sobre la piel de Steve.
+static PIEL_ARMADURA: AtomicU32 = AtomicU32::new(0);
+
+pub fn fijar_piel_armadura(offset: u32) {
+    PIEL_ARMADURA.store(offset, Ordering::Relaxed);
+}
+
+fn piel_armadura() -> f32 {
+    PIEL_ARMADURA.load(Ordering::Relaxed) as f32
+}
+
 // ---------------------------------------------------------------- modelos
 
 #[derive(Clone, Copy)]
@@ -417,6 +430,13 @@ pub struct Zombie {
     pub graze_o: f32,
     /// Cajas de la lana: cabeza, cuerpo y las cuatro patas, en ese orden.
     pub fur: Vec<Cube>,
+    /// HumanoidMob: `helmet` y `armor` se sortean al nacer (20 % cada uno).
+    /// El modelo `humanoid.armor` repite cabeza, cuerpo y brazos inflados en
+    /// 1 texel; las piernas nunca se dibujan. Cajas: cabeza, cuerpo, brazo0 y
+    /// brazo1, en ese orden.
+    pub helmet: bool,
+    pub armor: bool,
+    pub armadura: Vec<Cube>,
     // Giro fijo del cuerpo (el del cerdo va tumbado en el original).
     pub cuerpo_xr: f32,
     // --- Mob.tick del jar (0.24/0.25) ---
@@ -467,6 +487,12 @@ pub struct Zombie {
     pub last_health: i32,
     /// airSupply del jar: 300 ticks bajo el agua y luego 2 de dano por tick.
     pub air_supply: i32,
+    /// walkDist y nextStep de Entity.move: los pasos del mob.
+    pub paso_dist: f32,
+    pub paso_siguiente: f32,
+    /// Paso que toca sonar este tick (muestra, volumen, tono). El juego lo
+    /// reproduce con posicion para poder atenuarlo con la distancia.
+    pub paso_pendiente: Option<(&'static str, f32, f32)>,
     /// Identidad estable del mob para que las flechas no le den a su dueno.
     pub id: u32,
 }
@@ -478,6 +504,28 @@ fn caja(x: f32, y: f32, z: f32, w: i32, h: i32, d: i32, tx: f32, ty: f32) -> Cub
     let mut c = Cube::new(tx, ty);
     c.add_box(x, y, z, w, h, d, tx, ty);
     c
+}
+
+/// Modelo `humanoid.armor` del jar (`a/k` con grow 1.0): cabeza, cuerpo y los
+/// dos brazos del humanoide inflados un texel. Las piernas existen en el
+/// modelo pero HumanoidMob las deja siempre invisibles. Con `visible` a false
+/// la caja no se dibuja, asi que el casco y el peto se sortean por separado.
+fn armadura_humanoide(helmet: bool, armor: bool) -> Vec<Cube> {
+    let mut cabeza = Cube::new(0.0, 0.0);
+    cabeza.add_box_inflado(-4.0, -8.0, -4.0, 8, 8, 8, 1.0, 0.0, 0.0);
+    cabeza.visible = helmet;
+    let mut cuerpo = Cube::new(16.0, 16.0);
+    cuerpo.add_box_inflado(-4.0, 0.0, -2.0, 8, 12, 4, 1.0, 16.0, 16.0);
+    cuerpo.visible = armor;
+    let mut brazo0 = Cube::new(40.0, 16.0);
+    brazo0.add_box_inflado(-3.0, -2.0, -2.0, 4, 12, 4, 1.0, 40.0, 16.0);
+    brazo0.set_pos(-5.0, 2.0, 0.0);
+    brazo0.visible = armor;
+    let mut brazo1 = Cube::new(40.0, 16.0);
+    brazo1.add_box_inflado(-1.0, -2.0, -2.0, 4, 12, 4, 1.0, 40.0, 16.0);
+    brazo1.set_pos(5.0, 2.0, 0.0);
+    brazo1.visible = armor;
+    vec![cabeza, cuerpo, brazo0, brazo1]
 }
 
 impl Zombie {
@@ -536,6 +584,9 @@ impl Zombie {
             graze: 0.0,
             graze_o: 0.0,
             fur: Vec::new(),
+            helmet: false,
+            armor: false,
+            armadura: Vec::new(),
             cuerpo_xr: 0.0,
             anim_step: 0.0,
             anim_step_o: 0.0,
@@ -569,6 +620,9 @@ impl Zombie {
             creativo: false,
             last_health: 0,
             air_supply: 300,
+            paso_dist: 0.0,
+            paso_siguiente: 0.0,
+            paso_pendiente: None,
             id: SIGUIENTE_MOB.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -625,6 +679,15 @@ impl Zombie {
         z.piel_fur = if tipo == TipoMob::Oveja { 448.0 } else { 0.0 };
         z.extra.clear();
         z.torax = None;
+        z.armadura.clear();
+        // HumanoidMob: dos tiradas independientes de Math.random() < 0.2, una
+        // para el casco y otra para el peto. Zombie y Skeleton heredan de ahi;
+        // el creeper, el cerdo y la arana no llevan armadura.
+        if matches!(tipo, TipoMob::Zombi | TipoMob::Esqueleto) {
+            z.helmet = randf() < 0.2;
+            z.armor = randf() < 0.2;
+            z.armadura = armadura_humanoide(z.helmet, z.armor);
+        }
         match tipo {
             TipoMob::Zombi => {}
             TipoMob::Esqueleto => {
@@ -755,6 +818,30 @@ impl Zombie {
         self.tick_con(level, Fisica::ZOMBI_132328);
     }
 
+    /// Entity.move del jar: walkDist += distancia horizontal * 0.6 y cada vez
+    /// que cruza nextStep suena `step.` + el SoundType del bloque bajo los
+    /// pies: `(int)x, (int)(y - 0.2 - heightOffset), (int)z`. En el port la
+    /// altura de los pies esta en `e.z`, asi que el heightOffset se cancela y
+    /// queda `(int)(e.z - 0.2)`.
+    fn acumular_paso(&mut self, level: &dyn Mundo, dist: f32) {
+        self.paso_dist += dist * 0.6;
+        if !self.e.on_ground || self.paso_dist <= self.paso_siguiente {
+            return;
+        }
+        self.paso_siguiente = self.paso_dist + 1.0;
+        let bloque = level.tile(
+            self.e.x.floor() as i32,
+            self.e.y.floor() as i32,
+            (self.e.z - 0.2).floor() as i32,
+        );
+        let (muestra, vol, tono) = crate::legacy::tiles::sonido(bloque);
+        if !muestra.is_empty() {
+            // Mob.playStepSound: `getVolume()*0.75` y `getPitch()`. El reparto
+            // aleatorio de esos dos se aplica al reproducir (juego.rs).
+            self.paso_pendiente = Some((muestra, vol, tono));
+        }
+    }
+
     pub fn tick_con(&mut self, level: &dyn Mundo, f: Fisica) {
         self.e.tick_prev();
         self.rot += self.rot_a;
@@ -785,6 +872,9 @@ impl Zombie {
             self.e.xd *= f.friccion_suelo;
             self.e.yd *= f.friccion_suelo;
         }
+        let dx = self.e.x - self.e.xo;
+        let dy = self.e.y - self.e.yo;
+        self.acumular_paso(level, (dx * dx + dy * dy).sqrt());
     }
 
     /// Mob.hurt del jar: la primera mitad de la invulnerabilidad descarta los
@@ -985,6 +1075,7 @@ impl Zombie {
         let dx = self.e.x - self.e.xo;
         let dz = self.e.y - self.e.yo;
         let dist = (dx * dx + dz * dz).sqrt();
+        self.acumular_paso(level, dist);
         let mut cuerpo = self.yaw_cuerpo;
         let mut paso = 0.0;
         let mut objetivo = 0.0;
@@ -1037,136 +1128,19 @@ impl Zombie {
         level.cajas(&caja).is_empty() && !level.liquido(&caja)
     }
 
-    /// Pose del modelo tal como la calculan d/h (humanoide), d/d (zombi y
-    /// esqueleto con los brazos al frente), d/c (creeper) y d/k (cerdo). Las
-    /// rotaciones salen en grados, que es lo que esperan rot_x/rot_y_/rot_z.
-    fn piezas_survival(
-        &self,
-        anim: f32,
-        run: f32,
-        tick: f32,
-        ataque: f32,
-        yaw: f32,
-        yaw_cuerpo: f32,
-        x_rot: f32,
-    ) -> Vec<(&Cube, (f32, f32, f32))> {
-        let pi = std::f32::consts::PI;
-        let giro = |r: f32| r.to_degrees();
-        let cabeza = (x_rot, yaw - yaw_cuerpo, 0.0f32);
-        let mut v: Vec<(&Cube, (f32, f32, f32))> = Vec::new();
-        match self.tipo {
-            TipoMob::Zombi | TipoMob::Esqueleto => {
-                // d/d: brazos al frente; `a` es attackTime/5.
-                let s1 = (ataque * pi).sin();
-                let s2 = ((1.0 - (1.0 - ataque) * (1.0 - ataque)) * pi).sin();
-                let brazo = -1.5707964 - (s1 * 1.2 - s2 * 0.4);
-                let brazo_y = -(0.1 - s1 * 0.6);
-                let vaiven = (tick * 0.09).cos() * 0.05 + 0.05;
-                let cabeceo = (tick * 0.067).sin() * 0.05;
-                v.push((&self.head, cabeza));
-                v.push((&self.body, (self.cuerpo_xr, 0.0, 0.0)));
-                v.push((
-                    &self.arm0,
-                    (giro(brazo + cabeceo), giro(brazo_y), giro(vaiven)),
-                ));
-                v.push((
-                    &self.arm1,
-                    (giro(brazo - cabeceo), giro(-brazo_y), giro(-vaiven)),
-                ));
-                v.push((&self.leg0, (giro((anim * 0.6662).cos() * 1.4 * run), 0.0, 0.0)));
-                v.push((
-                    &self.leg1,
-                    (giro((anim * 0.6662 + pi).cos() * 1.4 * run), 0.0, 0.0),
-                ));
-            }
-            TipoMob::Creeper => {
-                v.push((&self.head, cabeza));
-                v.push((&self.body, (0.0, 0.0, 0.0)));
-                for (i, pata) in self.extra.iter().enumerate() {
-                    // d/c: delante-izquierda y atras-derecha en fase; las
-                    // otras dos al contrario. Antes las dos delanteras iban
-                    // juntas y el creeper parecia saltar.
-                    let fase = if i == 0 || i == 3 { 0.0 } else { pi };
-                    v.push((pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0)));
-                }
-            }
-            TipoMob::Cerdo => {
-                v.push((&self.head, cabeza));
-                v.push((&self.body, (self.cuerpo_xr, 0.0, 0.0)));
-                for (i, pata) in self.extra.iter().enumerate() {
-                    // d y g con cos(anim), e y f con cos(anim + pi).
-                    let fase = if i == 0 || i == 3 { 0.0 } else { pi };
-                    v.push((pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0)));
-                }
-            }
-            TipoMob::Arana => {
-                // d/j: la cabeza y el cuerpo giran como en Mob.render y las
-                // ocho patas llevan su balanceo propio. El jar usa el doble
-                // de frecuencia para el giro horizontal y la frecuencia
-                // normal para el vertical.
-                v.push((&self.head, cabeza));
-                v.push((&self.body, (90.0, 0.0, 0.0)));
-                if let Some(t) = &self.torax {
-                    v.push((t, (0.0, 0.0, 0.0)));
-                }
-                let base_y = [90.0f32, -90.0, 22.5, -22.5, -22.5, 22.5, -90.0, 90.0];
-                let base_z = [-45.0f32, 45.0, -33.3, 33.3, -33.3, 33.3, -45.0, 45.0];
-                let a = anim * 0.6662 * 2.0;
-                let b = anim * 0.6662;
-                let gira = |fase: f32| -fase.cos() * 0.4 * run;
-                let sube = |fase: f32| fase.sin().abs() * 0.4 * run;
-                let dy = [
-                    gira(a),
-                    -gira(a),
-                    gira(a + pi),
-                    -gira(a + pi),
-                    gira(a + pi / 2.0),
-                    -gira(a + pi / 2.0),
-                    gira(a + 3.0 * pi / 2.0),
-                    -gira(a + 3.0 * pi / 2.0),
-                ];
-                let dz = [
-                    sube(b),
-                    -sube(b),
-                    sube(b + pi),
-                    -sube(b + pi),
-                    sube(b + pi / 2.0),
-                    -sube(b + pi / 2.0),
-                    sube(b + 3.0 * pi / 2.0),
-                    -sube(b + 3.0 * pi / 2.0),
-                ];
-                for (i, pata) in self.extra.iter().enumerate() {
-                    v.push((pata, (0.0, base_y[i] + dy[i], base_z[i] + dz[i])));
-                }
-            }
-            TipoMob::Oveja => {
-                // a/a: cuadrupedo con la cabeza 6x6x8, el cuerpo girado 90
-                // grados y las cuatro patas de 12. La lana (d) repite las
-                // piezas infladas y se dibuja con su propia textura.
-                v.push((&self.head, cabeza));
-                v.push((&self.body, (self.cuerpo_xr, 0.0, 0.0)));
-                for (i, pata) in self.extra.iter().enumerate() {
-                    let fase = if i == 0 || i == 3 { 0.0 } else { pi };
-                    v.push((pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0)));
-                }
-                if self.has_fur && self.fur.len() >= 6 {
-                    v.push((&self.fur[0], cabeza));
-                    v.push((&self.fur[1], (self.cuerpo_xr, 0.0, 0.0)));
-                    for (i, pata) in self.fur[2..].iter().enumerate() {
-                        let fase = if i == 0 || i == 3 { 0.0 } else { pi };
-                        v.push((pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0)));
-                    }
-                }
-            }
-        }
-        v
-    }
-
     /// Mob.render del jar: escala 0.0625, bob de -|cos(anim*0.6662)|*5*run-23,
     /// giro 180-yBodyRot y cabeza con yRot-yBodyRot.
+    ///
+    /// La pose se arma en una pila fija (maximo 12 piezas) y se emite en el
+    /// acto: antes se reservaba un Vec por mob y por frame y cada pieza hacia
+    /// dos recorridos con ptr::eq para saber si era lana o armadura.
     pub fn vertices_survival(&self, a: f32, brillo: f32, out: &mut Vec<[f32; 6]>) {
+        const CARAS: [usize; 6] = [0, 1, 2, 0, 2, 3];
+        let pi = std::f32::consts::PI;
+        let giro = |r: f32| r.to_degrees();
         let size = 0.0625f32;
         let ancho_piel = ANCHO_PIEL.load(Ordering::Relaxed) as f32;
+        let inv_ancho = 1.0 / ancho_piel;
         let lerp = |o: f32, n: f32| o + (n - o) * a;
         let yaw = lerp_angulo(self.yaw_o, self.yaw, a);
         let yaw_cuerpo = lerp_angulo(self.yaw_cuerpo_o, self.yaw_cuerpo, a);
@@ -1197,7 +1171,7 @@ impl Zombie {
         if self.hurt_time as f32 - a > 0.0 || self.salud <= 0 {
             let mut h = (self.hurt_time as f32 - a).max(0.0) / 10.0;
             if h > 0.0 {
-                h = (h * h * h * h * std::f32::consts::PI).sin() * 14.0;
+                h = (h * h * h * h * pi).sin() * 14.0;
             }
             if self.salud <= 0 {
                 let f = (self.death_time as f32 + a) / 20.0;
@@ -1213,23 +1187,147 @@ impl Zombie {
         // entre vertices: se calculan una vez por mob, no 36 veces por cara.
         let (sh, ch) = hd.to_radians().sin_cos();
         let (si, ci) = incl.to_radians().sin_cos();
-        let piezas = self.piezas_survival(anim, run, tick, ataque, yaw, yaw_cuerpo, x_rot);
-        for (cube, (xr, yr, zr)) in piezas.iter() {
+
+        // Pila de piezas: cubo, giros en grados y desplazamiento de piel.
+        let vacio: Option<(&Cube, (f32, f32, f32), f32)> = None;
+        let mut piezas = [vacio; 12];
+        let mut n = 0usize;
+        macro_rules! meter {
+            ($c:expr, $r:expr, $piel:expr) => {{
+                if n < piezas.len() {
+                    piezas[n] = Some(($c, $r, $piel));
+                    n += 1;
+                }
+            }};
+        }
+        let cabeza = (x_rot, yaw - yaw_cuerpo, 0.0f32);
+        let piel = self.piel;
+        let piel_fur = self.piel_fur;
+        let piel_arm = piel_armadura();
+        match self.tipo {
+            TipoMob::Zombi | TipoMob::Esqueleto => {
+                // d/d: brazos al frente; `a` es attackTime/5.
+                let s1 = (ataque * pi).sin();
+                let s2 = ((1.0 - (1.0 - ataque) * (1.0 - ataque)) * pi).sin();
+                let brazo = -1.5707964 - (s1 * 1.2 - s2 * 0.4);
+                let brazo_y = -(0.1 - s1 * 0.6);
+                let vaiven = (tick * 0.09).cos() * 0.05 + 0.05;
+                let cabeceo = (tick * 0.067).sin() * 0.05;
+                let brazo0 = (giro(brazo + cabeceo), giro(brazo_y), giro(vaiven));
+                let brazo1 = (giro(brazo - cabeceo), giro(-brazo_y), giro(-vaiven));
+                meter!(&self.head, cabeza, piel);
+                meter!(&self.body, (self.cuerpo_xr, 0.0, 0.0), piel);
+                meter!(&self.arm0, brazo0, piel);
+                meter!(&self.arm1, brazo1, piel);
+                meter!(&self.leg0, (giro((anim * 0.6662).cos() * 1.4 * run), 0.0, 0.0), piel);
+                meter!(&self.leg1, (giro((anim * 0.6662 + pi).cos() * 1.4 * run), 0.0, 0.0), piel);
+                // HumanoidMob.renderModel: tras el modelo base se dibuja el
+                // `humanoid.armor` copiando los giros de la cabeza y de los
+                // brazos. Las piernas quedan invisibles y las cajas ya traen
+                // `visible` puesto segun el sorteo del casco y del peto.
+                if self.armadura.len() == 4 {
+                    meter!(&self.armadura[0], cabeza, piel_arm);
+                    meter!(&self.armadura[1], (self.cuerpo_xr, 0.0, 0.0), piel_arm);
+                    meter!(&self.armadura[2], brazo0, piel_arm);
+                    meter!(&self.armadura[3], brazo1, piel_arm);
+                }
+            }
+            TipoMob::Creeper => {
+                meter!(&self.head, cabeza, piel);
+                meter!(&self.body, (0.0, 0.0, 0.0), piel);
+                for (i, pata) in self.extra.iter().enumerate().take(4) {
+                    // d/c: delante-izquierda y atras-derecha en fase; las
+                    // otras dos al contrario. Antes las dos delanteras iban
+                    // juntas y el creeper parecia saltar.
+                    let fase = if i == 0 || i == 3 { 0.0 } else { pi };
+                    meter!(pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0), piel);
+                }
+            }
+            TipoMob::Cerdo => {
+                meter!(&self.head, cabeza, piel);
+                meter!(&self.body, (self.cuerpo_xr, 0.0, 0.0), piel);
+                for (i, pata) in self.extra.iter().enumerate().take(4) {
+                    // d y g con cos(anim), e y f con cos(anim + pi).
+                    let fase = if i == 0 || i == 3 { 0.0 } else { pi };
+                    meter!(pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0), piel);
+                }
+            }
+            TipoMob::Arana => {
+                // d/j: la cabeza y el cuerpo giran como en Mob.render y las
+                // ocho patas llevan su balanceo propio. El jar usa el doble
+                // de frecuencia para el giro horizontal y la frecuencia
+                // normal para el vertical.
+                meter!(&self.head, cabeza, piel);
+                // El abdomen no lleva giro: las cajas del jar ya estan en
+                // horizontal (10x8x12 en z+9).
+                meter!(&self.body, (0.0, 0.0, 0.0), piel);
+                if let Some(t) = &self.torax {
+                    meter!(t, (0.0, 0.0, 0.0), piel);
+                }
+                // d/j: las parejas exteriores abren 45 grados (no 90) y las
+                // interiores 22,5; el giro vertical arranca en -+45/-+33,3.
+                let base_y = [45.0f32, -45.0, 22.5, -22.5, -22.5, 22.5, -45.0, 45.0];
+                let base_z = [-45.0f32, 45.0, -33.3, 33.3, -33.3, 33.3, -45.0, 45.0];
+                let aa = anim * 0.6662 * 2.0;
+                let bb = anim * 0.6662;
+                let gira = |fase: f32| -fase.cos() * 0.4 * run;
+                let sube = |fase: f32| fase.sin().abs() * 0.4 * run;
+                let dy = [
+                    gira(aa),
+                    -gira(aa),
+                    gira(aa + pi),
+                    -gira(aa + pi),
+                    gira(aa + pi / 2.0),
+                    -gira(aa + pi / 2.0),
+                    gira(aa + 3.0 * pi / 2.0),
+                    -gira(aa + 3.0 * pi / 2.0),
+                ];
+                let dz = [
+                    sube(bb),
+                    -sube(bb),
+                    sube(bb + pi),
+                    -sube(bb + pi),
+                    sube(bb + pi / 2.0),
+                    -sube(bb + pi / 2.0),
+                    sube(bb + 3.0 * pi / 2.0),
+                    -sube(bb + 3.0 * pi / 2.0),
+                ];
+                for (i, pata) in self.extra.iter().enumerate().take(8) {
+                    meter!(pata, (0.0, base_y[i] + dy[i], base_z[i] + dz[i]), piel);
+                }
+            }
+            TipoMob::Oveja => {
+                // a/a: cuadrupedo con la cabeza 6x6x8, el cuerpo girado 90
+                // grados y las cuatro patas de 12. La lana (d) repite las
+                // piezas infladas y se dibuja con su propia textura.
+                meter!(&self.head, cabeza, piel);
+                meter!(&self.body, (self.cuerpo_xr, 0.0, 0.0), piel);
+                for (i, pata) in self.extra.iter().enumerate().take(4) {
+                    let fase = if i == 0 || i == 3 { 0.0 } else { pi };
+                    meter!(pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0), piel);
+                }
+                if self.has_fur && self.fur.len() >= 6 {
+                    meter!(&self.fur[0], cabeza, piel_fur);
+                    meter!(&self.fur[1], (self.cuerpo_xr, 0.0, 0.0), piel_fur);
+                    for (i, pata) in self.fur[2..6].iter().enumerate() {
+                        let fase = if i == 0 || i == 3 { 0.0 } else { pi };
+                        meter!(pata, (giro((anim * 0.6662 + fase).cos() * 1.4 * run), 0.0, 0.0), piel_fur);
+                    }
+                }
+            }
+        }
+        for pieza in piezas[..n].iter() {
+            let Some((cube, (xr, yr, zr), piel)) = *pieza else { continue };
             if !cube.visible {
                 continue;
             }
-            let piel = if self.fur.iter().any(|f| std::ptr::eq(f, *cube)) {
-                self.piel_fur
-            } else {
-                self.piel
-            };
             // Igual con los tres giros de la pieza: son los mismos para todos
             // sus vertices.
             let (sxr, cxr) = xr.to_radians().sin_cos();
             let (syr, cyr) = yr.to_radians().sin_cos();
             let (szr, czr) = zr.to_radians().sin_cos();
             for poly in cube.polygons.iter() {
-                for idx in [0usize, 1, 2, 0, 2, 3] {
+                for idx in CARAS {
                     let v = poly.vertices[idx];
                     // rot_x, rot_y_ y rot_z con sus senos y cosenos ya hechos.
                     let (ax, ay, az) = (
@@ -1256,7 +1354,7 @@ impl Zombie {
                         px + rx,
                         pz + su,
                         py + rd,
-                        (v.u + piel) / ancho_piel,
+                        (v.u + piel) * inv_ancho,
                         v.v / 32.0,
                         brillo,
                     ]);
@@ -1511,5 +1609,51 @@ mod tests_brillo_creeper {
         assert!(brillo_creeper(0, 0.0) >= 0.5);
         assert!(brillo_creeper(-5, 0.0) >= 0.5);
         assert!(brillo_creeper(-5, 0.0) <= 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests_armadura {
+    use super::*;
+    use crate::legacy::level::Nivel;
+
+    /// HumanoidMob sortea casco y peto por separado y el modelo
+    /// `humanoid.armor` solo enciende las cajas que tocan.
+    #[test]
+    fn el_casco_y_el_peto_son_tiradas_independientes() {
+        let solo_casco = armadura_humanoide(true, false);
+        let visibles: Vec<bool> = solo_casco.iter().map(|c| c.visible).collect();
+        assert_eq!(visibles, vec![true, false, false, false]);
+        let solo_peto = armadura_humanoide(false, true);
+        let visibles: Vec<bool> = solo_peto.iter().map(|c| c.visible).collect();
+        assert_eq!(visibles, vec![false, true, true, true]);
+    }
+
+    #[test]
+    fn solo_los_humanoides_llevan_modelo_de_armadura() {
+        let nivel = Nivel::new(12345);
+        let zombi = Zombie::new_tipo(&nivel, 0.0, 0.0, 40.0, TipoMob::Zombi);
+        assert_eq!(zombi.armadura.len(), 4);
+        let esqueleto = Zombie::new_tipo(&nivel, 0.0, 0.0, 40.0, TipoMob::Esqueleto);
+        assert_eq!(esqueleto.armadura.len(), 4);
+        // Creeper extiende Mob en el jar, no HumanoidMob.
+        let creeper = Zombie::new_tipo(&nivel, 0.0, 0.0, 40.0, TipoMob::Creeper);
+        assert!(creeper.armadura.is_empty());
+        let cerdo = Zombie::new_tipo(&nivel, 0.0, 0.0, 40.0, TipoMob::Cerdo);
+        assert!(cerdo.armadura.is_empty());
+    }
+
+    #[test]
+    fn la_armadura_suma_sus_cuatro_cajas_al_modelo() {
+        let nivel = Nivel::new(12345);
+        let mut z = Zombie::new_tipo(&nivel, 0.0, 0.0, 40.0, TipoMob::Zombi);
+        z.armadura = armadura_humanoide(true, true);
+        let mut con = Vec::new();
+        z.vertices_survival(0.0, 1.0, &mut con);
+        z.armadura = armadura_humanoide(false, false);
+        let mut sin = Vec::new();
+        z.vertices_survival(0.0, 1.0, &mut sin);
+        // 6 caras x 6 vertices por caja, cabeza + cuerpo + dos brazos.
+        assert_eq!(con.len() - sin.len(), 4 * 36);
     }
 }

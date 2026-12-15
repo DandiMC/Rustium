@@ -27,9 +27,7 @@ impl Sonido {
         if !activo {
             return Sonido { tx: None, activo: false };
         }
-        let Some(base) = base_sonidos() else {
-            return Sonido { tx: None, activo: false };
-        };
+        let base = base_sonidos();
         let (tx, rx) = channel();
         std::thread::spawn(move || hilo(rx, base));
         Sonido { tx: Some(tx), activo: true }
@@ -90,7 +88,7 @@ impl Sonido {
     /// locales, lo manda a waveOut y espera a que el dispositivo lo termine.
     /// Devuelve (muestras, canales, Hz, reproducido).
     pub fn probar() -> Option<(usize, u16, u32, bool)> {
-        let base = base_sonidos()?;
+        let base = base_sonidos();
         let (datos, canales, hz) = cargar(&base, "step.grass").into_iter().next()?;
         let muestras = datos.len();
         Some((muestras, canales, hz, reproducir(&datos, canales, hz, 0.75, 1.0)))
@@ -106,19 +104,22 @@ fn atenuado(volumen: f32, distancia2: f32) -> f32 {
     volumen * (1.0 - distancia2.sqrt() / 32.0).max(0.0)
 }
 
-fn base_sonidos() -> Option<PathBuf> {
-    let raiz = crate::render::carpeta_minecraft()?;
-    for rel in [
-        "assets/virtual/legacy/sound",
-        "resources/sound",
-        "assets/objects/sound",
-    ] {
-        let p = raiz.join(rel);
-        if p.is_dir() {
-            return Some(p);
+fn base_sonidos() -> PathBuf {
+    if let Some(raiz) = crate::render::carpeta_minecraft() {
+        for rel in [
+            "assets/virtual/legacy/sound",
+            "resources/sound",
+            "assets/objects/sound",
+        ] {
+            let p = raiz.join(rel);
+            if p.is_dir() {
+                return p;
+            }
         }
     }
-    None
+    // Sin carpeta de Minecraft: los WAV empaquetados en `SONIDOS_PROPIOS`
+    // cubren los sonidos conocidos aunque la carpeta base no exista.
+    PathBuf::new()
 }
 
 /// Sonidos propios que sustituyen a los OGG de Minecraft cuando faltan. La
@@ -276,6 +277,34 @@ fn leer_ogg(ruta: &Path) -> Option<(std::sync::Arc<Vec<i16>>, u16, u32)> {
     Some((std::sync::Arc::new(datos), canales, hz))
 }
 
+/// Aplica volumen y tono al PCM (16 bits). El jar pasa `getVolume()` (ya
+/// dividido por 2) y `getPitch()` a OpenAL: aqui el volumen escala las muestras
+/// y el tono las remuestrea (mas tono, menos muestras y sonido mas agudo).
+#[cfg(any(windows, target_os = "android"))]
+fn pcm_volumen_tono(datos: &[i16], volumen: f32, tono: f32) -> Vec<i16> {
+    let volumen = volumen.clamp(0.0, 2.0);
+    let tono = tono.clamp(0.25, 4.0);
+    if (tono - 1.0).abs() < 0.01 {
+        datos
+            .iter()
+            .map(|s| (*s as f32 * volumen).clamp(-32768.0, 32767.0) as i16)
+            .collect()
+    } else {
+        let n = ((datos.len() as f32) / tono).max(1.0) as usize;
+        let ultimo = datos.len().saturating_sub(1);
+        let mut v = Vec::with_capacity(n);
+        for i in 0..n {
+            let pos = i as f32 * tono;
+            let j = pos as usize;
+            let frac = pos - j as f32;
+            let a = datos[j.min(ultimo)] as f32;
+            let b = datos[(j + 1).min(ultimo)] as f32;
+            v.push(((a + (b - a) * frac) * volumen).clamp(-32768.0, 32767.0) as i16);
+        }
+        v
+    }
+}
+
 #[cfg(windows)]
 fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> bool {
     use std::ffi::c_void;
@@ -323,30 +352,7 @@ fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> 
     const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
     const WHDR_DONE: u32 = 0x0000_0001;
 
-    // El jar pasa `getVolume()` (ya dividido por 2) y `getPitch()` a
-    // OpenAL. Aqui el volumen escala el PCM y el tono lo remuestrea: mas tono,
-    // menos muestras y sonido mas agudo, como `alSourcef(PITCH)`.
-    let volumen = volumen.clamp(0.0, 2.0);
-    let tono = tono.clamp(0.25, 4.0);
-    let mut pcm: Vec<i16> = if (tono - 1.0).abs() < 0.01 {
-        datos
-            .iter()
-            .map(|s| (*s as f32 * volumen).clamp(-32768.0, 32767.0) as i16)
-            .collect()
-    } else {
-        let n = ((datos.len() as f32) / tono).max(1.0) as usize;
-        let ultimo = datos.len().saturating_sub(1);
-        let mut v = Vec::with_capacity(n);
-        for i in 0..n {
-            let pos = i as f32 * tono;
-            let j = pos as usize;
-            let frac = pos - j as f32;
-            let a = datos[j.min(ultimo)] as f32;
-            let b = datos[(j + 1).min(ultimo)] as f32;
-            v.push(((a + (b - a) * frac) * volumen).clamp(-32768.0, 32767.0) as i16);
-        }
-        v
-    };
+    let mut pcm = pcm_volumen_tono(datos, volumen, tono);
     let fmt = WaveFormatEx {
         formato: 1, // WAVE_FORMAT_PCM
         canales,
@@ -358,7 +364,17 @@ fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> 
     };
     let mut h: Hwaveout = std::ptr::null_mut();
     unsafe {
-        if waveOutOpen(&mut h, WAVE_MAPPER, &fmt, 0, 0, 0) != 0 {
+        // waveOut es exclusivo por momento: si otro sonido lo tiene, reintentar
+        // un poco antes de darlo por perdido (antes se perdia en silencio).
+        let mut abierto = false;
+        for _ in 0..6 {
+            if waveOutOpen(&mut h, WAVE_MAPPER, &fmt, 0, 0, 0) == 0 {
+                abierto = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        if !abierto {
             return false;
         }
         let mut cab = WaveHdr {
@@ -393,7 +409,144 @@ fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> 
     }
 }
 
-#[cfg(not(windows))]
+/// Salida de audio en Android por AAudio (NDK, API 26+), la API nativa de
+/// audio de bajo nivel. Se pide un stream PCM de 16 bits y se remuestrea el
+/// sample a la frecuencia y canales que da el dispositivo.
+#[cfg(target_os = "android")]
+fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> bool {
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+
+    type AaudioStreamBuilder = c_void;
+    type AaudioStream = c_void;
+    type Result = i32;
+
+    #[link(name = "aaudio")]
+    extern "C" {
+        fn AAudio_createStreamBuilder(builder: *mut *mut AaudioStreamBuilder) -> Result;
+        fn AAudioStreamBuilder_setDirection(builder: *mut AaudioStreamBuilder, direction: i32);
+        fn AAudioStreamBuilder_setSharingMode(builder: *mut AaudioStreamBuilder, mode: i32);
+        fn AAudioStreamBuilder_setPerformanceMode(builder: *mut AaudioStreamBuilder, mode: i32);
+        fn AAudioStreamBuilder_setFormat(builder: *mut AaudioStreamBuilder, format: i32);
+        fn AAudioStreamBuilder_setSampleRate(builder: *mut AaudioStreamBuilder, rate: i32);
+        fn AAudioStreamBuilder_setChannelCount(builder: *mut AaudioStreamBuilder, channels: i32);
+        fn AAudioStreamBuilder_openStream(
+            builder: *mut AaudioStreamBuilder,
+            stream: *mut *mut AaudioStream,
+        ) -> Result;
+        fn AAudioStreamBuilder_delete(builder: *mut AaudioStreamBuilder);
+        fn AAudioStream_getSampleRate(stream: *mut AaudioStream) -> i32;
+        fn AAudioStream_getChannelCount(stream: *mut AaudioStream) -> i32;
+        fn AAudioStream_requestStart(stream: *mut AaudioStream) -> Result;
+        fn AAudioStream_write(
+            stream: *mut AaudioStream,
+            buffer: *const c_void,
+            num_frames: i32,
+            timeout_nanos: i64,
+        ) -> i32;
+        fn AAudioStream_requestStop(stream: *mut AaudioStream) -> Result;
+        fn AAudioStream_close(stream: *mut AaudioStream) -> Result;
+    }
+
+    const DIRECTION_OUTPUT: i32 = 1;
+    const SHARING_SHARED: i32 = 0;
+    const PERF_NONE: i32 = 0;
+    const FORMAT_PCM_I16: i32 = 1;
+
+    // Los samples se disparan en hilos distintos: un solo stream a la vez para
+    // que no se pisen en el dispositivo.
+    static AAUDIO_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = match AAUDIO_LOCK.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+
+    if datos.is_empty() || canales == 0 || canales > 2 || hz == 0 {
+        return false;
+    }
+    let pcm = pcm_volumen_tono(datos, volumen, tono);
+    if pcm.is_empty() {
+        return false;
+    }
+
+    // SAFETY: los punteros de stream los crea y los libera AAudio en esta
+    // misma funcion; el buffer de `out` vive hasta cerrar el stream.
+    unsafe {
+        let mut builder: *mut AaudioStreamBuilder = std::ptr::null_mut();
+        if AAudio_createStreamBuilder(&mut builder) != 0 || builder.is_null() {
+            return false;
+        }
+        AAudioStreamBuilder_setDirection(builder, DIRECTION_OUTPUT);
+        AAudioStreamBuilder_setSharingMode(builder, SHARING_SHARED);
+        AAudioStreamBuilder_setPerformanceMode(builder, PERF_NONE);
+        AAudioStreamBuilder_setFormat(builder, FORMAT_PCM_I16);
+        // 0 = lo decide el dispositivo; luego se remuestrea al vuelo.
+        AAudioStreamBuilder_setSampleRate(builder, 0);
+        AAudioStreamBuilder_setChannelCount(builder, 0);
+        let mut stream: *mut AaudioStream = std::ptr::null_mut();
+        let r = AAudioStreamBuilder_openStream(builder, &mut stream);
+        AAudioStreamBuilder_delete(builder);
+        if r != 0 || stream.is_null() {
+            return false;
+        }
+        let dev_hz = AAudioStream_getSampleRate(stream);
+        let dev_ch = AAudioStream_getChannelCount(stream);
+        if dev_hz <= 0 || dev_ch <= 0 {
+            AAudioStream_close(stream);
+            return false;
+        }
+        let dev_ch = dev_ch.min(2) as usize;
+        let src_ch = canales as usize;
+        let ratio = dev_hz as f64 / hz as f64;
+        let src_frames = pcm.len() / src_ch;
+        if src_frames == 0 {
+            AAudioStream_close(stream);
+            return false;
+        }
+        let out_frames = ((src_frames as f64) * ratio).ceil() as usize + 1;
+        let mut out = Vec::with_capacity(out_frames * dev_ch);
+        for i in 0..out_frames {
+            let pos = i as f64 / ratio;
+            let j = (pos.floor() as usize).min(src_frames - 1);
+            let j2 = (j + 1).min(src_frames - 1);
+            let frac = (pos - j as f64) as f32;
+            if src_ch >= 2 && dev_ch == 1 {
+                let a = (pcm[j * 2] as f32 + pcm[j * 2 + 1] as f32) * 0.5;
+                let b = (pcm[j2 * 2] as f32 + pcm[j2 * 2 + 1] as f32) * 0.5;
+                out.push((a + (b - a) * frac).clamp(-32768.0, 32767.0) as i16);
+            } else {
+                for c in 0..dev_ch {
+                    let sc = if src_ch == 1 { 0 } else { c.min(src_ch - 1) };
+                    let a = pcm[j * src_ch + sc] as f32;
+                    let b = pcm[j2 * src_ch + sc] as f32;
+                    out.push((a + (b - a) * frac).clamp(-32768.0, 32767.0) as i16);
+                }
+            }
+        }
+        if AAudioStream_requestStart(stream) != 0 {
+            AAudioStream_close(stream);
+            return false;
+        }
+        let total_frames = (out.len() / dev_ch) as i32;
+        let mut escritos = 0i32;
+        let mut ok = true;
+        while escritos < total_frames {
+            let quedan = (total_frames - escritos).min(1024);
+            let ptr = out.as_ptr().add(escritos as usize * dev_ch) as *const c_void;
+            let n = AAudioStream_write(stream, ptr, quedan, 1_000_000_000);
+            if n <= 0 {
+                ok = false;
+                break;
+            }
+            escritos += n.min(quedan);
+        }
+        AAudioStream_requestStop(stream);
+        AAudioStream_close(stream);
+        ok
+    }
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
 fn reproducir(_datos: &[i16], _canales: u16, _hz: u32, _volumen: f32, _tono: f32) -> bool {
     false
 }

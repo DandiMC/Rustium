@@ -20,6 +20,44 @@ use winit::window::{Window, WindowId};
 /// Techo de frames del menu: no hace falta ir a 300 fps para una lista.
 const MENU_FPS: f64 = 30.0;
 
+/// Orientacion de `ActivityInfo` que usa el port: el juego del jar solo tiene
+/// sentido en horizontal (se pide al arrancar; el menu vive en vertical).
+#[cfg(target_os = "android")]
+const ORIENTACION_HORIZONTAL: i32 = 0;
+
+/// Pide a la Activity una orientacion concreta desde Rust.
+///
+/// La Activity acepta las dos (el menu de arranque es un launcher de telefono y
+/// se lee en vertical), pero el juego del jar solo tiene sentido en horizontal:
+/// su GUI mide siempre 240 unidades de alto con el ancho que salga del lienzo.
+/// Winit reexporta `android-activity`, no la API de Java, asi que se llama al
+/// metodo de la Activity por JNI con el `JavaVM` y el `jobject` que expone.
+#[cfg(target_os = "android")]
+fn pedir_orientacion(event_loop: &ActiveEventLoop, cual: i32) {
+    use winit::platform::android::ActiveEventLoopExtAndroid;
+    let app = event_loop.android_app();
+    // SAFETY: winit garantiza que ambos punteros son validos mientras el
+    // EventLoop viva, y esto corre en el hilo de la UI de Android.
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else {
+        eprintln!("orientacion: sin JavaVM");
+        return;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        eprintln!("orientacion: no pude entrar al hilo de Java");
+        return;
+    };
+    let actividad =
+        unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
+    if let Err(e) = env.call_method(
+        actividad,
+        "setRequestedOrientation",
+        "(I)V",
+        &[jni::objects::JValue::Int(cual)],
+    ) {
+        eprintln!("orientacion: {e}");
+    }
+}
+
 // Paleta del launcher de escritorio (`src/bin/rustium.rs`, modulo `ui`).
 const BG_TOP: egui::Color32 = egui::Color32::from_rgb(34, 16, 33);
 const BG_BOTTOM: egui::Color32 = egui::Color32::from_rgb(9, 6, 12);
@@ -58,6 +96,31 @@ enum Estado {
     Juego(Box<crate::legacy::Juego>),
 }
 
+/// Secciones del launcher movil, como las pestanas del launcher de escritorio.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seccion {
+    Jugar,
+    Mundos,
+    Capturas,
+    Ajustes,
+}
+
+struct CapturaMovil {
+    ruta: PathBuf,
+    build: String,
+    nombre: String,
+    when: Option<std::time::SystemTime>,
+    size: u64,
+}
+
+struct MundoMovil {
+    id: String,
+    #[allow(dead_code)]
+    dir: PathBuf,
+    level: Option<u64>,
+    when: Option<std::time::SystemTime>,
+}
+
 struct Gpu {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -92,6 +155,16 @@ pub struct Launcher {
     filtro: String,
     /// Donde quedo el boton Escanear: RD_MENU_CLICK lo pulsa para probarlo.
     rect_escanear: Option<egui::Rect>,
+    /// Pestana abierta (Jugar, Mundos, Capturas, Ajustes).
+    seccion: Seccion,
+    /// Modo de red para la partida: "" un jugador, "host" o "join".
+    red_modo: String,
+    red_ip: String,
+    /// Capturas y mundos encontrados en la carpeta de datos.
+    capturas: Vec<CapturaMovil>,
+    tex_capturas: HashMap<String, egui::TextureHandle>,
+    captura_abierta: Option<usize>,
+    mundos: Vec<MundoMovil>,
     ultimo_frame: std::time::Instant,
     frames: u32,
     /// Fuentes, colores y texturas: se preparan una vez, no en cada frame.
@@ -126,6 +199,18 @@ impl Launcher {
             sens: leer_sens(),
             filtro: String::new(),
             rect_escanear: None,
+            seccion: match std::env::var("RD_MENU_TAB").ok().as_deref() {
+                Some("mundos") => Seccion::Mundos,
+                Some("capturas") => Seccion::Capturas,
+                Some("ajustes") => Seccion::Ajustes,
+                _ => Seccion::Jugar,
+            },
+            red_modo: leer_clave("red").unwrap_or_default(),
+            red_ip: leer_clave("red_ip").unwrap_or_default(),
+            capturas: Vec::new(),
+            tex_capturas: HashMap::new(),
+            captura_abierta: None,
+            mundos: Vec::new(),
             ultimo_frame: std::time::Instant::now(),
             frames: 0,
             estilo: false,
@@ -142,6 +227,8 @@ impl Launcher {
         // por entorno a los dos motores tactiles.
         std::env::set_var("RD_SENS_TACTIL", format!("{:.2}", l.sens));
         l.escanear();
+        l.escanear_mundos();
+        l.escanear_capturas();
         l.contar_jugadores();
         l
     }
@@ -287,7 +374,7 @@ impl Launcher {
             &window,
             Some(window.scale_factor() as f32),
             None,
-            None,
+            Some(device.limits().max_texture_dimension_2d as usize),
         );
         let pintor = egui_wgpu::Renderer::new(&device, format, None, 1, false);
         self.gpu = Some(Gpu {
@@ -306,6 +393,11 @@ impl Launcher {
     /// Tira la ventana y el pintor del menu y arranca la build elegida en este
     /// mismo bucle.
     fn arrancar(&mut self, event_loop: &ActiveEventLoop, build: &'static Build) {
+        // El menu vive en vertical; el juego del jar necesita horizontal. Se
+        // pide antes de montar la ventana para que el primer frame ya salga
+        // apaisado (Android gira la Activity y winit avisa con un resize).
+        #[cfg(target_os = "android")]
+        pedir_orientacion(event_loop, ORIENTACION_HORIZONTAL);
         self.gpu = None;
         std::env::set_var("RD_MC", &self.raiz_jars);
         // Cada build guarda su level.dat en su propia carpeta. Los ids de bloque
@@ -320,6 +412,27 @@ impl Launcher {
         }
         if !self.nombre.trim().is_empty() {
             std::env::set_var("RD_NOMBRE", self.nombre.trim());
+        }
+        // Red guardada en Ajustes: se pasa al motor por entorno igual que en
+        // escritorio (RD_RED=host|join, RD_RED_IP).
+        match self.red_modo.as_str() {
+            "host" => {
+                std::env::set_var("RD_RED", "host");
+                std::env::remove_var("RD_RED_IP");
+            }
+            "join" => {
+                std::env::set_var("RD_RED", "join");
+                let ip = self.red_ip.trim();
+                if !ip.is_empty() {
+                    std::env::set_var("RD_RED_IP", ip);
+                } else {
+                    std::env::remove_var("RD_RED_IP");
+                }
+            }
+            _ => {
+                std::env::remove_var("RD_RED");
+                std::env::remove_var("RD_RED_IP");
+            }
         }
         let app = crate::legacy::Juego::preparar(build.id);
         self.estado = Estado::Juego(Box::new(app));
@@ -645,6 +758,440 @@ impl Launcher {
         tex
     }
 
+    /// Textura de una captura del telefono, cargada una vez por ruta.
+    fn textura_captura(
+        &mut self,
+        ctx: &egui::Context,
+        ruta: &std::path::Path,
+    ) -> Option<egui::TextureHandle> {
+        let clave = ruta.to_string_lossy().to_string();
+        if let Some(tex) = self.tex_capturas.get(&clave) {
+            return Some(tex.clone());
+        }
+        let bytes = std::fs::read(ruta).ok()?;
+        let imagen = imagen_png(&bytes)?;
+        let tex = ctx.load_texture(clave.clone(), imagen, egui::TextureOptions::LINEAR);
+        self.tex_capturas.insert(clave, tex.clone());
+        Some(tex)
+    }
+
+    /// Relee las carpetas de mundos y capturas de la app.
+    fn escanear_mundos(&mut self) {
+        self.mundos = escanear_mundos_en(&base_mundos());
+    }
+
+    fn escanear_capturas(&mut self) {
+        self.capturas = escanear_capturas_en(&base_mundos());
+    }
+
+    /// Mundos guardados: una tarjeta por build con level.dat.
+    fn seccion_mundos(&mut self, ui: &mut egui::Ui) {
+        let base = base_mundos();
+        let n = self.mundos.len();
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Mundos")
+                    .font(display(22.0))
+                    .color(TEXT),
+            );
+            chip(
+                ui,
+                &format!("{n}"),
+                if n > 0 { GREEN } else { MUTED },
+            );
+        });
+        ui.label(
+            egui::RichText::new(format!("Carpeta: {}", base.display()))
+                .size(10.0)
+                .color(MUTED),
+        );
+        ui.add_space(8.0);
+        if self.mundos.is_empty() {
+            card_aviso(
+                ui,
+                "Todavía no hay mundos guardados. Pulsa Jugar para crear uno.",
+            );
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut elegida: Option<usize> = None;
+                let mut abrir = false;
+                for m in &self.mundos {
+                    let marco = egui::Frame::NONE
+                        .fill(GLASS)
+                        .stroke(egui::Stroke::new(1.0, EDGE))
+                        .corner_radius(13)
+                        .inner_margin(egui::Margin::symmetric(12, 10));
+                    let resp = marco
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&m.id)
+                                            .font(display(19.0))
+                                            .color(TEXT),
+                                    );
+                                    let info = match (m.level, m.when) {
+                                        (Some(tam), Some(w)) => format!(
+                                            "{} · {}",
+                                            tamano_txt(tam),
+                                            hace_tiempo(w)
+                                        ),
+                                        (Some(tam), None) => tamano_txt(tam),
+                                        (None, Some(w)) => hace_tiempo(w),
+                                        (None, None) => "level.dat".to_owned(),
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(info).size(11.0).color(MUTED),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new("Abrir")
+                                                        .font(display(14.0))
+                                                        .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(MAGENTA)
+                                                .stroke(egui::Stroke::NONE)
+                                                .corner_radius(10)
+                                                .min_size(egui::vec2(74.0, 38.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            abrir = true;
+                                        }
+                                    },
+                                );
+                            });
+                        })
+                        .response;
+                    if abrir {
+                        if let Some(pos) = versiones::BUILDS
+                            .iter()
+                            .position(|b| b.id == m.id && b.disponible)
+                        {
+                            elegida = Some(pos);
+                        } else {
+                            self.aviso = format!("{} no entra en el APK", m.id);
+                        }
+                        abrir = false;
+                    }
+                    let _ = resp;
+                    ui.add_space(6.0);
+                }
+                if let Some(pos) = elegida {
+                    self.seleccion = pos;
+                    guardar_clave("build", versiones::BUILDS[pos].id);
+                    self.seccion = Seccion::Jugar;
+                }
+            });
+    }
+
+    /// Capturas hechas con el boton de camara o F2: rejilla y visor.
+    fn seccion_capturas(&mut self, ui: &mut egui::Ui) {
+        let n = self.capturas.len();
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Capturas")
+                    .font(display(22.0))
+                    .color(TEXT),
+            );
+            chip(ui, &format!("{n}"), if n > 0 { GREEN } else { MUTED });
+        });
+        ui.label(
+            egui::RichText::new("Hechas con el botón de cámara (F2) dentro del juego.")
+                .size(10.5)
+                .color(MUTED),
+        );
+        ui.add_space(8.0);
+        if self.capturas.is_empty() {
+            card_aviso(
+                ui,
+                "Todavía no hay capturas. Entra a un mundo y toca el botón de cámara.",
+            );
+            return;
+        }
+        let ancho_disp = ui.available_width();
+        let sep = 8.0;
+        let col_w = ((ancho_disp - sep) * 0.5).max(110.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut abrir: Option<usize> = None;
+                let mut i = 0usize;
+                while i < self.capturas.len() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = sep;
+                        for j in 0..2 {
+                            let idx = i + j;
+                            if idx >= self.capturas.len() {
+                                break;
+                            }
+                            let ruta = self.capturas[idx].ruta.clone();
+                            let build = self.capturas[idx].build.clone();
+                            let size = self.capturas[idx].size;
+                            let nombre = self.capturas[idx].nombre.clone();
+                            let ctx = ui.ctx().clone();
+                            let tex = self.textura_captura(&ctx, &ruta);
+                            let marco = egui::Frame::NONE
+                                .fill(GLASS)
+                                .stroke(egui::Stroke::new(1.0, EDGE))
+                                .corner_radius(12)
+                                .inner_margin(egui::Margin::same(6));
+                            let resp = marco
+                                .show(ui, |ui| {
+                                    ui.set_width(col_w - 12.0);
+                                    // El marco hereda el layout horizontal del
+                                    // rejilla: sin `vertical` la imagen y los
+                                    // rotulos salian en fila y el texto se
+                                    // cortaba a un par de letras.
+                                    ui.vertical(|ui| {
+                                        if let Some(tex) = &tex {
+                                            let sz = tex.size_vec2();
+                                            let esc = ((col_w - 12.0) / sz.x)
+                                                .min(74.0 / sz.y)
+                                                .max(0.01);
+                                            ui.add(
+                                                egui::Image::new(tex)
+                                                    .fit_to_exact_size(sz * esc)
+                                                    .corner_radius(8),
+                                            );
+                                        }
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!(
+                                                    "{build} · {}",
+                                                    tamano_txt(size)
+                                                ))
+                                                .size(10.5)
+                                                .color(MUTED),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&nombre)
+                                                    .size(10.0)
+                                                    .color(TEXT),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                })
+                                .response
+                                .interact(egui::Sense::click());
+                            if resp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                abrir = Some(idx);
+                            }
+                        }
+                    });
+                    ui.add_space(sep);
+                    i += 2;
+                }
+                if let Some(idx) = abrir {
+                    self.captura_abierta = Some(idx);
+                }
+            });
+    }
+
+    /// Ajustes: nombre, sensibilidad, red y jars. Todo se guarda en config.txt.
+    fn seccion_ajustes(&mut self, ui: &mut egui::Ui) {
+        let mut nombre = self.nombre.clone();
+        let mut sens = self.sens;
+        let mut red_modo = self.red_modo.clone();
+        let mut red_ip = self.red_ip.clone();
+        let mut reescanear = false;
+        let cuantos = self.jars.iter().filter(|v| **v).count();
+        let raiz = self.raiz_jars.clone();
+        let aviso = self.aviso.clone();
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("Ajustes")
+                        .font(display(22.0))
+                        .color(TEXT),
+                );
+                ui.add_space(8.0);
+
+                card(ui, |ui| {
+                    ui.label(egui::RichText::new("Jugador").size(12.0).color(MUTED));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut nombre)
+                            .hint_text("Tu nombre")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.label(
+                        egui::RichText::new("Aparece en la lista de jugadores (Tab).")
+                            .size(10.5)
+                            .color(MUTED),
+                    );
+                });
+                ui.add_space(8.0);
+
+                card(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("Sensibilidad táctil")
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut sens, 0.2..=1.5)
+                            .fixed_decimals(2)
+                            .show_value(true),
+                    );
+                    ui.label(
+                        egui::RichText::new("Giro de la cámara por dedo. Menos es más lento.")
+                            .size(10.5)
+                            .color(MUTED),
+                    );
+                });
+                ui.add_space(8.0);
+
+                card(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("Multijugador")
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    for (valor, texto, detalle) in [
+                        (
+                            "",
+                            "Un jugador",
+                            "Juega solo, sin conexión.",
+                        ),
+                        (
+                            "host",
+                            "Crear servidor",
+                            "Este teléfono abre el mundo para otros.",
+                        ),
+                        (
+                            "join",
+                            "Unirse a servidor",
+                            "Entra al mundo de un PC o teléfono en la misma red.",
+                        ),
+                    ] {
+                        let activa = red_modo == valor;
+                        let b = egui::Button::new(
+                            egui::RichText::new(texto)
+                                .font(display(16.0))
+                                .color(if activa {
+                                    egui::Color32::WHITE
+                                } else {
+                                    TEXT
+                                }),
+                        )
+                        .fill(if activa { MAGENTA } else { GLASS })
+                        .stroke(egui::Stroke::new(1.0, if activa { MAGENTA } else { EDGE }))
+                        .corner_radius(10)
+                        .min_size(egui::vec2(ui.available_width(), 40.0));
+                        if ui.add(b).clicked() {
+                            red_modo = valor.to_owned();
+                        }
+                        ui.label(
+                            egui::RichText::new(detalle)
+                                .size(10.0)
+                                .color(MUTED),
+                        );
+                        ui.add_space(4.0);
+                    }
+                    if red_modo == "join" {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("IP del servidor")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut red_ip)
+                                .hint_text("192.168.1.10")
+                                .desired_width(f32::INFINITY),
+                        );
+                    }
+                    ui.label(
+                        egui::RichText::new(
+                            "Puerto UDP 45731/TCP 45731. PC: RD_RED=host; en el teléfono elige Unirse y la IP del PC.",
+                        )
+                        .size(10.0)
+                        .color(MUTED),
+                    );
+                });
+                ui.add_space(8.0);
+
+                card(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("Jars de Minecraft")
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("{cuantos} builds con jar"))
+                            .size(13.0)
+                            .color(if cuantos > 0 { GREEN } else { AMBER }),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&raiz).size(10.0).color(MUTED),
+                        )
+                        .truncate(),
+                    );
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("↻  Escanear carpeta")
+                                    .size(14.0),
+                            )
+                            .fill(GLASS)
+                            .stroke(egui::Stroke::new(1.0, EDGE))
+                            .corner_radius(10)
+                            .min_size(egui::vec2(ui.available_width(), 40.0)),
+                        )
+                        .clicked()
+                    {
+                        reescanear = true;
+                    }
+                    ui.label(
+                        egui::RichText::new(&aviso)
+                            .size(10.0)
+                            .color(MUTED),
+                    );
+                });
+            });
+
+        if nombre != self.nombre {
+            self.nombre = nombre;
+            guardar_nombre(&self.nombre);
+        }
+        if (sens - self.sens).abs() > 0.001 {
+            self.sens = sens;
+            guardar_clave("sens", &format!("{sens:.2}"));
+            std::env::set_var("RD_SENS_TACTIL", format!("{sens:.2}"));
+        }
+        if red_modo != self.red_modo {
+            self.red_modo = red_modo;
+            guardar_clave("red", &self.red_modo);
+        }
+        if red_ip != self.red_ip {
+            self.red_ip = red_ip;
+            guardar_clave("red_ip", &self.red_ip);
+        }
+        if reescanear {
+            self.escanear();
+        }
+    }
+
     fn menu(&mut self, ctx: &egui::Context, jugar: &mut Option<&'static Build>, escanear: &mut bool) {
         fondo(ctx);
 
@@ -671,11 +1218,19 @@ impl Launcher {
                     );
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("RUSTIUM").font(display(28.0)).color(TEXT));
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("RUSTIUM").font(display(26.0)).color(TEXT),
+                            );
+                            chip(ui, "MOBILE", MAGENTA);
+                        });
                         ui.label(
-                            egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                .size(9.0)
-                                .color(MUTED),
+                            egui::RichText::new(format!(
+                                "Rustium Mobile · v{}",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .size(10.0)
+                            .color(MUTED),
                         );
                         if let Some(n) = self.online {
                             ui.label(
@@ -706,6 +1261,52 @@ impl Launcher {
                             self.info_abierto = !self.info_abierto;
                         }
                     });
+                });
+            });
+
+        // Pestanas: Jugar, Mundos, Capturas, Ajustes, como en el launcher de PC.
+        egui::TopBottomPanel::top("pestanas")
+            .frame(
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(14, 4))
+                    .fill(egui::Color32::TRANSPARENT),
+            )
+            .show(ctx, |ui| {
+                let ancho = ui.available_width();
+                let sep = 6.0;
+                let w = ((ancho - sep * 3.0) / 4.0).max(60.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = sep;
+                    // Sin iconos de fuente: los glifos ▶▦▣⚙ no estan en las
+                    // fuentes del launcher y egui los pintaba como "?".
+                    for (sec, nombre) in [
+                        (Seccion::Jugar, "Jugar"),
+                        (Seccion::Mundos, "Mundos"),
+                        (Seccion::Capturas, "Capturas"),
+                        (Seccion::Ajustes, "Ajustes"),
+                    ] {
+                        let activa = self.seccion == sec;
+                        let boton = egui::Button::new(
+                            egui::RichText::new(nombre)
+                                .font(display(15.0))
+                                .color(if activa { egui::Color32::WHITE } else { MUTED }),
+                        )
+                        .fill(if activa { MAGENTA } else { GLASS })
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            if activa { MAGENTA } else { EDGE },
+                        ))
+                        .corner_radius(12)
+                        .min_size(egui::vec2(w, 38.0));
+                        if ui.add(boton).clicked() && !activa {
+                            self.seccion = sec;
+                            match sec {
+                                Seccion::Mundos => self.escanear_mundos(),
+                                Seccion::Capturas => self.escanear_capturas(),
+                                _ => {}
+                            }
+                        }
+                    }
                 });
             });
 
@@ -777,6 +1378,15 @@ impl Launcher {
                     .fill(egui::Color32::TRANSPARENT),
             )
             .show(ctx, |ui| {
+                if self.seccion != Seccion::Jugar {
+                    match self.seccion {
+                        Seccion::Mundos => self.seccion_mundos(ui),
+                        Seccion::Capturas => self.seccion_capturas(ui),
+                        Seccion::Ajustes => self.seccion_ajustes(ui),
+                        Seccion::Jugar => {}
+                    }
+                    return;
+                }
                 // Con 48 builds, un buscador ahorra mucho desplazamiento.
                 ui.horizontal(|ui| {
                     let ancho = ui.available_width();
@@ -846,6 +1456,59 @@ impl Launcher {
                         });
                 }
             });
+
+        if let Some(i) = self.captura_abierta {
+            if i < self.capturas.len() {
+                let ruta = self.capturas[i].ruta.clone();
+                let build = self.capturas[i].build.clone();
+                let size = self.capturas[i].size;
+                let mut abierto = true;
+                let tex = self.textura_captura(ctx, &ruta);
+                let pantalla = ctx.screen_rect();
+                let max_w = (pantalla.width() - 48.0).clamp(160.0, 900.0);
+                let max_h = (pantalla.height() - 180.0).clamp(120.0, 900.0);
+                egui::Window::new(egui::RichText::new("Captura").font(display(20.0)))
+                    .open(&mut abierto)
+                    .collapsible(false)
+                    .resizable(false)
+                    .default_width(max_w)
+                    .show(ctx, |ui| {
+                        if let Some(tex) = &tex {
+                            let sz = tex.size_vec2();
+                            let esc = (max_w / sz.x).min(max_h / sz.y);
+                            ui.add(
+                                egui::Image::new(tex)
+                                    .fit_to_exact_size(sz * esc)
+                                    .corner_radius(10),
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new("No se pudo abrir la captura.")
+                                    .color(AMBER),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(format!("{build} · {}", tamano_txt(size)))
+                                .size(11.0)
+                                .color(MUTED),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(ruta.display().to_string())
+                                    .size(9.5)
+                                    .color(MUTED),
+                            )
+                            .truncate(),
+                        );
+                    });
+                if !abierto {
+                    self.captura_abierta = None;
+                }
+            } else {
+                self.captura_abierta = None;
+            }
+        }
 
         if self.info_abierto {
             let mut abierto = true;
@@ -1117,6 +1780,159 @@ impl Launcher {
     }
 }
 
+/// Tarjeta de cristal con el ancho del panel, como las del launcher de PC.
+fn card(ui: &mut egui::Ui, contenido: impl FnOnce(&mut egui::Ui)) {
+    let ancho = ui.available_width();
+    egui::Frame::NONE
+        .fill(GLASS)
+        .stroke(egui::Stroke::new(1.0, EDGE))
+        .corner_radius(RADIO)
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width((ancho - 24.0).max(40.0));
+            contenido(ui);
+        });
+}
+
+fn card_aviso(ui: &mut egui::Ui, texto: &str) {
+    card(ui, |ui| {
+        ui.label(egui::RichText::new(texto).size(12.0).color(MUTED));
+    });
+}
+
+/// Carpeta de mundos de la app (`RD_ANDROID_FILES/mundos`), o `mundos` en el PC.
+fn base_mundos() -> PathBuf {
+    if let Ok(v) = std::env::var("RD_ANDROID_FILES") {
+        PathBuf::from(v).join("mundos")
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("mundos")
+    }
+}
+
+/// Mundos guardados: una carpeta por build con `level.dat` dentro.
+fn escanear_mundos_en(base: &std::path::Path) -> Vec<MundoMovil> {
+    let mut out = Vec::new();
+    let Ok(entradas) = std::fs::read_dir(base) else {
+        return out;
+    };
+    for e in entradas.flatten() {
+        let dir = e.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let level = dir.join("level.dat");
+        let Ok(meta) = std::fs::metadata(&level) else {
+            continue;
+        };
+        let Some(id) = e.file_name().to_str().map(|s| s.to_string()) else {
+            continue;
+        };
+        out.push(MundoMovil {
+            id,
+            dir,
+            level: Some(meta.len()),
+            when: meta.modified().ok(),
+        });
+    }
+    out.sort_by(|a, b| b.when.cmp(&a.when));
+    out
+}
+
+/// Capturas PNG bajo `base/<build>/screenshots/` y `cwd/screenshots/`.
+fn escanear_capturas_en(base: &std::path::Path) -> Vec<CapturaMovil> {
+    let mut out = Vec::new();
+    let mut buscar = |dir: &std::path::Path, build: &str| {
+        let Ok(entradas) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entradas.flatten() {
+            let ruta = e.path();
+            if !ruta.is_file() {
+                continue;
+            }
+            let es_png = ruta
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("png"))
+                .unwrap_or(false);
+            if !es_png {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&ruta) else {
+                continue;
+            };
+            let nombre = ruta
+                .file_name()
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_default();
+            out.push(CapturaMovil {
+                ruta,
+                build: build.to_owned(),
+                nombre,
+                when: meta.modified().ok(),
+                size: meta.len(),
+            });
+        }
+    };
+    if let Ok(entradas) = std::fs::read_dir(base) {
+        for e in entradas.flatten() {
+            let dir = e.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let build = e.file_name().to_string_lossy().to_string();
+            buscar(&dir.join("screenshots"), &build);
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let local = cwd.join("screenshots");
+        if !local.starts_with(base) {
+            buscar(&local, "local");
+        }
+    }
+    out.sort_by(|a, b| b.when.cmp(&a.when));
+    out
+}
+
+/// "hace 3 min", "hace 2 h", "hace 4 d" a partir de la fecha del archivo.
+fn hace_tiempo(when: std::time::SystemTime) -> String {
+    let segs = std::time::SystemTime::now()
+        .duration_since(when)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if segs < 60 {
+        format!("hace {segs} s")
+    } else if segs < 3600 {
+        format!("hace {} min", segs / 60)
+    } else if segs < 86_400 {
+        format!("hace {} h", segs / 3600)
+    } else {
+        format!("hace {} d", segs / 86_400)
+    }
+}
+
+/// Tamano de archivo corto: "812 B", "14 KB", "2.3 MB".
+fn tamano_txt(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Lee `clave=valor` de config.txt, si esta.
+fn leer_clave(clave: &str) -> Option<String> {
+    let prefijo = format!("{clave}=");
+    std::fs::read_to_string(ruta_config())
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix(&prefijo).map(|v| v.trim().to_string()))
+}
+
 /// Degradado del fondo y un halo magenta, como la ventana del PC.
 fn fondo(ctx: &egui::Context) {
     let rect = ctx.screen_rect();
@@ -1155,6 +1971,52 @@ fn chip(ui: &mut egui::Ui, texto: &str, color: egui::Color32) {
         });
 }
 
+/// Lado maximo de una textura del launcher. Los moviles guardan capturas de
+/// 2400x1080 o 1080x2400 y `load_texture` de egui no acepta texturas mayores
+/// que su lado maximo (p. ej. 2048): entra en panico al abrir Capturas.
+const MAX_LADO_TEXTURA: usize = 2048;
+
+/// Reduce con muestra bilineal una imagen RGBA si algun lado pasa de `maximo`.
+fn reducir_rgba(
+    ancho: usize,
+    alto: usize,
+    rgba: Vec<u8>,
+    maximo: usize,
+) -> (usize, usize, Vec<u8>) {
+    if ancho <= maximo && alto <= maximo {
+        return (ancho, alto, rgba);
+    }
+    let escala = maximo as f32 / ancho.max(alto) as f32;
+    let nw = ((ancho as f32 * escala).round() as usize).clamp(1, maximo);
+    let nh = ((alto as f32 * escala).round() as usize).clamp(1, maximo);
+    let mut out = vec![0u8; nw * nh * 4];
+    for y in 0..nh {
+        let sy = (((y as f32 + 0.5) * alto as f32 / nh as f32) - 0.5)
+            .clamp(0.0, (alto - 1) as f32);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(alto - 1);
+        let fy = sy - y0 as f32;
+        for x in 0..nw {
+            let sx = (((x as f32 + 0.5) * ancho as f32 / nw as f32) - 0.5)
+                .clamp(0.0, (ancho - 1) as f32);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(ancho - 1);
+            let fx = sx - x0 as f32;
+            let p = (y * nw + x) * 4;
+            for c in 0..4 {
+                let a = rgba[(y0 * ancho + x0) * 4 + c] as f32;
+                let b = rgba[(y0 * ancho + x1) * 4 + c] as f32;
+                let d = rgba[(y1 * ancho + x0) * 4 + c] as f32;
+                let e = rgba[(y1 * ancho + x1) * 4 + c] as f32;
+                let arriba = a + (b - a) * fx;
+                let abajo = d + (e - d) * fx;
+                out[p + c] = (arriba + (abajo - arriba) * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    (nw, nh, out)
+}
+
 /// PNG a imagen de egui (RGBA8). Las portadas son RGB; el logo lleva alfa.
 fn imagen_png(bytes: &[u8]) -> Option<egui::ColorImage> {
     let mut decodificador = png::Decoder::new(bytes);
@@ -1186,6 +2048,7 @@ fn imagen_png(bytes: &[u8]) -> Option<egui::ColorImage> {
         }
         png::ColorType::Indexed => return None,
     }
+    let (ancho, alto, rgba) = reducir_rgba(ancho, alto, rgba, MAX_LADO_TEXTURA);
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [ancho, alto],
         &rgba,

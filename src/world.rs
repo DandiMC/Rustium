@@ -496,6 +496,11 @@ pub trait Mundo {
     /// header. Los dos motores del port comparten esta interfaz para que las
     /// entidades puedan reaparecer en mundos de distinto tamano.
     fn dimensiones(&self) -> (usize, usize, usize);
+    /// Level.getTile: bloque en la celda, con el orden del port (x, fondo, alto).
+    /// Lo usan los pasos de los mobs para elegir el SoundType del suelo.
+    fn tile(&self, _x: i32, _y: i32, _z: i32) -> u8 {
+        0
+    }
 }
 
 impl Mundo for Level {

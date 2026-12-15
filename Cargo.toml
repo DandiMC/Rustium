@@ -243,6 +243,12 @@ codegen-units = 1
 strip = "symbols"
 panic = "abort"
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Pedir la orientacion de la Activity desde Rust: el menu de arranque va en
+# vertical (como un launcher de telefono) y el juego vuelve a horizontal. Winit
+# reexporta android-activity, pero no la API de Java: para eso, JNI.
+jni = "0.21"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # xdg-portal y no gtk3: el dialogo nativo funciona en cualquier escritorio con
 # xdg-desktop-portal (Ubuntu lo instala por defecto) y no exige libgtk-3-dev.

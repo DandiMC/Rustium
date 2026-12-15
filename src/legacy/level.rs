@@ -1262,6 +1262,10 @@ impl crate::world::Mundo for Nivel {
     fn dimensiones(&self) -> (usize, usize, usize) {
         (self.ancho, self.alto, self.fondo)
     }
+
+    fn tile(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.get(x, y, z)
+    }
 }
 
 // ------------------------------------------------ tick de los tiles (Level.tick)

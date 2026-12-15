@@ -116,26 +116,39 @@ pub fn cruz(x: f32, y: f32, z: f32, tex: u32) -> [([f32; 3], [f32; 2]); 8] {
     out
 }
 
-pub fn construir(nivel: &Nivel, cx: usize, cy: usize, capa: u8) -> (Vec<Vertex>, Vec<u32>) {
-    construir_filtrado(nivel, cx, cy, capa, false)
+/// Un bloque que necesita alpha-test en el shader (hojas, arbusto y plantas):
+/// va en la malla recortada con el pipeline que hace discard.
+pub fn es_recorte(id: u8) -> bool {
+    id == tiles::HOJAS || id == tiles::ARBUSTO || tiles::es_planta(id)
 }
 
-/// Malla solo con las caras de agua/lava. Va en un pase aparte con blending,
-/// porque en c0.0.12a los dos liquidos son transparentes.
-pub fn construir_liquidos(nivel: &Nivel, cx: usize, cy: usize, capa: u8) -> (Vec<Vertex>, Vec<u32>) {
-    construir_filtrado(nivel, cx, cy, capa, true)
+/// Mallas de un chunk separadas por pipeline, cada una en sus dos capas de luz:
+/// opaca (sin alpha-test), recorte (alpha-test) y liquido/cristal (blending).
+pub struct MallasChunk {
+    pub opaco: [(Vec<Vertex>, Vec<u32>); 2],
+    pub recorte: [(Vec<Vertex>, Vec<u32>); 2],
+    pub liquido: [(Vec<Vertex>, Vec<u32>); 2],
 }
 
-fn construir_filtrado(
-    nivel: &Nivel,
-    cx: usize,
-    cy: usize,
-    capa: u8,
-    solo_liquidos: bool,
-) -> (Vec<Vertex>, Vec<u32>) {
-    let iluminada = capa == 0;
-    let mut verts = Vec::new();
-    let mut idx: Vec<u32> = Vec::new();
+struct Acumulador {
+    v: [Vec<Vertex>; 2],
+    i: [Vec<u32>; 2],
+}
+
+impl Acumulador {
+    fn nuevo() -> Self {
+        Self {
+            v: [Vec::new(), Vec::new()],
+            i: [Vec::new(), Vec::new()],
+        }
+    }
+}
+
+/// Recorre el chunk una sola vez y reparte cada cara a su malla y su capa:
+/// antes se hacian cuatro pasadas completas por chunk (dos capas y dos
+/// categorias) y cada cambio de bloque pagaba las cuatro.
+pub fn construir_todo(nivel: &Nivel, cx: usize, cy: usize) -> MallasChunk {
+    let mut cats = [Acumulador::nuevo(), Acumulador::nuevo(), Acumulador::nuevo()];
     let x0 = cx * CHUNK;
     let y0 = cy * CHUNK;
     for x in x0..(x0 + CHUNK).min(nivel.ancho) {
@@ -145,37 +158,43 @@ fn construir_filtrado(
                 if id == tiles::AIRE {
                     continue;
                 }
-                // El pase opaco y el de liquidos/transparentes se reparten las
-                // caras: si no, el agua, la lava o el cristal se dibujarian dos
-                // veces (una sin transparencia).
                 let transparente = tiles::es_liquido(id) || id == tiles::CRISTAL;
-                if transparente != solo_liquidos {
-                    continue;
-                }
-                if id == tiles::ARBUSTO || tiles::es_planta(id) {
+                if !transparente && (id == tiles::ARBUSTO || tiles::es_planta(id)) {
                     // Bush.render elige capa con su propio isLit; sus dos planos van
                     // y vuelven (culling) y la textura tiene alfa que el shader corta.
                     // Las flores y setas usan la misma cruz con su propio tile.
-                    if nivel.is_lit(x as i32, y as i32, z as i32) == iluminada {
-                        let tex = if id == tiles::ARBUSTO {
-                            15
-                        } else {
-                            tiles::textura(id, 1)
-                        };
-                        let base = verts.len() as u32;
-                        for (pos, uv) in cruz(x as f32, y as f32, z as f32, tex) {
-                            verts.push(Vertex { pos, uv, shade: 1.0 });
-                        }
-                        for q in 0..2u32 {
-                            let b = base + q * 4;
-                            idx.extend_from_slice(&[
-                                b, b + 1, b + 2, b, b + 2, b + 3,
-                                b + 2, b + 1, b, b + 3, b + 2, b,
-                            ]);
-                        }
+                    let capa = if nivel.is_lit(x as i32, y as i32, z as i32) {
+                        0
+                    } else {
+                        1
+                    };
+                    let tex = if id == tiles::ARBUSTO {
+                        15
+                    } else {
+                        tiles::textura(id, 1)
+                    };
+                    let verts = &mut cats[1].v[capa];
+                    let idx = &mut cats[1].i[capa];
+                    let base = verts.len() as u32;
+                    for (pos, uv) in cruz(x as f32, y as f32, z as f32, tex) {
+                        verts.push(Vertex { pos, uv, shade: 1.0 });
+                    }
+                    for q in 0..2u32 {
+                        let b = base + q * 4;
+                        idx.extend_from_slice(&[
+                            b, b + 1, b + 2, b, b + 2, b + 3,
+                            b + 2, b + 1, b, b + 3, b + 2, b,
+                        ]);
                     }
                     continue;
                 }
+                let cat = if transparente {
+                    2
+                } else if es_recorte(id) {
+                    1
+                } else {
+                    0
+                };
                 // 0.27: las losas dibujan su cubo con la altura de su caja, como
                 // `Tile.render` (que usa ah/ak) y recortan la UV de los lados.
                 let alto = tiles::altura(id);
@@ -205,9 +224,7 @@ fn construir_filtrado(
                     }
                     // Dos bloques del mismo liquido no dibujan la cara que los
                     // separa; si no, el oceano seria una pila de paredes azules.
-                    if (tiles::es_liquido(id) || id == tiles::CRISTAL)
-                        && nivel.get(nx, ny, nz) == id
-                    {
+                    if transparente && nivel.get(nx, ny, nz) == id {
                         continue;
                     }
                     // shouldRenderFace del original: `!isSolid && isLit ^ layer == 1`.
@@ -218,9 +235,7 @@ fn construir_filtrado(
                     } else {
                         nivel.is_lit(nx, ny, nz)
                     };
-                    if lit != iluminada {
-                        continue;
-                    }
+                    let capa = if lit { 0 } else { 1 };
                     let tex = tiles::textura(id, *cara);
                     let u0 = (tex % 16) as f32 / 16.0;
                     let v0 = (tex / 16) as f32 / 16.0;
@@ -231,6 +246,8 @@ fn construir_filtrado(
                     } else {
                         factor
                     };
+                    let verts = &mut cats[cat].v[capa];
+                    let idx = &mut cats[cat].i[capa];
                     let base = verts.len() as u32;
                     for e in esquinas.iter() {
                         // En los lados la UV baja solo la parte de textura que
@@ -251,7 +268,50 @@ fn construir_filtrado(
             }
         }
     }
-    (verts, idx)
+    let [op, re, li] = cats;
+    let convertir = |c: Acumulador| -> [(Vec<Vertex>, Vec<u32>); 2] {
+        let [v0, v1] = c.v;
+        let [i0, i1] = c.i;
+        [(v0, i0), (v1, i1)]
+    };
+    MallasChunk {
+        opaco: convertir(op),
+        recorte: convertir(re),
+        liquido: convertir(li),
+    }
+}
+
+fn fusionar(
+    a: (Vec<Vertex>, Vec<u32>),
+    b: (Vec<Vertex>, Vec<u32>),
+) -> (Vec<Vertex>, Vec<u32>) {
+    let (mut va, mut ia) = a;
+    let (vb, ib) = b;
+    let base = va.len() as u32;
+    va.extend_from_slice(&vb);
+    ia.extend(ib.into_iter().map(|i| i + base));
+    (va, ia)
+}
+
+/// Malla unica con todas las caras solidas (opacas y recortadas) de una capa.
+/// Se conserva para el arnes y los motores antiguos.
+pub fn construir(nivel: &Nivel, cx: usize, cy: usize, capa: u8) -> (Vec<Vertex>, Vec<u32>) {
+    let m = construir_todo(nivel, cx, cy);
+    let mut op = m.opaco;
+    let mut re = m.recorte;
+    let c = capa as usize & 1;
+    fusionar(
+        std::mem::take(&mut op[c]),
+        std::mem::take(&mut re[c]),
+    )
+}
+
+/// Malla solo con las caras de agua/lava/cristal. Va en un pase aparte con
+/// blending, porque en c0.0.12a los dos liquidos son transparentes.
+pub fn construir_liquidos(nivel: &Nivel, cx: usize, cy: usize, capa: u8) -> (Vec<Vertex>, Vec<u32>) {
+    let m = construir_todo(nivel, cx, cy);
+    let [l0, l1] = m.liquido;
+    if capa == 0 { l0 } else { l1 }
 }
 
 // ---------------------------------------------------------------- borde 0.25

@@ -100,6 +100,16 @@ pub fn usar_atlas_020() {
     ATLAS_020.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Vuelve al atlas base antes de aplicar el de una build. Las banderas son
+/// globales del proceso y en el telefono se cambia de version sin cerrar la
+/// app: sin este reinicio, 0.24 dejaba el agua en el tile 14 en la 0.0.13a
+/// siguiente, y la barra ensenaba el bloque equivocado.
+pub fn reiniciar_atlas() {
+    ATLAS_014.store(false, std::sync::atomic::Ordering::Relaxed);
+    ATLAS_025.store(false, std::sync::atomic::Ordering::Relaxed);
+    ATLAS_020.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn atlas_020() -> bool {
     ATLAS_020.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -317,7 +327,9 @@ pub fn nombre(id: u8) -> &'static str {
 pub fn sonido(id: u8) -> (&'static str, f32, f32) {
     match id {
         PIEDRA | LADRILLO | BEDROCK | MENA_ORO | MENA_HIERRO | MENA_CARBON | CRISTAL
-        | HIERRO | LOSA | LOSA_MITAD | LADRILLOS | ADOQUIN_MUSGO => ("stone", 1.0, 1.0),
+        | HIERRO | LOSA | LOSA_MITAD | LADRILLOS | ADOQUIN_MUSGO | OBSIDIANA => {
+            ("stone", 1.0, 1.0)
+        }
         CESPED | TIERRA | HOJAS => ("grass", 0.6, 1.0),
         MADERA | TRONCO | LIBROS => ("wood", 1.0, 1.0),
         GRAVA | ARENA => ("gravel", 1.0, 1.0),

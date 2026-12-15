@@ -66,6 +66,119 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+// Terreno con alpha-test para la malla recortada (hojas, arbusto y plantas) y
+// las particulas. La niebla se calcula en el vertice (son quads de 1 bloque):
+// el exp por pixel salia caro en la GPU del telefono y daba el mismo color.
+pub const TERRAIN_SHADER_WGSL: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    fog_color: vec4<f32>,
+    camera_pos: vec4<f32>,
+    fog_density: f32,
+    fog_exp: f32,
+    fog_linear: f32,
+    fog_start: f32,
+    fog_end: f32,
+    time: f32,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) shade: f32,
+    @location(2) fog: f32,
+};
+
+fn niebla(dist: f32) -> f32 {
+    let d = max(dist, 0.0);
+    var fog = 1.0 - exp(-d * d * u.fog_density * u.fog_density);
+    if (u.fog_exp > 0.5) {
+        fog = 1.0 - exp(-d * u.fog_density);
+    }
+    if (u.fog_linear > 0.5) {
+        fog = clamp((d - u.fog_start) / max(u.fog_end - u.fog_start, 0.0001), 0.0, 1.0);
+    }
+    return clamp(fog, 0.0, 1.0);
+}
+
+@vertex
+fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) shade: f32) -> VOut {
+    var o: VOut;
+    let clip = u.view_proj * vec4<f32>(pos, 1.0);
+    o.clip = clip;
+    o.uv = uv;
+    o.shade = shade;
+    o.fog = niebla(clip.w);
+    return o;
+}
+
+@fragment
+fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, v.uv);
+    if (c.a < 0.5) {
+        discard;
+    }
+    let rgb = mix(c.rgb * v.shade, u.fog_color.rgb, v.fog);
+    return vec4<f32>(rgb, 1.0);
+}
+"#;
+
+// Misma pasada para la malla opaca (piedra, tierra, tablones...): sin discard
+// ni alpha-test, asi la GPU hace el depth-test temprano y se salta el pixel
+// tapado antes de muestrear la textura. Era el grueso del coste de relleno.
+pub const TERRAIN_OPACO_SHADER_WGSL: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    fog_color: vec4<f32>,
+    camera_pos: vec4<f32>,
+    fog_density: f32,
+    fog_exp: f32,
+    fog_linear: f32,
+    fog_start: f32,
+    fog_end: f32,
+    time: f32,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) shade: f32,
+    @location(2) fog: f32,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) shade: f32) -> VOut {
+    var o: VOut;
+    let clip = u.view_proj * vec4<f32>(pos, 1.0);
+    o.clip = clip;
+    o.uv = uv;
+    o.shade = shade;
+    let d = max(clip.w, 0.0);
+    var fog = 1.0 - exp(-d * d * u.fog_density * u.fog_density);
+    if (u.fog_exp > 0.5) {
+        fog = 1.0 - exp(-d * u.fog_density);
+    }
+    if (u.fog_linear > 0.5) {
+        fog = clamp((d - u.fog_start) / max(u.fog_end - u.fog_start, 0.0001), 0.0, 1.0);
+    }
+    o.fog = clamp(fog, 0.0, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, v.uv);
+    let rgb = mix(c.rgb * v.shade, u.fog_color.rgb, v.fog);
+    return vec4<f32>(rgb, 1.0);
+}
+"#;
+
 // Particulas de particles.png (humo y gotas de 0.27): el alfa sale de la
 // textura y el color de `shade`, sin el alpha-test del atlas de terreno.
 pub const ALPHA_TEX_SHADER: &str = r#"
@@ -468,7 +581,11 @@ fn crack_cube_vertices((bx, by, bz): (i32, i32, i32), tex: u32) -> [Vertex; 36] 
                     u0 + HIT_CARA_UV[fi][vi][0] * duv,
                     v0 + HIT_CARA_UV[fi][vi][1] * duv,
                 ],
-                shade: HIT_CARA_BRILLO[fi],
+                // La grieta no lleva sombreado por cara: en el jar Tile.a solo
+                // emite vertices y el color glColor4f(1,1,1,0.5) vale para las
+                // seis caras. Con el brillo del terreno (0.6 en los laterales)
+                // el 2*src*dst del blend dejaba el bloque a media luz.
+                shade: 1.0,
             };
         }
         out[fi * 6 + 4] = out[fi * 6];
@@ -692,6 +809,20 @@ const FONT_CHARS: &[(char, [u8; 7])] = &[
     ('Y', [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100]),
     ('Z', [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111]),
     ('+', [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000]),
+    ('!', [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100]),
+    ('?', [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b00000, 0b00100]),
+    ('(', [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010]),
+    (')', [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000]),
+    ('\'', [0b00100, 0b00100, 0b00010, 0b00000, 0b00000, 0b00000, 0b00000]),
+    ('"', [0b01010, 0b01010, 0b01010, 0b00000, 0b00000, 0b00000, 0b00000]),
+    ('_', [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111]),
+    ('%', [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011]),
+    ('&', [0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101]),
+    ('=', [0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000]),
+    ('*', [0b00000, 0b10101, 0b01110, 0b11111, 0b01110, 0b10101, 0b00000]),
+    (';', [0b00000, 0b00110, 0b00110, 0b00000, 0b00110, 0b00110, 0b00100]),
+    ('[', [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110]),
+    (']', [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110]),
 ];
 
 // Genera los triangulos del texto en coordenadas de recorte. Cada pixel encendido
@@ -1067,25 +1198,26 @@ pub struct Tactil {
 
 /// Radio de los botones de tecla de la fila de arriba.
 fn tecla_r(height: f32) -> f32 {
-    (height * 0.05).clamp(14.0, 34.0)
+    (height * 0.042).clamp(16.0, 46.0)
 }
 
-/// Centros de la fila de teclas extra, de derecha a izquierda por el borde de
-/// arriba. La comparten el dibujo y `legacy::juego::toque`.
+/// Centros de la fila de teclas extra, centrada en la parte superior. La
+/// comparten el dibujo y `legacy::juego::toque`.
 pub fn teclas_geometria(width: f32, height: f32, n: usize) -> Vec<(f32, f32, f32)> {
+    if n == 0 {
+        return Vec::new();
+    }
     let r = tecla_r(height);
-    let margen = r * 0.6 + 6.0;
-    // 64 px de reserva: la esquina de arriba a la derecha la ocupa el cubo del
-    // bloque elegido (RubyDung.drawGui) y tapaba el primer boton.
-    let reserva = 64.0;
+    // La primera linea del HUD (version a la izquierda, "Score" a la derecha)
+    // vive en y=2..10 del espacio de 240. La fila va centrada arriba y baja lo
+    // justo para no taparla.
+    let y_texto = 10.0 * height / 240.0 + 4.0;
+    let y = y_texto + r + 4.0;
+    let paso = r * 2.25;
+    let total = (n - 1) as f32 * paso;
+    let x0 = width * 0.5 - total * 0.5;
     (0..n)
-        .map(|i| {
-            (
-                width - margen - reserva - r - i as f32 * (r * 2.15),
-                margen + r,
-                r,
-            )
-        })
+        .map(|i| (x0 + i as f32 * paso, y, r))
         .collect()
 }
 
@@ -1146,7 +1278,7 @@ pub fn tactil_geometria(width: f32, height: f32) -> TactilGeom {
 }
 
 // Las coordenadas de estos tres helpers son pixeles de pantalla, como `ui_rect`.
-const LADOS_CIRCULO: usize = 32;
+const LADOS_CIRCULO: usize = 48;
 
 fn ui_disco(out: &mut Vec<f32>, cx: f32, cy: f32, r: f32, color: [f32; 4], width: u32, height: u32) {
     let dx = 2.0 / width.max(1) as f32;
@@ -1181,52 +1313,565 @@ fn ui_anillo(out: &mut Vec<f32>, cx: f32, cy: f32, r: f32, grosor: f32, color: [
     }
 }
 
+/// Rectangulo con esquinas redondeadas, en pixeles. Los botones tactiles lo
+/// usan para tener la misma silueta que los de Pocket Edition sin copiarlos:
+/// esquinas suaves, relleno oscuro y borde claro.
+fn ui_rect_redondo(
+    out: &mut Vec<f32>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    color: [f32; 4],
+    width: u32,
+    height: u32,
+) {
+    let r = r.min(w * 0.5).min(h * 0.5);
+    if r <= 0.5 {
+        ui_rect(out, x, y, w, h, color, width, height);
+        return;
+    }
+    let dx = 2.0 / width.max(1) as f32;
+    let dy = 2.0 / height.max(1) as f32;
+    let v = |x: f32, y: f32| [x, y, 0.0, color[0], color[1], color[2], color[3]];
+    const SEG: usize = 6;
+    let mut pts: Vec<(f32, f32)> = Vec::with_capacity((SEG + 1) * 4);
+    for (cx, cy, a0) in [
+        (x + r, y + r, 180.0f32),
+        (x + w - r, y + r, 270.0),
+        (x + w - r, y + h - r, 0.0),
+        (x + r, y + h - r, 90.0),
+    ] {
+        for i in 0..=SEG {
+            let a = (a0 + 90.0 * i as f32 / SEG as f32).to_radians();
+            pts.push((cx + a.cos() * r, cy + a.sin() * r));
+        }
+    }
+    let centro = v(
+        -1.0 + (x + w * 0.5) * dx,
+        1.0 - (y + h * 0.5) * dy,
+    );
+    for i in 0..pts.len() {
+        let (ax, ay) = pts[i];
+        let (bx, by) = pts[(i + 1) % pts.len()];
+        out.extend_from_slice(&centro);
+        out.extend_from_slice(&v(-1.0 + ax * dx, 1.0 - ay * dy));
+        out.extend_from_slice(&v(-1.0 + bx * dx, 1.0 - by * dy));
+    }
+}
+
+/// Segmento grueso entre dos puntos, para los iconos de los botones (pico,
+/// flecha, cubo). En pixeles de pantalla, como el resto de la GUI tactil.
+fn ui_segmento(
+    out: &mut Vec<f32>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    grosor: f32,
+    color: [f32; 4],
+    width: u32,
+    height: u32,
+) {
+    let dx = 2.0 / width.max(1) as f32;
+    let dy = 2.0 / height.max(1) as f32;
+    let v = |x: f32, y: f32| [x, y, 0.0, color[0], color[1], color[2], color[3]];
+    let (mx, my) = (x1 - x0, y1 - y0);
+    let len = (mx * mx + my * my).sqrt().max(0.001);
+    let (nx, ny) = (-my / len * grosor * 0.5, mx / len * grosor * 0.5);
+    let a = v(-1.0 + (x0 + nx) * dx, 1.0 - (y0 + ny) * dy);
+    let b = v(-1.0 + (x1 + nx) * dx, 1.0 - (y1 + ny) * dy);
+    let c = v(-1.0 + (x1 - nx) * dx, 1.0 - (y1 - ny) * dy);
+    let d = v(-1.0 + (x0 - nx) * dx, 1.0 - (y0 - ny) * dy);
+    out.extend_from_slice(&a);
+    out.extend_from_slice(&b);
+    out.extend_from_slice(&c);
+    out.extend_from_slice(&a);
+    out.extend_from_slice(&c);
+    out.extend_from_slice(&d);
+}
+
+/// Triangulo relleno (puntas del pico, flechas, altavoz). Pixeles de pantalla.
+fn ui_tri(
+    out: &mut Vec<f32>,
+    a: (f32, f32),
+    b: (f32, f32),
+    c: (f32, f32),
+    color: [f32; 4],
+    width: u32,
+    height: u32,
+) {
+    let dx = 2.0 / width.max(1) as f32;
+    let dy = 2.0 / height.max(1) as f32;
+    let v = |p: (f32, f32)| [ -1.0 + p.0 * dx, 1.0 - p.1 * dy, 0.0, color[0], color[1], color[2], color[3] ];
+    out.extend_from_slice(&v(a));
+    out.extend_from_slice(&v(b));
+    out.extend_from_slice(&v(c));
+}
+
+/// Arco grueso por segmentos, con angulos en grados y en sentido de pantalla
+/// (0 a la derecha, 90 abajo). Sirve para el pico, el altavoz y el reinicio.
+#[allow(clippy::too_many_arguments)]
+fn ui_arco(
+    out: &mut Vec<f32>,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    a0: f32,
+    a1: f32,
+    pasos: usize,
+    grosor: f32,
+    color: [f32; 4],
+    width: u32,
+    height: u32,
+) {
+    let pasos = pasos.max(1);
+    let mut prev = {
+        let a = a0.to_radians();
+        (cx + a.cos() * r, cy + a.sin() * r)
+    };
+    for i in 1..=pasos {
+        let a = (a0 + (a1 - a0) * i as f32 / pasos as f32).to_radians();
+        let p = (cx + a.cos() * r, cy + a.sin() * r);
+        ui_segmento(out, prev.0, prev.1, p.0, p.1, grosor, color, width, height);
+        ui_disco(out, p.0, p.1, grosor * 0.5, color, width, height);
+        prev = p;
+    }
+}
+
+/// Iconos de la fila superior (II, F3, TAB/TAB_FLECHA, M, R, F5, B, G). Todos
+/// se dibujan centrados en la pastilla y sin texto: pause, bicho de
+/// depuracion, jugadores (o flecha de disparo), altavoz, flecha de reinicio,
+/// nube con lluvia, mochila y cara de creeper.
+#[allow(clippy::too_many_arguments)]
+fn ui_icono_mini(
+    out: &mut Vec<f32>,
+    etiqueta: &str,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    color: [f32; 4],
+    width: u32,
+    height: u32,
+) {
+    let s = r * 0.62;
+    let g = (r * 0.12).max(1.4);
+    let bg = [0.05, 0.06, 0.09, 0.92];
+    match etiqueta {
+        "II" => {
+            // Pausa: dos barras redondeadas.
+            let bw = s * 0.36;
+            let bh = s * 1.15;
+            let sep = s * 0.30;
+            ui_rect_redondo(out, cx - sep - bw, cy - bh * 0.5, bw, bh, bw * 0.35, color, width, height);
+            ui_rect_redondo(out, cx + sep, cy - bh * 0.5, bw, bh, bw * 0.35, color, width, height);
+        }
+        "F3" => {
+            // Bicho: cuerpo, cabeza, antenas y patas.
+            ui_disco(out, cx, cy + s * 0.10, s * 0.46, color, width, height);
+            ui_disco(out, cx, cy - s * 0.38, s * 0.28, color, width, height);
+            ui_segmento(out, cx - s * 0.16, cy - s * 0.56, cx - s * 0.34, cy - s * 0.86, g * 0.8, color, width, height);
+            ui_segmento(out, cx + s * 0.16, cy - s * 0.56, cx + s * 0.34, cy - s * 0.86, g * 0.8, color, width, height);
+            for k in [-0.22f32, 0.14, 0.46] {
+                ui_segmento(out, cx - s * 0.34, cy + s * k, cx - s * 0.74, cy + s * (k + 0.16), g * 0.8, color, width, height);
+                ui_segmento(out, cx + s * 0.34, cy + s * k, cx + s * 0.74, cy + s * (k + 0.16), g * 0.8, color, width, height);
+            }
+        }
+        "TAB_FLECHA" => {
+            // Arco con flecha: en supervivencia TAB dispara la flecha.
+            // Cuerda fina entre las puntas, arco grueso a la derecha, asta con
+            // punta y plumas a la izquierda.
+            let (arc_cx, arc_cy) = (cx - s * 0.18, cy);
+            let radio = s * 0.80;
+            let ang = 58.0f32.to_radians();
+            let (tx, ty) = (arc_cx + ang.cos() * radio, arc_cy - ang.sin() * radio);
+            let (bx, by) = (arc_cx + ang.cos() * radio, arc_cy + ang.sin() * radio);
+            // Cuerda.
+            ui_segmento(out, tx, ty, bx, by, (g * 0.62).max(1.0), [color[0], color[1], color[2], color[3] * 0.55], width, height);
+            // Arco del arco (de arriba a abajo, abombado hacia la derecha).
+            let pasos = 12usize;
+            let mut prev = (tx, ty);
+            for i in 1..=pasos {
+                let a = (-58.0 + 116.0 * i as f32 / pasos as f32).to_radians();
+                let p = (arc_cx + a.cos() * radio, arc_cy + a.sin() * radio);
+                ui_segmento(out, prev.0, prev.1, p.0, p.1, (s * 0.22).max(1.6), color, width, height);
+                if i == 1 {
+                    ui_disco(out, prev.0, prev.1, (s * 0.11).max(0.8), color, width, height);
+                }
+                ui_disco(out, p.0, p.1, (s * 0.11).max(0.8), color, width, height);
+                prev = p;
+            }
+            // Asta de la flecha: cruza el arco y apunta a la derecha.
+            ui_segmento(out, cx - s * 0.86, cy, cx + s * 0.52, cy, (s * 0.17).max(1.4), color, width, height);
+            // Punta.
+            ui_tri(
+                out,
+                (cx + s * 0.46, cy - s * 0.38),
+                (cx + s * 0.46, cy + s * 0.38),
+                (cx + s * 1.02, cy),
+                color,
+                width,
+                height,
+            );
+            // Plumas.
+            ui_tri(
+                out,
+                (cx - s * 0.96, cy - s * 0.06),
+                (cx - s * 0.58, cy - s * 0.30),
+                (cx - s * 0.74, cy - s * 0.02),
+                color,
+                width,
+                height,
+            );
+            ui_tri(
+                out,
+                (cx - s * 0.96, cy + s * 0.06),
+                (cx - s * 0.58, cy + s * 0.30),
+                (cx - s * 0.74, cy + s * 0.02),
+                color,
+                width,
+                height,
+            );
+        }
+        "F2" => {
+            // Camara: cuerpo redondeado, visor arriba, lente con aro y flash.
+            let bw = s * 1.56;
+            let bh = s * 1.02;
+            let cuerpo_y = cy - bh * 0.34;
+            ui_rect_redondo(out, cx - s * 0.46, cuerpo_y - s * 0.32, s * 0.62, s * 0.44, s * 0.14, color, width, height);
+            ui_rect_redondo(out, cx - bw * 0.5, cuerpo_y, bw, bh, s * 0.22, color, width, height);
+            let lente_y = cuerpo_y + bh * 0.50;
+            ui_disco(out, cx, lente_y, s * 0.34, bg, width, height);
+            ui_anillo(out, cx, lente_y, s * 0.34, (g * 1.15).max(1.4), color, width, height);
+            ui_disco(out, cx, lente_y, s * 0.14, color, width, height);
+            ui_disco(out, cx + bw * 0.31, cuerpo_y + bh * 0.24, s * 0.085, bg, width, height);
+        }
+        "TAB" => {
+            // Dos siluetas: una delante y otra asomando detras.
+            let lejos = [color[0], color[1], color[2], color[3] * 0.55];
+            ui_disco(out, cx + s * 0.40, cy - s * 0.28, s * 0.24, lejos, width, height);
+            ui_rect_redondo(out, cx + s * 0.12, cy - s * 0.02, s * 0.56, s * 0.44, s * 0.24, lejos, width, height);
+            ui_disco(out, cx - s * 0.18, cy - s * 0.34, s * 0.30, color, width, height);
+            ui_rect_redondo(out, cx - s * 0.66, cy - s * 0.02, s * 0.96, s * 0.52, s * 0.30, color, width, height);
+        }
+        "M" => {
+            // Altavoz con dos ondas.
+            ui_rect_redondo(out, cx - s * 0.78, cy - s * 0.22, s * 0.36, s * 0.44, g * 0.6, color, width, height);
+            ui_tri(
+                out,
+                (cx - s * 0.50, cy - s * 0.22),
+                (cx - s * 0.50, cy + s * 0.22),
+                (cx - s * 0.10, cy + s * 0.56),
+                color,
+                width,
+                height,
+            );
+            ui_tri(
+                out,
+                (cx - s * 0.50, cy - s * 0.22),
+                (cx - s * 0.10, cy - s * 0.56),
+                (cx - s * 0.10, cy + s * 0.56),
+                color,
+                width,
+                height,
+            );
+            ui_arco(out, cx - s * 0.08, cy, s * 0.42, -48.0, 48.0, 6, g, color, width, height);
+            ui_arco(out, cx - s * 0.08, cy, s * 0.78, -44.0, 44.0, 8, g, color, width, height);
+        }
+        "R" => {
+            // Flecha circular de reinicio.
+            ui_arco(out, cx, cy, s * 0.62, -210.0, 54.0, 12, g * 1.15, color, width, height);
+            let a = 54.0f32.to_radians();
+            let (px, py) = (cx + a.cos() * s * 0.62, cy + a.sin() * s * 0.62);
+            let tang = (-a.sin(), a.cos());
+            let rad = (a.cos(), a.sin());
+            let c2 = (px + tang.0 * s * 0.22, py + tang.1 * s * 0.22);
+            let p1 = (c2.0 + rad.0 * s * 0.36 - tang.0 * s * 0.30, c2.1 + rad.1 * s * 0.36 - tang.1 * s * 0.30);
+            let p2 = (c2.0 - rad.0 * s * 0.36 - tang.0 * s * 0.30, c2.1 - rad.1 * s * 0.36 - tang.1 * s * 0.30);
+            ui_tri(out, c2, p1, p2, color, width, height);
+        }
+        "F5" => {
+            // Nube con gotas de lluvia.
+            ui_disco(out, cx - s * 0.30, cy - s * 0.02, s * 0.30, color, width, height);
+            ui_disco(out, cx + s * 0.04, cy - s * 0.24, s * 0.38, color, width, height);
+            ui_disco(out, cx + s * 0.38, cy - s * 0.02, s * 0.28, color, width, height);
+            ui_rect_redondo(out, cx - s * 0.52, cy - s * 0.04, s * 1.08, s * 0.30, s * 0.15, color, width, height);
+            for ox in [-0.32f32, 0.02, 0.36] {
+                ui_segmento(
+                    out,
+                    cx + s * ox,
+                    cy + s * 0.36,
+                    cx + s * (ox - 0.16),
+                    cy + s * 0.74,
+                    g * 0.9,
+                    color,
+                    width,
+                    height,
+                );
+            }
+        }
+        "B" => {
+            // Mochila: cuerpo, solapa, asa y hebilla.
+            ui_arco(out, cx, cy - s * 0.42, s * 0.26, 180.0, 360.0, 6, g, color, width, height);
+            ui_rect_redondo(out, cx - s * 0.56, cy - s * 0.42, s * 1.12, s * 1.16, s * 0.24, color, width, height);
+            ui_rect_redondo(out, cx - s * 0.62, cy - s * 0.48, s * 1.24, s * 0.46, s * 0.22, color, width, height);
+            ui_rect_redondo(out, cx - s * 0.62, cy - s * 0.14, s * 1.24, s * 0.12, 0.0, bg, width, height);
+            ui_rect_redondo(out, cx - s * 0.12, cy - s * 0.16, s * 0.24, s * 0.30, g * 0.4, bg, width, height);
+        }
+        "G" => {
+            // Cara de creeper: cuadro con ojos y boca recortados.
+            ui_rect_redondo(out, cx - s * 0.66, cy - s * 0.66, s * 1.32, s * 1.32, s * 0.12, color, width, height);
+            ui_rect_redondo(out, cx - s * 0.44, cy - s * 0.34, s * 0.28, s * 0.28, 0.0, bg, width, height);
+            ui_rect_redondo(out, cx + s * 0.16, cy - s * 0.34, s * 0.28, s * 0.28, 0.0, bg, width, height);
+            ui_rect_redondo(out, cx - s * 0.16, cy - s * 0.06, s * 0.32, s * 0.36, 0.0, bg, width, height);
+            ui_rect_redondo(out, cx - s * 0.48, cy + s * 0.26, s * 0.32, s * 0.30, 0.0, bg, width, height);
+            ui_rect_redondo(out, cx + s * 0.16, cy + s * 0.26, s * 0.32, s * 0.30, 0.0, bg, width, height);
+        }
+        _ => {
+            // Texto de reserva para teclas futuras.
+            let esc = (r / 26.0).max(0.7);
+            let ancho = (etiqueta.chars().count() as f32 * 6.0 - 1.0) * esc;
+            ui_texto_color(
+                out,
+                etiqueta,
+                width,
+                height,
+                cx - ancho * 0.5,
+                cy - 3.5 * esc,
+                esc,
+                color,
+            );
+        }
+    }
+}
+
 fn tactil_quads(out: &mut Vec<f32>, t: &Tactil, width: u32, height: u32) {
     let g = t.geom;
-    // Stick: base oscura, aro claro y pomo que sigue al dedo (como mucho un 65%
-    // del radio, para que no se salga del aro).
-    ui_disco(out, g.stick.0, g.stick.1, g.stick_r, [0.04, 0.05, 0.07, 0.32], width, height);
-    ui_anillo(out, g.stick.0, g.stick.1, g.stick_r, (g.stick_r * 0.07).max(2.0), [1.0, 1.0, 1.0, 0.32], width, height);
+    // Paleta de los controles: vidrio oscuro con borde claro. El pulsado sube
+    // el azul y el brillo, como los botones de Bedrock, pero con formas propias.
+    const FONDO: [f32; 4] = [0.030, 0.040, 0.060, 0.36];
+    const BORDE: [f32; 4] = [1.0, 1.0, 1.0, 0.30];
+    const PULSADO: [f32; 4] = [0.30, 0.58, 0.98, 0.62];
+    const BORDE_PULSADO: [f32; 4] = [1.0, 1.0, 1.0, 0.62];
+    const SOMBRA: [f32; 4] = [0.0, 0.0, 0.0, 0.22];
+    const TINTA: [f32; 4] = [1.0, 1.0, 1.0, 0.92];
+
+    // --- Stick: base circular, aro, cuatro puntas y pomo con sombra ---
+    ui_disco(out, g.stick.0 + 2.0, g.stick.1 + 4.0, g.stick_r, SOMBRA, width, height);
+    ui_disco(out, g.stick.0, g.stick.1, g.stick_r, FONDO, width, height);
+    // Aro exterior y aro interior tenue: dos cerculos concentricos.
+    ui_anillo(out, g.stick.0, g.stick.1, g.stick_r, (g.stick_r * 0.060).max(2.0), BORDE, width, height);
+    ui_anillo(
+        out,
+        g.stick.0,
+        g.stick.1,
+        g.stick_r * 0.80,
+        (g.stick_r * 0.022).max(1.2),
+        [1.0, 1.0, 1.0, 0.10],
+        width,
+        height,
+    );
+    // Cuatro puntas de direccion (chevrones rellenos hacia fuera).
+    for k in 0..4 {
+        let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::FRAC_PI_2;
+        let (s, c) = a.sin_cos();
+        let (tx, ty) = (g.stick.0 + c * g.stick_r * 0.86, g.stick.1 + s * g.stick_r * 0.86);
+        let (mx, my) = (g.stick.0 + c * g.stick_r * 0.68, g.stick.1 + s * g.stick_r * 0.68);
+        let ancho = g.stick_r * 0.095;
+        let (px, py) = (c * ancho, s * ancho);
+        let (wx, wy) = (s * ancho * 1.05, -c * ancho * 1.05);
+        ui_tri(
+            out,
+            (tx, ty),
+            (mx + wx - px, my + wy - py),
+            (mx - wx - px, my - wy - py),
+            [1.0, 1.0, 1.0, 0.34],
+            width,
+            height,
+        );
+    }
     // Sin dedo el pomo se queda en el centro; con dedo, se separa como mucho un
-    // 65% del radio para que no se salga del aro.
+    // 62% del radio para que no se salga del aro.
     let (mut kx, mut ky) = if t.stick_activo {
         (t.knob.0 - g.stick.0, t.knob.1 - g.stick.1)
     } else {
         (0.0, 0.0)
     };
     let d = (kx * kx + ky * ky).sqrt();
-    let tope = g.stick_r * 0.65;
+    let tope = g.stick_r * 0.62;
     if d > tope {
         kx *= tope / d;
         ky *= tope / d;
     }
+    let kr = g.stick_r * 0.37;
     let pomo = if t.stick_activo {
-        [0.96, 0.96, 0.98, 0.70]
+        [0.97, 0.98, 1.0, 0.82]
     } else {
-        [0.86, 0.86, 0.90, 0.45]
+        [0.88, 0.90, 0.94, 0.50]
     };
-    ui_disco(out, g.stick.0 + kx, g.stick.1 + ky, g.stick_r * 0.36, pomo, width, height);
+    ui_disco(out, g.stick.0 + kx + 1.5, g.stick.1 + ky + 3.5, kr, SOMBRA, width, height);
+    ui_disco(out, g.stick.0 + kx, g.stick.1 + ky, kr, pomo, width, height);
     ui_anillo(
         out,
         g.stick.0 + kx,
         g.stick.1 + ky,
-        g.stick_r * 0.36,
-        (g.stick_r * 0.06).max(1.5),
-        [0.1, 0.1, 0.12, 0.55],
+        kr,
+        (g.stick_r * 0.045).max(1.5),
+        [0.06, 0.07, 0.10, if t.stick_activo { 0.62 } else { 0.45 }],
         width,
         height,
     );
-    // Botones de accion, con el nombre encima porque no hay iconos del jar que
-    // signifiquen picar o poner.
-    let mut boton = |c: (f32, f32), pulsado: bool, texto: &str| {
-        let fondo = if pulsado {
-            [0.36, 0.56, 1.0, 0.70]
+    // Punto central y brillo interior del pomo.
+    ui_disco(
+        out,
+        g.stick.0 + kx,
+        g.stick.1 + ky,
+        kr * 0.20,
+        [0.08, 0.09, 0.13, if t.stick_activo { 0.42 } else { 0.26 }],
+        width,
+        height,
+    );
+    ui_disco(
+        out,
+        g.stick.0 + kx - kr * 0.28,
+        g.stick.1 + ky - kr * 0.32,
+        kr * 0.16,
+        [1.0, 1.0, 1.0, 0.40],
+        width,
+        height,
+    );
+
+    // --- Botones de accion: cuadrados redondeados con icono centrado ---
+    let mut boton = |c: (f32, f32), pulsado: bool, texto: &str, icono: u8| {
+        let r = g.boton_r;
+        let lado = r * 1.8;
+        let esq = r * 0.52;
+        let (f, b) = if pulsado {
+            (PULSADO, BORDE_PULSADO)
         } else {
-            [0.05, 0.06, 0.09, 0.42]
+            (FONDO, BORDE)
         };
-        ui_disco(out, c.0, c.1, g.boton_r, fondo, width, height);
-        ui_anillo(out, c.0, c.1, g.boton_r, (g.boton_r * 0.08).max(2.0), [1.0, 1.0, 1.0, 0.40], width, height);
-        let esc = (g.boton_r / 20.0).max(1.0);
+        ui_rect_redondo(
+            out,
+            c.0 - lado * 0.5 + 2.0,
+            c.1 - lado * 0.5 + 4.0,
+            lado,
+            lado,
+            esq,
+            SOMBRA,
+            width,
+            height,
+        );
+        ui_rect_redondo(out, c.0 - lado * 0.5, c.1 - lado * 0.5, lado, lado, esq, b, width, height);
+        ui_rect_redondo(
+            out,
+            c.0 - lado * 0.5 + 2.0,
+            c.1 - lado * 0.5 + 2.0,
+            lado - 4.0,
+            lado - 4.0,
+            (esq - 1.6).max(1.0),
+            f,
+            width,
+            height,
+        );
+        let s = r * 0.98;
+        let (gx, gy) = (c.0, c.1 - r * 0.16);
+        let grosor = (s * 0.16).max(2.0);
+        match icono {
+            // Pico: mango de madera de abajo-izquierda a arriba-derecha y
+            // cabeza de acero en media luna, con el centro grueso donde entra
+            // el mango y las puntas afinadas.
+            0 => {
+                // Todo en TINTA: con la paleta en blanco el pico va entero en
+                // blanco, sin mango de madera de color.
+                let madera = TINTA;
+                let ang = -50.0f32.to_radians();
+                let (ux, uy) = (ang.cos(), ang.sin());
+                let centro = (gx - s * 0.08, gy + s * 0.14);
+                let radio = s * 0.56;
+                let tope = (centro.0 + ux * radio, centro.1 + uy * radio);
+                let base = (tope.0 - ux * s * 1.04, tope.1 - uy * s * 1.04);
+                let grosor_mango = (s * 0.115).max(2.0);
+                ui_segmento(
+                    out,
+                    base.0,
+                    base.1,
+                    tope.0,
+                    tope.1,
+                    grosor_mango,
+                    madera,
+                    width,
+                    height,
+                );
+                ui_disco(out, base.0, base.1, grosor_mango * 0.5, madera, width, height);
+                let pasos = 10usize;
+                let (a0, a1) = (-114.0f32, 18.0f32);
+                let mut prev = (0.0f32, 0.0f32);
+                for i in 0..=pasos {
+                    let t = i as f32 / pasos as f32;
+                    let a = (a0 + (a1 - a0) * t).to_radians();
+                    let pt = (centro.0 + a.cos() * radio, centro.1 + a.sin() * radio);
+                    let g = (s * 0.155 * (0.52 + 0.48 * (std::f32::consts::PI * t).sin())).max(1.8);
+                    if i > 0 {
+                        ui_segmento(out, prev.0, prev.1, pt.0, pt.1, g, TINTA, width, height);
+                    }
+                    ui_disco(out, pt.0, pt.1, g * 0.5, TINTA, width, height);
+                    prev = pt;
+                }
+            }
+            // Cubo isometrico: tapa clara, cara izquierda media y derecha oscura.
+            1 => {
+                let cxp = gx;
+                let cyp = gy + s * 0.02;
+                let rad = s * 0.56;
+                let top = (cxp, cyp - rad);
+                let ur = (cxp + rad * 0.88, cyp - rad * 0.46);
+                let dr = (cxp + rad * 0.88, cyp + rad * 0.46);
+                let bot = (cxp, cyp + rad);
+                let dl = (cxp - rad * 0.88, cyp + rad * 0.46);
+                let ul = (cxp - rad * 0.88, cyp - rad * 0.46);
+                let center = (cxp, cyp);
+                ui_tri(out, top, ur, center, [1.0, 1.0, 1.0, 0.95], width, height);
+                ui_tri(out, top, center, ul, [1.0, 1.0, 1.0, 0.80], width, height);
+                ui_tri(out, ul, center, bot, [1.0, 1.0, 1.0, 0.42], width, height);
+                ui_tri(out, center, dr, bot, [1.0, 1.0, 1.0, 0.58], width, height);
+                ui_tri(out, ur, dr, center, [1.0, 1.0, 1.0, 0.72], width, height);
+                let arista = (s * 0.075).max(1.2);
+                for (a, b) in [
+                    (top, ur),
+                    (ur, dr),
+                    (dr, bot),
+                    (bot, dl),
+                    (dl, ul),
+                    (ul, top),
+                    (top, center),
+                    (center, bot),
+                    (center, ul),
+                    (center, ur),
+                ] {
+                    ui_segmento(out, a.0, a.1, b.0, b.1, arista, TINTA, width, height);
+                }
+            }
+            // Salto: doble chevron hacia arriba con puntas redondeadas.
+            _ => {
+                let mut chevron = |y0: f32| {
+                    let a = (gx - s * 0.44, gy + y0 + s * 0.30);
+                    let b = (gx, gy + y0 - s * 0.10);
+                    let c = (gx + s * 0.44, gy + y0 + s * 0.30);
+                    ui_segmento(out, a.0, a.1, b.0, b.1, grosor, TINTA, width, height);
+                    ui_segmento(out, b.0, b.1, c.0, c.1, grosor, TINTA, width, height);
+                    ui_disco(out, b.0, b.1, grosor * 0.5, TINTA, width, height);
+                    ui_disco(out, a.0, a.1, grosor * 0.5, TINTA, width, height);
+                    ui_disco(out, c.0, c.1, grosor * 0.5, TINTA, width, height);
+                };
+                chevron(-s * 0.14);
+                chevron(s * 0.20);
+            }
+        }
+        // Etiqueta pequena bajo el icono: el icono se entiende, el texto lo
+        // confirma (y sirve de ayuda a quien juega por primera vez).
+        let esc = (r / 34.0).max(1.0);
         let ancho = (texto.chars().count() as f32 * 6.0 - 1.0) * esc;
         ui_texto_color(
             out,
@@ -1234,36 +1879,39 @@ fn tactil_quads(out: &mut Vec<f32>, t: &Tactil, width: u32, height: u32) {
             width,
             height,
             c.0 - ancho * 0.5,
-            c.1 - 3.5 * esc,
+            c.1 + r * 0.46,
             esc,
-            [1.0, 1.0, 1.0, 0.92],
+            [1.0, 1.0, 1.0, 0.88],
         );
     };
-    boton(g.salto, t.salto, "JUMP");
+    boton(g.salto, t.salto, "JUMP", 2);
     if t.acciones {
-        boton(g.romper, t.romper, "MINE");
-        boton(g.colocar, t.colocar, "PLACE");
+        boton(g.romper, t.romper, "MINE", 0);
+        boton(g.colocar, t.colocar, "PLACE", 1);
     }
-    // Teclas extra (F3, G, TAB...): fila de arriba a la derecha, mas pequena
-    // que los botones de accion para no tapar el HUD.
+    // Teclas extra (F3, G, TAB...): pastillas arriba a la derecha, mas
+    // discretas que los botones de accion para no tapar el HUD. Llevan un
+    // icono centrado en vez de la etiqueta.
     for (c, etiqueta) in teclas_geometria(width as f32, height as f32, t.teclas.len())
         .into_iter()
         .zip(t.teclas.iter())
     {
-        ui_disco(out, c.0, c.1, c.2, [0.05, 0.06, 0.09, 0.45], width, height);
-        ui_anillo(out, c.0, c.1, c.2, (c.2 * 0.10).max(1.5), [1.0, 1.0, 1.0, 0.35], width, height);
-        let esc = (c.2 / 18.0).max(0.7);
-        let ancho = (etiqueta.chars().count() as f32 * 6.0 - 1.0) * esc;
-        ui_texto_color(
+        let (w, h) = (c.2 * 2.0, c.2 * 1.72);
+        let esq = c.2 * 0.55;
+        ui_rect_redondo(out, c.0 - w * 0.5 + 1.5, c.1 - h * 0.5 + 3.0, w, h, esq, SOMBRA, width, height);
+        ui_rect_redondo(out, c.0 - w * 0.5, c.1 - h * 0.5, w, h, esq, BORDE, width, height);
+        ui_rect_redondo(
             out,
-            etiqueta,
+            c.0 - w * 0.5 + 2.0,
+            c.1 - h * 0.5 + 2.0,
+            w - 4.0,
+            h - 4.0,
+            (esq - 1.4).max(1.0),
+            [0.05, 0.06, 0.09, 0.46],
             width,
             height,
-            c.0 - ancho * 0.5,
-            c.1 - 3.5 * esc,
-            esc,
-            [1.0, 1.0, 1.0, 0.90],
         );
+        ui_icono_mini(out, etiqueta, c.0, c.1, c.2, TINTA, width, height);
     }
 }
 
@@ -1658,9 +2306,10 @@ fn cruz_quads_px(width: u32, height: u32, largo: f32) -> Vec<f32> {
 
 // Cubo del bloque elegido, como en RubyDung.drawGui: en la ortografica de 240 de
 // alto (esquina superior derecha), girado 30 y 45 grados y espejado en x e y.
-// Cada cara se emite con los dos sentidos de vertices porque el espejo cambia la
-// orientacion y el pipeline de terreno descarta las caras traseras; con la
-// profundidad por delante, el sentido que no toca queda tapado.
+// Cada cara visible se emite en los dos sentidos porque el espejo cambia la
+// orientacion y el pipeline descarta las caras traseras. Las caras que miran
+// hacia atras no se emiten: el pipeline del HUD compara con `Always`, asi que
+// una cara trasera taparia a la que esta delante (el fallo de los iconos).
 const HUD_VERTS: usize = 6 * 12;
 
 fn hud_proyecta_en(p: [f32; 3], sw: f32, sh: f32, tx: f32, ty: f32, escala: f32) -> [f32; 3] {
@@ -1769,8 +2418,9 @@ fn hud_cubo_vertices(id: u8, width: u32, height: u32) -> Vec<Vertex> {
 
 // (factor de luz, cara, 4 vertices: x, y, z, u01, v01) tal cual los manda
 // Tile.renderFace para el bloque en (x=-2, y=0, z=0), el que pinta el drawGui.
+// Los factores salen de Tile.a(c2): 0.5 abajo, 1.0 arriba, 0.8 en z y 0.6 en x.
 const CARAS_CUBO: [(f32, usize, [[f32; 5]; 4]); 6] = [
-    (1.0, 0, [[-2.0, 0.0, 1.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 1.0, 0.0], [-1.0, 0.0, 1.0, 1.0, 1.0]]),
+    (0.5, 0, [[-2.0, 0.0, 1.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 1.0, 0.0], [-1.0, 0.0, 1.0, 1.0, 1.0]]),
     (1.0, 1, [[-1.0, 1.0, 1.0, 1.0, 1.0], [-1.0, 1.0, 0.0, 1.0, 0.0], [-2.0, 1.0, 0.0, 0.0, 0.0], [-2.0, 1.0, 1.0, 0.0, 1.0]]),
     (0.8, 2, [[-2.0, 1.0, 0.0, 1.0, 0.0], [-1.0, 1.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 1.0, 1.0]]),
     (0.8, 3, [[-2.0, 1.0, 1.0, 0.0, 0.0], [-2.0, 0.0, 1.0, 0.0, 1.0], [-1.0, 0.0, 1.0, 1.0, 1.0], [-1.0, 1.0, 1.0, 1.0, 0.0]]),
@@ -1799,6 +2449,14 @@ fn proyeccion_160052(p: [f32; 3], sw: f32, sh: f32) -> [f32; 3] {
     [2.0 * x / sw - 1.0, 1.0 - 2.0 * y / sh, 0.5 + z * 48.0 * 0.004]
 }
 
+/// La losa de media altura (id 44) usa y 0..0.5, como p.class; la textura se
+/// estira igual que en Tile.renderFace porque la UV no cambia.
+fn hud_ajusta_losa(id: u8, v: &mut [f32; 5]) {
+    if id == crate::legacy::tiles::LOSA_MITAD && v[1] > 0.5 {
+        v[1] = 0.5;
+    }
+}
+
 fn hud_cubo_160052(id: u8, width: u32, height: u32) -> Vec<Vertex> {
     let (sw, sh) = (width as f32, height as f32);
     let duv = 0.0624375f32;
@@ -1809,9 +2467,17 @@ fn hud_cubo_160052(id: u8, width: u32, height: u32) -> Vec<Vertex> {
         let v0 = (tex / 16) as f32 / 16.0;
         let mut p = [[0.0f32; 3]; 4];
         let mut uv = [[0.0f32; 2]; 4];
+        let mut suma_z = 0.0f32;
         for (i, v) in vs.iter().enumerate() {
-            p[i] = proyeccion_160052([v[0], v[1], v[2]], sw, sh);
-            uv[i] = [u0 + v[3] * duv, v0 + v[4] * duv];
+            let mut vv = *v;
+            hud_ajusta_losa(id, &mut vv);
+            p[i] = proyeccion_160052([vv[0], vv[1], vv[2]], sw, sh);
+            suma_z += p[i][2];
+            uv[i] = [u0 + vv[3] * duv, v0 + vv[4] * duv];
+        }
+        // Centro del cubo en z=0.5 de clip; solo se pinta lo que mira a camara.
+        if suma_z * 0.25 <= 0.5 + 1e-4 {
+            continue;
         }
         for e in [0usize, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2] {
             out.push(Vertex {
@@ -1942,8 +2608,11 @@ fn hud_cubo_vertices_en(
         let v0 = (tex / 16) as f32 / 16.0;
         let mut p = [[0.0f32; 3]; 4];
         let mut uv = [[0.0f32; 2]; 4];
+        let mut suma_z = 0.0f32;
         for (i, v) in vs.iter().enumerate() {
-            let mut q = hud_proyecta_en([v[0], v[1], v[2]], sw, sh, tx, ty, escala);
+            let mut vv = *v;
+            hud_ajusta_losa(id, &mut vv);
+            let mut q = hud_proyecta_en([vv[0], vv[1], vv[2]], sw, sh, tx, ty, escala);
             // El pop de Hud.a va en espacio de GUI: translate(10, f4+10),
             // scale(f5, f6, 1) y translate(-10, -10) alrededor del icono.
             if let Some((sx, sy, dy)) = pop {
@@ -1955,7 +2624,12 @@ fn hud_cubo_vertices_en(
                 q[1] = 1.0 - 2.0 * py / sh;
             }
             p[i] = q;
-            uv[i] = [u0 + v[3] * duv, v0 + v[4] * duv];
+            suma_z += q[2];
+            uv[i] = [u0 + vv[3] * duv, v0 + vv[4] * duv];
+        }
+        // Centro del cubo en z=0.5 de clip; solo se pinta lo que mira a camara.
+        if suma_z * 0.25 <= 0.5 + 1e-4 {
+            continue;
         }
         for e in [0usize, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2] {
             out.push(Vertex { pos: p[e], uv: uv[e], shade: *factor });
@@ -2140,7 +2814,7 @@ fn hud_icono_barra_025(
     // con la cadena del jar el centro del cubo cae en el ancla (1.5, -0.5,
     // -0.5), que es lo que deja el icono centrado en su casilla.
     let caras: [(f32, usize, [[f32; 5]; 4]); 6] = [
-        (1.0, 0, [[-2.0, 0.0, 1.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 1.0, 0.0], [-1.0, 0.0, 1.0, 1.0, 1.0]]),
+        (0.5, 0, [[-2.0, 0.0, 1.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 1.0, 0.0], [-1.0, 0.0, 1.0, 1.0, 1.0]]),
         (1.0, 1, [[-1.0, 1.0, 1.0, 1.0, 1.0], [-1.0, 1.0, 0.0, 1.0, 0.0], [-2.0, 1.0, 0.0, 0.0, 0.0], [-2.0, 1.0, 1.0, 0.0, 1.0]]),
         (0.8, 2, [[-2.0, 1.0, 0.0, 1.0, 0.0], [-1.0, 1.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0, 1.0], [-2.0, 0.0, 0.0, 1.0, 1.0]]),
         (0.8, 3, [[-2.0, 1.0, 1.0, 0.0, 0.0], [-2.0, 0.0, 1.0, 0.0, 1.0], [-1.0, 0.0, 1.0, 1.0, 1.0], [-1.0, 1.0, 1.0, 1.0, 0.0]]),
@@ -2156,11 +2830,14 @@ fn hud_icono_barra_025(
         let v0 = (tex / 16) as f32 / 16.0;
         let mut p = [[0.0f32; 3]; 4];
         let mut uv = [[0.0f32; 2]; 4];
+        let mut suma_gz = 0.0f32;
         for (i, v) in vs.iter().enumerate() {
+            let mut vv = *v;
+            hud_ajusta_losa(id, &mut vv);
             // scale(-1,-1,-1) + translate(-1.5, 0.5, 0.5)
-            let mut x = -v[0] - 1.5;
-            let mut y = -v[1] + 0.5;
-            let mut z = -v[2] + 0.5;
+            let mut x = -vv[0] - 1.5;
+            let mut y = -vv[1] + 0.5;
+            let mut z = -vv[2] + 0.5;
             // rotate(45, Y)
             let (nx, nz) = (x * c45 + z * s45, -x * s45 + z * c45);
             x = nx;
@@ -2173,6 +2850,7 @@ fn hud_icono_barra_025(
             let mut gx = tx + (x + 1.0) * 10.0;
             let mut gy = ty + (y + 0.5) * 10.0;
             let gz = z * 10.0;
+            suma_gz += gz;
             if let Some((sx, sy, dy)) = pop {
                 gx = (gx - tx - 10.0) * sx + tx + 10.0;
                 gy = (gy - ty - 10.0) * sy + ty + 10.0 + dy;
@@ -2182,7 +2860,11 @@ fn hud_icono_barra_025(
                 1.0 - 2.0 * gy / sh,
                 0.5 + gz * 0.01,
             ];
-            uv[i] = [u0 + v[3] * duv, v0 + v[4] * duv];
+            uv[i] = [u0 + vv[3] * duv, v0 + vv[4] * duv];
+        }
+        // Centro del cubo en gz=0; solo se pinta lo que mira a camara.
+        if suma_gz * 0.25 <= 1e-4 {
+            continue;
         }
         for e in [0usize, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2] {
             out.push(Vertex { pos: p[e], uv: uv[e], shade: *factor });
@@ -2339,6 +3021,13 @@ pub struct Renderer {
     pub queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
     pub pipeline: wgpu::RenderPipeline,
+    /// Malla opaca del terreno (sin alpha-test ni discard): deja que la GPU
+    /// descarte los pixeles tapados antes de muestrear el atlas.
+    pub pipeline_opaco: wgpu::RenderPipeline,
+    /// Cubos del HUD (barra rapida de las Classic). Mismo shader que el mundo
+    /// pero sin test de profundidad: el HUD ya no tiene un pase propio donde
+    /// limpiar la z.
+    pub hud_cube_pipeline: wgpu::RenderPipeline,
     pub liquid_pipeline: wgpu::RenderPipeline,
     pub bind_group: wgpu::BindGroup,
     /// 0.24/0.25: roca y agua del borde con textura 16x16 y sampler Repeat.
@@ -2349,6 +3038,10 @@ pub struct Renderer {
     pub depth_tex: wgpu::Texture,
     pub depth_view: wgpu::TextureView,
     pub chunks: Vec<Option<Chunk>>,
+    /// Caras con alpha-test (hojas, arbusto, plantas), en su propia malla para
+    /// el pase opaco siga sin discard.
+    pub chunks_recorte: Vec<Option<Chunk>>,
+    pub chunks_recorte_fog: Vec<Option<Chunk>>,
     /// Columnas de chunks del mundo y su altura, para descartar los que quedan
     /// fuera de la vista sin recorrer sus vertices.
     chunk_nx: usize,
@@ -2675,6 +3368,14 @@ impl Renderer {
             label: Some("shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER_WGSL.into()),
         });
+        let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terrain shader"),
+            source: wgpu::ShaderSource::Wgsl(TERRAIN_SHADER_WGSL.into()),
+        });
+        let terrain_opaco_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terrain opaco shader"),
+            source: wgpu::ShaderSource::Wgsl(TERRAIN_OPACO_SHADER_WGSL.into()),
+        });
 
         // El atlas puede ser el de otra version (familia B tiene 6 tiles distintos):
         // RD_ATLAS_VERSION elige de que jar se saca, por defecto rd-132211.
@@ -2791,14 +3492,22 @@ impl Renderer {
         // Los bloques de 0.0.19a y 0.0.20a (esponja, cristal, oro, telas,
         // flores y setas) estan en el terrain.png del jar, asi que se usan tal
         // cual. Lo unico que no vive ahi es la flecha: 0.24/0.25 la traen en
-        // item/arrows.png y se copia al atlas desde el jar.
+        // item/arrows.png y se copia al atlas desde el jar. 0.28-0.30 tambien
+        // la llevan, pero el esqueleto dispara igual en creativo: sin esto la
+        // flecha de 0.30-c se dibujaba invisible.
         if matches!(
             version_atlas.as_str(),
             "0.24_SURVIVAL_TEST"
                 | "0.25_SURVIVAL_TEST"
                 | "0.26_SURVIVAL_TEST"
                 | "0.27_SURVIVAL_TEST"
+                | "0.28_01"
+                | "0.29"
+                | "0.29_01"
+                | "0.29_02"
+                | "0.30-c"
                 | "0.30-s"
+                | "0.30_01c"
         ) {
             let flechas = std::env::var("RD_ARROWS").ok()
                 .and_then(|r| cargar_atlas_de_ruta(&r))
@@ -2925,8 +3634,51 @@ impl Renderer {
             bind_group_layouts: &[&bind_group_layout],
             push_constant_ranges: &[],
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("pipeline"),
+        let crear_pipeline_terreno = |modulo: &wgpu::ShaderModule, etiqueta: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(etiqueta),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: modulo,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Vertex::layout()],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: modulo,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Greater,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let pipeline = crear_pipeline_terreno(&terrain_shader, "pipeline");
+        let pipeline_opaco = crear_pipeline_terreno(&terrain_opaco_shader, "pipeline opaco");
+        // HUD en el mismo pase que el mundo: los cubos del HUD no pueden usar
+        // el pipeline del terreno (compara con `Greater` y la z del mundo ya
+        // esta escrita), asi que llevan su copia con `Always`.
+        let hud_cube_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hud cube pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -2952,8 +3704,8 @@ impl Renderer {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Greater,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -3096,7 +3848,9 @@ impl Renderer {
 
         // Nubes de 0.0.14a: un plano a Level.depth+2 con clouds.png del jar.
         // La 0.0.14a base las introdujo; _08 solo anadio sombras en agua/lava.
-        let cloud_bg = cargar_png_del_jar(atlas_source, "clouds.png").map(|(w, h, rgba)| {
+        let cloud_bg = cargar_png_del_jar(atlas_source, "clouds.png")
+            .or_else(|| Some(generate_nubes_png()))
+            .map(|(w, h, rgba)| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("clouds"),
                 size: wgpu::Extent3d {
@@ -3452,10 +4206,24 @@ impl Renderer {
                 ],
             })
         };
-        let (rain_bg, part_alpha_bg, part_alpha_fog_bg) =
-            if matches!(version_atlas.as_str(), "0.26_SURVIVAL_TEST" | "0.27_SURVIVAL_TEST") {
-                let lluvia = cargar_png_del_jar(atlas_source, "rain.png");
-                let particulas = cargar_png_del_jar(atlas_source, "particles.png");
+        // Todos los jars desde 0.27 traen particles.png y rain.png: la TNT de
+        // 0.30-s suelta SmokeParticle y sin esta textura el humo sale invisible.
+        let (rain_bg, part_alpha_bg, part_alpha_fog_bg) = if matches!(
+            version_atlas.as_str(),
+            "0.26_SURVIVAL_TEST"
+                | "0.27_SURVIVAL_TEST"
+                | "0.28_01"
+                | "0.29"
+                | "0.29_01"
+                | "0.29_02"
+                | "0.30-c"
+                | "0.30-s"
+                | "0.30_01c"
+        ) {
+                let lluvia = cargar_png_del_jar(atlas_source, "rain.png")
+                    .or_else(|| Some(generate_lluvia_png()));
+                let particulas = cargar_png_del_jar(atlas_source, "particles.png")
+                    .or_else(|| Some(generate_particulas_png()));
                 (
                     lluvia.as_ref().map(|(w, h, px)| {
                         crear_bg_textura(&uniform_buf, &sampler_rep, *w, *h, px, "rain bg")
@@ -3688,9 +4456,10 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
-        // Rotura: el jar pone glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR), es decir
-        // dst*src + src*src sobre el color ya dibujado: el bloque se oscurece y
-        // las grietas quedan mas marcadas.
+        // Rotura: el jar pone glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR), que en
+        // wgpu es src_factor Dst y dst_factor Src: resultado 2*src*dst. Con las
+        // grietas grises (tiles 240-249) el bloque queda igual y solo se marcan
+        // los pixeles oscuros; con Src+Src todo el bloque se oscurecia.
         let crack_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("crack pipeline"),
             layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -3712,8 +4481,8 @@ impl Renderer {
                     format,
                     blend: Some(wgpu::BlendState {
                         color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Src,
-                            dst_factor: wgpu::BlendFactor::Dst,
+                            src_factor: wgpu::BlendFactor::Dst,
+                            dst_factor: wgpu::BlendFactor::Src,
                             operation: wgpu::BlendOperation::Add,
                         },
                         // El alfa del destino se conserva.
@@ -4060,7 +4829,11 @@ impl Renderer {
         // La fuente sale del jar de la version que se esta jugando.
         let fuente = cargar_gif_del_jar(&version_atlas, "/default.gif")
             .or_else(|| cargar_gif_del_jar(&version_atlas, "default.gif"))
-            .or_else(|| cargar_gif_del_jar("c0.0.11a", "default.gif"));
+            .or_else(|| cargar_gif_del_jar("c0.0.11a", "default.gif"))
+            .or_else(|| {
+                let (w, h, rgba) = generate_fuente();
+                Some(Gif { width: w, height: h, rgba })
+            });
         let hud_fuente = fuente.as_ref().map(|g| {
             (fuente_anchos(&g.rgba, g.width, g.height), g.width as f32, g.height as f32)
         });
@@ -4111,8 +4884,10 @@ impl Renderer {
         // 0.24/0.25: barra rapida, corazones y cruz salen de los PNG del jar.
         // 0.19a-0.23a guardan el mismo gui.png en la raiz del jar.
         let hud_gui_img = cargar_png_del_jar(&version_atlas, "gui/gui.png")
-            .or_else(|| cargar_png_del_jar(&version_atlas, "gui.png"));
-        let hud_icons_img = cargar_png_del_jar(&version_atlas, "gui/icons.png");
+            .or_else(|| cargar_png_del_jar(&version_atlas, "gui.png"))
+            .or_else(|| Some(generate_gui_png()));
+        let hud_icons_img = cargar_png_del_jar(&version_atlas, "gui/icons.png")
+            .or_else(|| Some(generate_icons_png()));
         let hud_gui_tam = hud_gui_img
             .as_ref()
             .map(|(w, h, _)| [*w as f32, *h as f32])
@@ -4374,6 +5149,8 @@ impl Renderer {
             queue,
             config,
             pipeline,
+            pipeline_opaco,
+            hud_cube_pipeline,
             liquid_pipeline,
             bind_group,
             borde_bg,
@@ -4382,6 +5159,8 @@ impl Renderer {
             depth_tex,
             depth_view,
             chunks: Vec::new(),
+            chunks_recorte: Vec::new(),
+            chunks_recorte_fog: Vec::new(),
             chunk_nx: 1,
             chunk_fondo: 64,
             cull: std::env::var_os("RD_SIN_CULL").is_none(),
@@ -4669,6 +5448,8 @@ impl Renderer {
         &mut self,
         capa0: Vec<(Vec<Vertex>, Vec<u32>)>,
         capa1: Vec<(Vec<Vertex>, Vec<u32>)>,
+        recorte0: Vec<(Vec<Vertex>, Vec<u32>)>,
+        recorte1: Vec<(Vec<Vertex>, Vec<u32>)>,
         nx: usize,
         fondo: usize,
     ) {
@@ -4684,8 +5465,18 @@ impl Renderer {
             .iter()
             .map(|(v, i)| self.chunk_opcional(v, i))
             .collect();
+        let r0: Vec<Option<Chunk>> = recorte0
+            .iter()
+            .map(|(v, i)| self.chunk_opcional(v, i))
+            .collect();
+        let r1: Vec<Option<Chunk>> = recorte1
+            .iter()
+            .map(|(v, i)| self.chunk_opcional(v, i))
+            .collect();
         self.chunks = a;
         self.chunks_fog = b;
+        self.chunks_recorte = r0;
+        self.chunks_recorte_fog = r1;
     }
 
     // Sustituye las dos capas de un unico chunk sin re-subir el mundo entero.
@@ -4694,14 +5485,20 @@ impl Renderer {
         k: usize,
         capa0: (Vec<Vertex>, Vec<u32>),
         capa1: (Vec<Vertex>, Vec<u32>),
+        recorte0: (Vec<Vertex>, Vec<u32>),
+        recorte1: (Vec<Vertex>, Vec<u32>),
     ) {
         if k >= self.chunks.len() || k >= self.chunks_fog.len() {
             return;
         }
-        let c0 = self.chunk_opcional(&capa0.0, &capa0.1);
-        let c1 = self.chunk_opcional(&capa1.0, &capa1.1);
-        self.chunks[k] = c0;
-        self.chunks_fog[k] = c1;
+        self.chunks[k] = self.chunk_opcional(&capa0.0, &capa0.1);
+        self.chunks_fog[k] = self.chunk_opcional(&capa1.0, &capa1.1);
+        if k < self.chunks_recorte.len() {
+            self.chunks_recorte[k] = self.chunk_opcional(&recorte0.0, &recorte0.1);
+        }
+        if k < self.chunks_recorte_fog.len() {
+            self.chunks_recorte_fog[k] = self.chunk_opcional(&recorte1.0, &recorte1.1);
+        }
     }
 
     // Sube las mallas de liquido; van en su propio pase con alpha blending.
@@ -5659,7 +6456,7 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&self.pipeline_opaco);
             pass.set_bind_group(0, &self.bind_group, &[]);
             for (k, c) in self.chunks.iter().enumerate() {
                 let Some(c) = c else { continue };
@@ -5673,6 +6470,18 @@ impl Renderer {
                 pass.set_vertex_buffer(0, c.vbuf.slice(..));
                 pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..c.icount, 0, 0..1);
+            }
+            // Hojas, arbusto y plantas: alpha-test en su propia pasada.
+            if !self.chunks_recorte.is_empty() {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                for (k, c) in self.chunks_recorte.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    if c.icount == 0 || !visible(k) { continue; }
+                    pass.set_vertex_buffer(0, c.vbuf.slice(..));
+                    pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..c.icount, 0, 0..1);
+                }
             }
             if self.cielo_plano {
                 pass.set_pipeline(&self.cloud_pipeline);
@@ -5745,6 +6554,7 @@ impl Renderer {
             }
             // Capa 1: las caras con bloque encima, con la niebla del original.
             if !self.chunks_fog.is_empty()
+                || !self.chunks_recorte_fog.is_empty()
                 || self.part_fondo_count > 0
                 || self.part_brillo_fondo_count > 0
                 || fondo_n > 0
@@ -5753,7 +6563,7 @@ impl Renderer {
                 // volver al del terreno, esta capa se dibujaba con el pipeline
                 // de modelos y el bind group de niebla no le encajaba (wgpu
                 // abortaba el juego).
-                pass.set_pipeline(&self.pipeline);
+                pass.set_pipeline(&self.pipeline_opaco);
                 pass.set_bind_group(0, &self.fog_bg, &[]);
                 for (k, c) in self.chunks_fog.iter().enumerate() {
                     let Some(c) = c else { continue };
@@ -5761,6 +6571,16 @@ impl Renderer {
                     pass.set_vertex_buffer(0, c.vbuf.slice(..));
                     pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..c.icount, 0, 0..1);
+                }
+                if !self.chunks_recorte_fog.is_empty() {
+                    pass.set_pipeline(&self.pipeline);
+                    for (k, c) in self.chunks_recorte_fog.iter().enumerate() {
+                        let Some(c) = c else { continue };
+                        if c.icount == 0 || !visible(k) { continue; }
+                        pass.set_vertex_buffer(0, c.vbuf.slice(..));
+                        pass.set_index_buffer(c.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..c.icount, 0, 0..1);
+                    }
                 }
                 if fondo_n > 0 {
                     if let Some(bg) = &self.model_bg {
@@ -5975,144 +6795,128 @@ impl Renderer {
                 pass.set_vertex_buffer(0, self.ui_vbuf.slice(..));
                 pass.draw(0..ui_count, 0..1);
             }
-        }
-        // El original limpia el z-buffer antes de la GUI (drawGui), asi que el
-        // cubo va en su propio pase con la profundidad limpia y el color encima.
-        if hud_count > 0
-            || self.text_verts > 0
-            || self.text_verts2 > 0
-            || self.text_verts3 > 0
-            || self.text_vertsm > 0
-            || self.hud_gui_n > 0
-            || self.hud_icons_n > 0
-            || self.hud_menu_n > 0
-            || self.ui_velo_n > 0
-            || self.toast_verts > 0
-        {
-            let ident = [
-                [1.0, 0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ];
-            let hu = Uniforms {
-                view_proj: ident,
-                fog_color: [0.5, 0.8, 1.0, 1.0],
-                camera_pos: [0.0; 4],
-                fog_density: 0.0,
-                fog_exp: 0.0,
-                fog_linear: 0.0,
-                fog_start: 0.0,
-                fog_end: 0.0,
-                _pad: [0.0; 2],
-                time: 0.0,
-            };
-            self.queue.write_buffer(&self.hud_uniform, 0, unsafe {
-                std::slice::from_raw_parts(
-                    &hu as *const Uniforms as *const u8,
-                    std::mem::size_of::<Uniforms>(),
-                )
-            });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hud pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            // Sprites del jar: gui.png y luego icons.png, ambos con el pipeline
-            // de texto y el uniform blanco (asi el color del PNG sale intacto).
-            if self.hud_gui_n > 0 || self.hud_icons_n > 0 {
-                pass.set_pipeline(&self.text_pipeline);
-                pass.set_bind_group(0, &self.text_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.hud_tex_vbuf.slice(..));
-                if self.hud_gui_n > 0 {
-                    if let Some(bg) = &self.hud_gui_bg {
-                        pass.set_bind_group(1, bg, &[]);
-                        pass.draw(0..self.hud_gui_n, 0..1);
-                    }
-                }
-                if self.hud_icons_n > 0 {
-                    if let Some(bg) = &self.hud_icons_bg {
-                        pass.set_bind_group(1, bg, &[]);
-                        pass.draw(
-                            self.hud_gui_n..self.hud_gui_n + self.hud_icons_n,
-                            0..1,
-                        );
-                    }
-                }
-            }
-            // Los cubos de la barra son HUD: van debajo del velo, como el
-            // drawGui del jar (velo y menu se pintan despues).
-            if hud_count > 0 {
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &self.hud_bg, &[]);
-                pass.set_vertex_buffer(0, self.hud_vbuf.slice(..));
-                pass.draw(0..hud_count, 0..1);
-            }
-            // En pausa todo el HUD queda debajo del velo y se ve atenuado. En
-            // la pantalla de muerte el jar pinta "Game over!" y el Score
-            // encima del velo, asi que alli el texto va despues.
-            let texto_antes_del_velo = !self.hud_velo_muerte;
-            if texto_antes_del_velo {
-                self.dibujar_texto_hud(&mut pass);
-            }
-            if self.ui_velo_n > 0 {
-                pass.set_pipeline(&self.ui_pipeline);
-                pass.set_bind_group(0, &self.ui_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.ui_vbuf.slice(..));
-                pass.draw(self.ui_velo_ini..self.ui_velo_ini + self.ui_velo_n, 0..1);
-            }
-            if self.hud_menu_n > 0 {
-                if let Some(bg) = &self.hud_gui_bg {
+            // El HUD va en el MISMO pase que el mundo. Antes tenia un pase
+            // aparte que limpiaba la profundidad; en el telefono se grababa
+            // pero habia cuadros en que no llegaba a la pantalla y se perdian
+            // la cruz, la barra, los corazones y el texto. Los pipelines del
+            // HUD comparan con `Always`, asi que no necesitan z limpia.
+            if hud_count > 0
+                || self.text_verts > 0
+                || self.text_verts2 > 0
+                || self.text_verts3 > 0
+                || self.text_vertsm > 0
+                || self.hud_gui_n > 0
+                || self.hud_icons_n > 0
+                || self.hud_menu_n > 0
+                || self.ui_velo_n > 0
+                || self.toast_verts > 0
+            {
+                let ident = [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ];
+                let hu = Uniforms {
+                    view_proj: ident,
+                    fog_color: [0.5, 0.8, 1.0, 1.0],
+                    camera_pos: [0.0; 4],
+                    fog_density: 0.0,
+                    fog_exp: 0.0,
+                    fog_linear: 0.0,
+                    fog_start: 0.0,
+                    fog_end: 0.0,
+                    _pad: [0.0; 2],
+                    time: 0.0,
+                };
+                self.queue.write_buffer(&self.hud_uniform, 0, unsafe {
+                    std::slice::from_raw_parts(
+                        &hu as *const Uniforms as *const u8,
+                        std::mem::size_of::<Uniforms>(),
+                    )
+                });
+                // Sprites del jar: gui.png y luego icons.png, ambos con el
+                // pipeline de texto y el uniform blanco (asi el color del PNG
+                // sale intacto).
+                if self.hud_gui_n > 0 || self.hud_icons_n > 0 {
                     pass.set_pipeline(&self.text_pipeline);
                     pass.set_bind_group(0, &self.text_bind_group, &[]);
-                    pass.set_bind_group(1, bg, &[]);
                     pass.set_vertex_buffer(0, self.hud_tex_vbuf.slice(..));
-                    let ini = self.hud_gui_n + self.hud_icons_n;
-                    pass.draw(ini..ini + self.hud_menu_n, 0..1);
+                    if self.hud_gui_n > 0 {
+                        if let Some(bg) = &self.hud_gui_bg {
+                            pass.set_bind_group(1, bg, &[]);
+                            pass.draw(0..self.hud_gui_n, 0..1);
+                        }
+                    }
+                    if self.hud_icons_n > 0 {
+                        if let Some(bg) = &self.hud_icons_bg {
+                            pass.set_bind_group(1, bg, &[]);
+                            pass.draw(
+                                self.hud_gui_n..self.hud_gui_n + self.hud_icons_n,
+                                0..1,
+                            );
+                        }
+                    }
                 }
-            }
-            if !texto_antes_del_velo {
-                self.dibujar_texto_hud(&mut pass);
-            }
-            // Rotulos del menu de pausa (titulo y botones): encima del velo y
-            // de los botones, como e/n.java. `text3` lleva los &7 del menu.
-            if self.text_vertsm > 0 {
-                if let Some(bg) = &self.text_font_bg {
-                    pass.set_pipeline(&self.text_pipeline);
-                    pass.set_bind_group(0, &self.textm_bind_group, &[]);
-                    pass.set_bind_group(1, bg, &[]);
-                    pass.set_vertex_buffer(0, self.textm_vbuf.slice(..));
-                    pass.draw(0..self.text_vertsm as u32, 0..1);
+                // Los cubos de la barra son HUD: van debajo del velo, como el
+                // drawGui del jar (velo y menu se pintan despues).
+                if hud_count > 0 {
+                    pass.set_pipeline(&self.hud_cube_pipeline);
+                    pass.set_bind_group(0, &self.hud_bg, &[]);
+                    pass.set_vertex_buffer(0, self.hud_vbuf.slice(..));
+                    pass.draw(0..hud_count, 0..1);
                 }
-            }
-            if self.text_verts3 > 0 {
-                if let Some(bg) = &self.text_font_bg {
-                    pass.set_pipeline(&self.text_pipeline);
-                    pass.set_bind_group(0, &self.text3_bind_group, &[]);
-                    pass.set_bind_group(1, bg, &[]);
-                    pass.set_vertex_buffer(0, self.text3_vbuf.slice(..));
-                    pass.draw(0..self.text_verts3 as u32, 0..1);
+                // En pausa todo el HUD queda debajo del velo y se ve atenuado.
+                // En la pantalla de muerte el jar pinta "Game over!" y el Score
+                // encima del velo, asi que alli el texto va despues.
+                let texto_antes_del_velo = !self.hud_velo_muerte;
+                if texto_antes_del_velo {
+                    self.dibujar_texto_hud(&mut pass);
                 }
-            }
-            if self.toast_verts > 0 {
-                pass.set_pipeline(&self.toast_pipeline);
-                pass.set_vertex_buffer(0, self.toast_vbuf.slice(..));
-                pass.draw(0..self.toast_verts as u32, 0..1);
+                if self.ui_velo_n > 0 {
+                    pass.set_pipeline(&self.ui_pipeline);
+                    pass.set_bind_group(0, &self.ui_bind_group, &[]);
+                    pass.set_vertex_buffer(0, self.ui_vbuf.slice(..));
+                    pass.draw(self.ui_velo_ini..self.ui_velo_ini + self.ui_velo_n, 0..1);
+                }
+                if self.hud_menu_n > 0 {
+                    if let Some(bg) = &self.hud_gui_bg {
+                        pass.set_pipeline(&self.text_pipeline);
+                        pass.set_bind_group(0, &self.text_bind_group, &[]);
+                        pass.set_bind_group(1, bg, &[]);
+                        pass.set_vertex_buffer(0, self.hud_tex_vbuf.slice(..));
+                        let ini = self.hud_gui_n + self.hud_icons_n;
+                        pass.draw(ini..ini + self.hud_menu_n, 0..1);
+                    }
+                }
+                if !texto_antes_del_velo {
+                    self.dibujar_texto_hud(&mut pass);
+                }
+                // Rotulos del menu de pausa (titulo y botones): encima del velo
+                // y de los botones, como e/n.java. `text3` lleva los &7.
+                if self.text_vertsm > 0 {
+                    if let Some(bg) = &self.text_font_bg {
+                        pass.set_pipeline(&self.text_pipeline);
+                        pass.set_bind_group(0, &self.textm_bind_group, &[]);
+                        pass.set_bind_group(1, bg, &[]);
+                        pass.set_vertex_buffer(0, self.textm_vbuf.slice(..));
+                        pass.draw(0..self.text_vertsm as u32, 0..1);
+                    }
+                }
+                if self.text_verts3 > 0 {
+                    if let Some(bg) = &self.text_font_bg {
+                        pass.set_pipeline(&self.text_pipeline);
+                        pass.set_bind_group(0, &self.text3_bind_group, &[]);
+                        pass.set_bind_group(1, bg, &[]);
+                        pass.set_vertex_buffer(0, self.text3_vbuf.slice(..));
+                        pass.draw(0..self.text_verts3 as u32, 0..1);
+                    }
+                }
+                if self.toast_verts > 0 {
+                    pass.set_pipeline(&self.toast_pipeline);
+                    pass.set_vertex_buffer(0, self.toast_vbuf.slice(..));
+                    pass.draw(0..self.toast_verts as u32, 0..1);
+                }
             }
         }
         // F2: copiar el frame a un buffer antes de presentarlo. La lectura se
@@ -6399,7 +7203,11 @@ impl Vertex {
     }
 }
 
-const MAX_PART_QUADS: u32 = 512;
+// 4096 quads: alcanza para muchas explosiones simultaneas y deja sitio a los
+// items y los cubos de TNT, que se anaden detras de las particulas en la misma
+// lista (antes 512 recortaba los items y los cuerpos de TNT en cuanto una
+// explosion metia 100 particulas de terreno).
+const MAX_PART_QUADS: u32 = 4096;
 
 pub const ATLAS_SIZE: usize = 256;
 pub const TILE: usize = 16;
@@ -7100,46 +7908,11 @@ fn importar_flechas_del_jar(data: &mut [u8], img_w: usize, img_h: usize, src: &[
 // Es jugable y se ve decente en vez del tablero magenta de depuracion, que queda
 // solo si se pide con RD_ATLAS_DEBUG=1.
 pub fn generate_atlas() -> Vec<u8> {
-    // 0 = hierba, 1 = piedra (los dos que usa rd-132211); el resto, tonos variados
-    // para que las otras versiones no salgan de un solo color.
-    const BASE: [(i32, i32, i32); 16] = [
-        (95, 159, 53),
-        (128, 128, 128),
-        (134, 96, 67),
-        (163, 122, 84),
-        (150, 62, 52),
-        (196, 196, 196),
-        (86, 122, 176),
-        (206, 186, 74),
-        (74, 122, 58),
-        (170, 170, 170),
-        (58, 58, 58),
-        (120, 90, 150),
-        (150, 110, 90),
-        (90, 150, 160),
-        (200, 140, 120),
-        (110, 110, 120),
-    ];
     let debug = std::env::var_os("RD_ATLAS_DEBUG").is_some();
     let mut data = vec![0u8; ATLAS_SIZE * ATLAS_SIZE * 4];
     for ty in 0..TILES_PER_ROW {
         for tx in 0..TILES_PER_ROW {
             let tile = ty * TILES_PER_ROW + tx;
-            let (br, bg, bb) = match tile {
-                13 => (41, 93, 255),   // agua en el atlas de 0.0.14a
-                0..=15 => BASE[tile],
-                17 => (58, 58, 58),    // bedrock
-                18 => (183, 175, 123), // arena
-                19 => (106, 106, 106), // grava
-                20 => (100, 80, 48),   // tronco (corteza)
-                21 => (155, 125, 77),  // tronco (anillos)
-                22 => (74, 122, 58),   // hojas
-                30 => (245, 65, 0),    // lava
-                32 => (170, 155, 90),  // mena de oro
-                33 => (150, 120, 105), // mena de hierro
-                34 => (90, 90, 90),    // mena de carbón
-                _ => (110, 110, 120),
-            };
             for py in 0..TILE {
                 for px in 0..TILE {
                     let x = tx * TILE + px;
@@ -7153,17 +7926,563 @@ pub fn generate_atlas() -> Vec<u8> {
                         data[i + 3] = 255;
                         continue;
                     }
-                    // ruido fijo por texel: el mundo se ve con textura y no liso
-                    let h = (hash2(x, y, 0x9e37_79b9) % 41) as i32 - 20;
-                    data[i] = (br + h).clamp(0, 255) as u8;
-                    data[i + 1] = (bg + h).clamp(0, 255) as u8;
-                    data[i + 2] = (bb + h).clamp(0, 255) as u8;
-                    data[i + 3] = 255;
+                    let c = color_tile_fallback(tile, px, py);
+                    data[i..i + 4].copy_from_slice(&c);
                 }
             }
         }
     }
     data
+}
+
+fn ruido_tile(px: usize, py: usize, tile: usize, amp: i32) -> i32 {
+    (hash2(px, py, 0x9e37_79b9 ^ (tile as u32).wrapping_mul(0x45d9f3b)) % (amp as u32 * 2 + 1)) as i32 - amp
+}
+
+fn con_luz(c: [i32; 3], d: i32) -> [u8; 4] {
+    [
+        (c[0] + d).clamp(0, 255) as u8,
+        (c[1] + d).clamp(0, 255) as u8,
+        (c[2] + d).clamp(0, 255) as u8,
+        255,
+    ]
+}
+
+fn color_tile_fallback(tile: usize, px: usize, py: usize) -> [u8; 4] {
+    let n = ruido_tile(px, py, tile, 14);
+    match tile {
+        0 => con_luz([95, 159, 53], ruido_tile(px, py, tile, 22)),
+        1 => {
+            let mut d = ruido_tile(px / 2, py / 2, tile, 16);
+            if hash2(px / 2, py / 2, 0x51ed) % 11 == 0 { d -= 24; }
+            con_luz([128, 128, 128], d)
+        }
+        2 => {
+            if py < 4 || (py == 4 && hash2(px, 0, 0xce5) % 2 == 0) {
+                con_luz([95, 159, 53], ruido_tile(px, py, tile, 22))
+            } else {
+                con_luz([134, 96, 67], ruido_tile(px, py, tile, 20))
+            }
+        }
+        3 => con_luz([134, 96, 67], ruido_tile(px, py, tile, 20)),
+        4 => {
+            let junta = py % 4 == 0 || (px == ((py / 4) * 5 + 3) % 16);
+            let c = if junta { [132, 108, 70] } else if py % 4 == 1 { [186, 152, 96] } else { [164, 134, 82] };
+            con_luz(c, n / 2)
+        }
+        5 => {
+            let borde = py == 0 || py == 15;
+            con_luz(if borde { [120, 120, 120] } else { [152, 152, 152] }, n / 2)
+        }
+        6 => {
+            let borde = px == 0 || py == 0 || px == 15 || py == 15;
+            con_luz(if borde { [124, 124, 124] } else { [166, 166, 166] }, n / 2)
+        }
+        7 => {
+            let fila = py / 4;
+            let desfase = (fila % 2) * 4;
+            let mortero = py % 4 == 0 || (px + desfase) % 8 == 0;
+            if mortero { con_luz([176, 168, 156], n / 3) } else { con_luz([150, 78, 62], n) }
+        }
+        8 => {
+            if py >= 5 && py <= 10 {
+                let letra = (px / 2 + py) % 3 == 0;
+                if letra { con_luz([36, 36, 36], n / 3) } else { con_luz([228, 226, 220], n / 3) }
+            } else {
+                con_luz([176, 48, 40], n / 2)
+            }
+        }
+        9 => {
+            if px >= 4 && px <= 11 && py >= 4 && py <= 11 { con_luz([60, 60, 60], n / 3) } else { con_luz([190, 66, 52], n / 2) }
+        }
+        10 => con_luz([70, 70, 70], n / 2),
+        12 => {
+            if (px >= 6 && px <= 9 && py >= 3 && py <= 6) || (px == 7 && py == 2) || (px == 8 && py == 2) {
+                [(214 + n / 4).clamp(0, 255) as u8, 40, 46, 255]
+            } else if (px == 7 || px == 8) && py >= 7 && py <= 14 {
+                [58, 142, 42, 255]
+            } else if py == 10 && (px == 5 || px == 6 || px == 9 || px == 10) {
+                [58, 142, 42, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        }
+        13 => {
+            if px >= 6 && px <= 9 && py >= 2 && py <= 5 {
+                [245, 214, 52, 255]
+            } else if (px == 7 || px == 8) && py >= 6 && py <= 14 {
+                [62, 140, 44, 255]
+            } else if py == 9 && (px == 5 || px == 6 || px == 9 || px == 10) {
+                [62, 140, 44, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        }
+        14 => {
+            let onda = ((px as i32 + (py as i32 * 2) + n) / 3) % 2 == 0;
+            let c = if onda { [46, 98, 220] } else { [58, 112, 238] };
+            let a = (168 + n).clamp(120, 200) as u8;
+            [c[0], c[1], c[2], a]
+        }
+        15 => {
+            let rama = (px == 7 || px == 8) && py >= 5;
+            let hoja = hash2(px, py, 0x15b) % 5 < 2 && py >= 2 && py <= 12 && px >= 3 && px <= 12;
+            if rama { [72, 112, 40, 255] } else if hoja {
+                [
+                    (64 + n / 3).clamp(0, 255) as u8,
+                    (122 + n / 2).clamp(0, 255) as u8,
+                    48,
+                    255,
+                ]
+            } else { [0, 0, 0, 0] }
+        }
+        16 => {
+            let mortero = py % 8 == 0 || (px + (py / 8) * 8) % 16 == 0;
+            if mortero { con_luz([110, 102, 96], n / 3) } else { con_luz([150, 96, 82], n / 2) }
+        }
+        17 => {
+            let d = ruido_tile(px, py, tile, 25);
+            let base = if hash2(px / 2, py / 2, 0x17) % 3 == 0 { 44 } else { 82 };
+            con_luz([base, base, base], d / 2)
+        }
+        18 => con_luz([219, 207, 163], ruido_tile(px, py, tile, 16)),
+        19 => {
+            let pebble = hash2(px / 2, py / 2, 0x19a) % 4;
+            let base = 82 + (pebble as i32) * 14;
+            con_luz([base, base, base - 4], n / 2)
+        }
+        20 => {
+            let veta = hash2(px, py / 3, 0x20) % 5;
+            let base = if veta == 0 { [78, 58, 34] } else { [102, 78, 48] };
+            con_luz(base, n / 2)
+        }
+        21 => {
+            let dx = px as i32 - 7;
+            let dy = py as i32 - 7;
+            let r2 = dx * dx + dy * dy;
+            let anillo = ((r2 as f32).sqrt() as i32 / 2) % 2 == 0;
+            let base = if anillo { [168, 136, 84] } else { [132, 102, 62] };
+            con_luz(base, n / 3)
+        }
+        22 => {
+            let hueco = hash2(px / 2, py / 2, 0x22) % 8 == 0;
+            if hueco { [40, 78, 34, 255] } else {
+                let d = ruido_tile(px, py, tile, 20);
+                let base: [i32; 3] = if py % 4 == 0 { [58, 104, 44] } else { [74, 122, 58] };
+                [
+                    (base[0] + d).clamp(0, 255) as u8,
+                    (base[1] + d).clamp(0, 255) as u8,
+                    base[2] as u8,
+                    255,
+                ]
+            }
+        }
+        23 | 39 | 55 => {
+            let borde = px == 0 || py == 0;
+            let c = if borde { [222, 222, 222] } else if px == 15 || py == 15 { [150, 150, 150] } else { [190, 190, 190] };
+            con_luz(c, n / 2)
+        }
+        28 => {
+            if (px == 7 || px == 8) && py >= 8 && py <= 14 {
+                [214, 202, 188, 255]
+            } else if (px >= 5 && px <= 10 && py >= 4 && py <= 7) || (px == 6 && py == 3) || (px == 9 && py == 3) {
+                [188, 42, 38, 255]
+            } else if (px == 6 || px == 9) && py == 5 {
+                [240, 232, 220, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        }
+        29 => {
+            if (px == 7 || px == 8) && py >= 8 && py <= 14 {
+                [206, 192, 176, 255]
+            } else if (px >= 5 && px <= 10 && py >= 4 && py <= 7) || (px == 6 && py == 3) || (px == 9 && py == 3) {
+                [138, 102, 66, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        }
+        30 => {
+            let brillo = ((px as i32 + py as i32 * 3 + n * 2) % 7) - 3;
+            if brillo > 1 { [255, 196, 42, 255] } else { [(238 + brillo * 8).clamp(150, 255) as u8, (84 + brillo * 10).clamp(10, 220) as u8, 8, 255] }
+        }
+        32 => {
+            let pepita = hash2(px / 2, py / 2, 0x32) % 6 == 0;
+            if pepita { con_luz([238, 206, 72], n / 3) } else { con_luz([128, 128, 128], n / 2) }
+        }
+        33 => {
+            let pepita = hash2(px / 2, py / 2, 0x33) % 6 == 0;
+            if pepita { con_luz([214, 176, 148], n / 3) } else { con_luz([128, 128, 128], n / 2) }
+        }
+        34 => {
+            let pepita = hash2(px / 2, py / 2, 0x34) % 5 == 0;
+            if pepita { con_luz([34, 34, 34], n / 3) } else { con_luz([128, 128, 128], n / 2) }
+        }
+        35 => {
+            if px < 2 || px >= 14 || py < 2 || py >= 14 {
+                con_luz([132, 102, 62], n / 2)
+            } else {
+                let lomo = hash2(px, py / 2, 0x35) % 6;
+                let col = match py / 4 {
+                    0 => [148, 58, 54],
+                    1 => [62, 104, 150],
+                    2 => [176, 144, 66],
+                    _ => [88, 128, 74],
+                };
+                let d = if lomo == 0 { -30 } else { n / 2 };
+                con_luz(col, d)
+            }
+        }
+        36 => {
+            let musgo = hash2(px / 3, py / 3, 0x36) % 5 == 0;
+            let junta = px % 5 == 0 || py % 5 == 0;
+            let base = if musgo { [72, 112, 58] } else if junta { [92, 96, 90] } else { [128, 128, 128] };
+            con_luz(base, n / 2)
+        }
+        37 => {
+            let d = ruido_tile(px, py, tile, 10);
+            con_luz([32, 20, 46], d / 2)
+        }
+        40 => {
+            let borde = px == 0 || py == 0 || px == 15 || py == 15;
+            let c = if borde { [180, 140, 32] } else { [246, 214, 72] };
+            con_luz(c, n / 2)
+        }
+        48 => {
+            let poro = hash2(px, py, 0x48) % 7 == 0;
+            if poro { con_luz([156, 142, 62], n / 3) } else { con_luz([214, 196, 78], n / 2) }
+        }
+        49 => {
+            let borde = px == 0 || py == 0 || px == 15 || py == 15;
+            if borde { [196, 224, 232, 190] }
+            else if px == py && px >= 3 && px <= 8 { [230, 244, 250, 120] }
+            else if px + 1 == py && px >= 3 && px <= 8 { [210, 234, 240, 80] }
+            else { [190, 220, 228, 46] }
+        }
+        64..=79 => {
+            let pal: [[i32; 3]; 16] = [
+                [176, 46, 42], [206, 116, 40], [212, 190, 58], [92, 168, 62],
+                [58, 132, 52], [88, 156, 86], [58, 156, 168], [86, 134, 190],
+                [48, 76, 178], [98, 64, 160], [150, 64, 158], [192, 70, 156],
+                [208, 120, 156], [68, 68, 68], [136, 136, 136], [228, 228, 228],
+            ];
+            con_luz(pal[tile - 64], n / 2)
+        }
+        90 | 91 => {
+            if px >= 7 && px <= 8 && py >= 4 && py <= 13 {
+                con_luz([120, 86, 48], n / 4)
+            } else if px >= 6 && px <= 9 && py >= 2 && py <= 4 {
+                con_luz([176, 176, 176], n / 4)
+            } else {
+                [0, 0, 0, 0]
+            }
+        }
+        _ => con_luz([110, 110, 120], n / 2),
+    }
+}
+
+/// Fuente de reemplazo: 128x128 (16x16 glifos de 8x8). El canal azul marca
+/// el ancho de cada glifo y el alfa lo que se pinta; rojo/verde van blancos
+/// para que el shader de texto los tinte con su color uniforme.
+pub fn generate_fuente() -> (usize, usize, Vec<u8>) {
+    let mut data = vec![0u8; 128 * 128 * 4];
+    for (ch, filas) in FONT_CHARS {
+        let idx = *ch as usize;
+        if idx >= 128 {
+            continue;
+        }
+        let ox = (idx % 16) * 8;
+        let oy = (idx / 16) * 8;
+        for (r, bits) in filas.iter().enumerate() {
+            for c in 0..5usize {
+                if bits & (1u8 << (4 - c)) != 0 {
+                    let px = ox + c;
+                    let py = oy + r;
+                    if px < 128 && py < 128 {
+                        let i = (py * 128 + px) * 4;
+                        data[i] = 255;
+                        data[i + 1] = 255;
+                        data[i + 2] = 255;
+                        data[i + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    (128, 128, data)
+}
+
+fn set_px(data: &mut [u8], w: usize, h: usize, x: usize, y: usize, c: [u8; 4]) {
+    if x < w && y < h {
+        let i = (y * w + x) * 4;
+        data[i..i + 4].copy_from_slice(&c);
+    }
+}
+
+fn rect_px(data: &mut [u8], w: usize, h: usize, x: usize, y: usize, rw: usize, rh: usize, c: [u8; 4]) {
+    for yy in y..y + rh {
+        for xx in x..x + rw {
+            set_px(data, w, h, xx, yy, c);
+        }
+    }
+}
+
+/// Boton del menu: 200x20, tres estados en y = 46, 66 y 86.
+fn boton_fallback(data: &mut [u8], w: usize, h: usize, y0: usize, claro: [u8; 4], fondo: [u8; 4], borde: [u8; 4]) {
+    rect_px(data, w, h, 0, y0, 200, 20, borde);
+    rect_px(data, w, h, 1, y0 + 1, 198, 18, fondo);
+    rect_px(data, w, h, 1, y0 + 1, 198, 1, claro);
+    let medio = [
+        ((fondo[0] as u16 + claro[0] as u16) / 2) as u8,
+        ((fondo[1] as u16 + claro[1] as u16) / 2) as u8,
+        ((fondo[2] as u16 + claro[2] as u16) / 2) as u8,
+        255,
+    ];
+    rect_px(data, w, h, 1, y0 + 2, 198, 1, medio);
+    let oscuro = [
+        (fondo[0] as u16 * 3 / 4) as u8,
+        (fondo[1] as u16 * 3 / 4) as u8,
+        (fondo[2] as u16 * 3 / 4) as u8,
+        255,
+    ];
+    rect_px(data, w, h, 1, y0 + 18, 198, 1, oscuro);
+    for yy in y0 + 3..y0 + 18 {
+        for xx in 2..198 {
+            let n = (hash2(xx, yy, 0x601) % 9) as i32 - 4;
+            let i = (yy * w + xx) * 4;
+            data[i] = (data[i] as i32 + n).clamp(0, 255) as u8;
+            data[i + 1] = (data[i + 1] as i32 + n).clamp(0, 255) as u8;
+            data[i + 2] = (data[i + 2] as i32 + n).clamp(0, 255) as u8;
+        }
+    }
+}
+
+/// gui.png de reemplazo (256x256): barra rapida (0,0 182x22), casilla activa
+/// (0,22 24x22) y botones del menu en (0,46/66/86 200x20).
+pub fn generate_gui_png() -> (u32, u32, Vec<u8>) {
+    let (w, h) = (256usize, 256usize);
+    let mut data = vec![0u8; w * h * 4];
+    rect_px(&mut data, w, h, 0, 0, 182, 22, [24, 24, 28, 196]);
+    rect_px(&mut data, w, h, 0, 0, 182, 1, [92, 92, 100, 230]);
+    rect_px(&mut data, w, h, 0, 21, 182, 1, [12, 12, 14, 226]);
+    for i in 0..9usize {
+        let sx = 1 + i * 20;
+        rect_px(&mut data, w, h, sx, 1, 18, 18, [58, 58, 64, 150]);
+        rect_px(&mut data, w, h, sx, 1, 18, 1, [34, 34, 38, 200]);
+        rect_px(&mut data, w, h, sx, 1, 1, 18, [34, 34, 38, 200]);
+        rect_px(&mut data, w, h, sx, 18, 18, 1, [104, 104, 112, 180]);
+        rect_px(&mut data, w, h, sx + 17, 1, 1, 18, [104, 104, 112, 180]);
+    }
+    rect_px(&mut data, w, h, 0, 22, 24, 22, [238, 238, 240, 245]);
+    rect_px(&mut data, w, h, 1, 23, 22, 20, [150, 150, 156, 220]);
+    rect_px(&mut data, w, h, 2, 24, 20, 18, [0, 0, 0, 0]);
+    rect_px(&mut data, w, h, 2, 24, 20, 1, [255, 255, 255, 220]);
+    rect_px(&mut data, w, h, 2, 24, 1, 18, [255, 255, 255, 220]);
+    boton_fallback(&mut data, w, h, 46, [150, 150, 152, 255], [104, 104, 108, 255], [30, 30, 32, 255]);
+    boton_fallback(&mut data, w, h, 66, [190, 190, 194, 255], [128, 128, 132, 255], [30, 30, 32, 255]);
+    boton_fallback(&mut data, w, h, 86, [226, 222, 170, 255], [150, 146, 104, 255], [80, 78, 40, 255]);
+    (w as u32, h as u32, data)
+}
+
+fn corazon_pixel(px: usize, py: usize) -> u8 {
+    const FORMA: [&str; 9] = [
+        ".........",
+        ".XXX.XXX.",
+        ".XXXXXXX.",
+        ".XXXXXXX.",
+        "..XXXXX..",
+        "...XXX...",
+        "....X....",
+        ".........",
+        ".........",
+    ];
+    if FORMA[py].as_bytes()[px] != b'X' {
+        return 0;
+    }
+    let dentro = |x: i32, y: i32| {
+        y >= 0
+            && y < 9
+            && x >= 0
+            && x < 9
+            && FORMA[y as usize].as_bytes()[x as usize] == b'X'
+    };
+    let borde = !dentro(px as i32 - 1, py as i32)
+        || !dentro(px as i32 + 1, py as i32)
+        || !dentro(px as i32, py as i32 - 1)
+        || !dentro(px as i32, py as i32 + 1);
+    if borde {
+        1
+    } else if (px == 2 && py == 2) || (px == 3 && py == 2) || (px == 2 && py == 3) {
+        2
+    } else {
+        3
+    }
+}
+
+/// icons.png de reemplazo (256x256): cruz (0,0 16x16), corazones (16..87, 0)
+/// y burbujas (16,18 y 25,18).
+pub fn generate_icons_png() -> (u32, u32, Vec<u8>) {
+    let (w, h) = (256usize, 256usize);
+    let mut data = vec![0u8; w * h * 4];
+    // Cruz (0,0): el jar la pinta de 1 px de grosor y 9 de largo dentro del
+    // tile de 16; el centro queda de 1 px. Un cuadrado relleno en el centro
+    // se veia como una mancha blanca al escalar la GUI.
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let brazo = (x == 7 && (3..=12).contains(&y)) || (y == 7 && (3..=12).contains(&x));
+            if brazo {
+                set_px(&mut data, w, h, x, y, [235, 235, 245, 255]);
+            }
+        }
+    }
+    let corazones: [(usize, &str); 6] = [
+        (16, "vacio"), (25, "vacio_parpadeo"), (52, "lleno"),
+        (61, "medio"), (70, "vacio_parpadeo"), (79, "medio_parpadeo"),
+    ];
+    for (x0, modo) in corazones {
+        let parpadeo = modo.ends_with("parpadeo");
+        let lleno = modo.starts_with("lleno");
+        let medio = modo.starts_with("medio");
+        for py in 0..9usize {
+            for px in 0..9usize {
+                let m = corazon_pixel(px, py);
+                if m == 0 {
+                    continue;
+                }
+                // 1 = borde oscuro, 2 = brillo, 3 = relleno. El borde hace que
+                // los corazones se lean sobre la hierba y el cielo.
+                let c = if m == 1 {
+                    [40, 18, 20, 255]
+                } else if lleno {
+                    if m == 2 { [255, 196, 200, 255] } else { [212, 36, 40, 255] }
+                } else if medio {
+                    if px <= 4 {
+                        if m == 2 { [255, 196, 200, 255] } else { [212, 36, 40, 255] }
+                    } else if parpadeo {
+                        [128, 110, 110, 255]
+                    } else {
+                        [68, 52, 52, 255]
+                    }
+                } else if parpadeo {
+                    [204, 190, 190, 255]
+                } else if m == 2 {
+                    [118, 98, 98, 255]
+                } else {
+                    [86, 70, 70, 255]
+                };
+                set_px(&mut data, w, h, x0 + px, py, c);
+            }
+        }
+    }
+    // Burbujas en (16,18) y (25,18), no en la fila de los corazones: estaban
+    // tapando el corazon vacio y el parpadeo, y el circulo azul asomaba como
+    // un halo alrededor de cada corazon lleno.
+    for (x0, lleno) in [(16usize, true), (25usize, false)] {
+        for py in 0..9usize {
+            for px in 0..9usize {
+                let dx = px as i32 - 4;
+                let dy = py as i32 - 4;
+                let d2 = dx * dx + dy * dy;
+                if d2 > 17 {
+                    continue;
+                }
+                let c = if d2 > 10 {
+                    [214, 236, 250, 255]
+                } else if lleno {
+                    if dx == -2 && dy == -2 { [255, 255, 255, 255] } else { [72, 142, 224, 255] }
+                } else {
+                    [54, 76, 110, 220]
+                };
+                set_px(&mut data, w, h, x0 + px, 18 + py, c);
+            }
+        }
+    }
+    (w as u32, h as u32, data)
+}
+
+/// clouds.png de reemplazo (256x256): nubes binarias en alfa, porque el
+/// shader de nubes descarta todo lo que baje de 0.5.
+pub fn generate_nubes_png() -> (u32, u32, Vec<u8>) {
+    let (w, h) = (256usize, 256usize);
+    let mut data = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f32 * std::f32::consts::TAU / w as f32;
+            let fy = y as f32 * std::f32::consts::TAU / h as f32;
+            let mut v = 0.0f32;
+            v += (fx * 3.0 + fy * 1.0).sin() * 0.32;
+            v += (fx * 7.0 - fy * 2.0).cos() * 0.22;
+            v += (fx * 2.0 + fy * 5.0).sin() * 0.20;
+            v += (fx * 13.0 + fy * 11.0).cos() * 0.12;
+            v += (fx * 5.0 - fy * 9.0).sin() * 0.10;
+            if v > 0.16 {
+                let luz = (232.0 + v * 20.0).clamp(210.0, 255.0) as u8;
+                let i = (y * w + x) * 4;
+                data[i] = luz;
+                data[i + 1] = luz.saturating_add(2);
+                data[i + 2] = 255;
+                data[i + 3] = 255;
+            }
+        }
+    }
+    (w as u32, h as u32, data)
+}
+
+/// rain.png de reemplazo (64x256): rayas verticales azul claro con alfa.
+pub fn generate_lluvia_png() -> (u32, u32, Vec<u8>) {
+    let (w, h) = (64usize, 256usize);
+    let mut data = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let cx = x % 32;
+            let cy = y % 32;
+            let carril = cx % 4 == 1;
+            let tramo = (cy as i32 + (cx as i32 / 4) * 5).rem_euclid(32);
+            if carril && (4..=23).contains(&tramo) {
+                let a = if tramo <= 6 || tramo >= 21 { 96 } else { 176 };
+                let i = (y * w + x) * 4;
+                data[i] = 168;
+                data[i + 1] = 198;
+                data[i + 2] = 255;
+                data[i + 3] = a;
+            }
+        }
+    }
+    (w as u32, h as u32, data)
+}
+
+/// particles.png de reemplazo (128x128): humo en los tiles 0..7 (celdas de
+/// 8 px dentro de cada tile de 16) y gota en el tile 16.
+pub fn generate_particulas_png() -> (u32, u32, Vec<u8>) {
+    let (w, h) = (128usize, 128usize);
+    let mut data = vec![0u8; w * h * 4];
+    for tile in 0..8usize {
+        let ox = (tile % 16) * 8;
+        let oy = (tile / 16) * 8;
+        for py in 0..8usize {
+            for px in 0..8usize {
+                let dx = px as i32 * 2 - 7;
+                let dy = py as i32 * 2 - 7;
+                let d2 = dx * dx + dy * dy;
+                if d2 <= 42 {
+                    let brillo = (208 - d2 / 2 - (hash2(px, py, tile as u32 + 7) % 24) as i32).clamp(120, 235) as u8;
+                    set_px(&mut data, w, h, ox + px, oy + py, [brillo, brillo, brillo, 220]);
+                }
+            }
+        }
+    }
+    let ox = (16 % 16) * 8;
+    let oy = (16 / 16) * 8;
+    for py in 0..8usize {
+        for px in 0..8usize {
+            let dx = px as i32 * 2 - 7;
+            let dy = py as i32 * 2 - 7;
+            if dx * dx + dy * dy <= 16 {
+                set_px(&mut data, w, h, ox + px, oy + py, [150, 200, 255, 230]);
+            }
+        }
+    }
+    (w as u32, h as u32, data)
 }
 
 fn subir_particulas(queue: &wgpu::Queue, buf: &wgpu::Buffer, verts: &[Vertex]) -> u32 {
@@ -7370,5 +8689,75 @@ mod tests {
             assert!(m[1][0].abs() < 1e-5);
             assert!((m[2][0] - yaw.sin()).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn los_reemplazos_tienen_tamano_y_contenido() {
+        let (fw, fh, fuente) = generate_fuente();
+        assert_eq!((fw, fh), (128, 128));
+        assert_eq!(fuente.len(), fw * fh * 4);
+        let anchos = fuente_anchos(&fuente, fw, fh);
+        assert!(anchos[b'A' as usize] >= 4, "ancho A={}", anchos[b'A' as usize]);
+        assert_eq!(anchos[b' ' as usize], 4);
+        // Algún pixel encendido con azul y alfa (el shader de texto los exige).
+        assert!(fuente.chunks_exact(4).any(|p| p[0] == 255 && p[2] == 255 && p[3] == 255));
+
+        let (gw, gh, gui) = generate_gui_png();
+        assert_eq!((gw, gh), (256, 256));
+        assert_eq!(gui.len(), 256 * 256 * 4);
+        // El boton normal (y=66..86) debe tener cuerpo opaco y el fondo de la
+        // barra rapida alfa.
+        let px = |data: &[u8], x: usize, y: usize| {
+            let i = (y * 256 + x) * 4;
+            [data[i], data[i + 1], data[i + 2], data[i + 3]]
+        };
+        assert_eq!(px(&gui, 100, 76)[3], 255);
+        assert!(px(&gui, 100, 5)[3] > 100);
+
+        let (iw, ih, icons) = generate_icons_png();
+        assert_eq!((iw, ih), (256, 256));
+        // Cruz en (7, 8) y corazon lleno en (52+4, 5).
+        assert_eq!(px(&icons, 7, 8)[3], 255);
+        assert_eq!(px(&icons, 52 + 4, 5)[3], 255);
+        assert!(px(&icons, 52 + 4, 5)[0] > px(&icons, 52 + 4, 5)[1], "corazon rojo");
+        assert_eq!(px(&icons, 16 + 4, 5)[3], 255);
+
+        let (cw, ch, nubes) = generate_nubes_png();
+        assert_eq!((cw, ch), (256, 256));
+        let alfas: std::collections::HashSet<u8> = nubes.chunks_exact(4).map(|p| p[3]).collect();
+        assert_eq!(alfas.len(), 2, "nubes deben ser binarias");
+        assert!(alfas.contains(&0) && alfas.contains(&255));
+        assert!(nubes.chunks_exact(4).any(|p| p[3] == 255));
+
+        let (rw, rh, lluvia) = generate_lluvia_png();
+        assert_eq!((rw, rh), (64, 256));
+        assert!(lluvia.chunks_exact(4).any(|p| p[3] > 0));
+        assert!(lluvia.chunks_exact(4).any(|p| p[3] == 0));
+
+        let (pw, ph, part) = generate_particulas_png();
+        assert_eq!((pw, ph), (128, 128));
+        assert!(part.chunks_exact(4).any(|p| p[3] > 0));
+        // El tile 16 (gota) ocupa (0..8, 8..16) en la rejilla de 16x16 celdas.
+        let i_gota = ((8 + 3) * 128 + 3) * 4;
+        assert!(part[i_gota + 3] > 0);
+    }
+
+    #[test]
+    fn el_atlas_de_reemplazo_tiene_tiles_distintos() {
+        let atlas = generate_atlas();
+        assert_eq!(atlas.len(), ATLAS_SIZE * ATLAS_SIZE * 4);
+        let get = |tile: usize, px: usize, py: usize| -> [u8; 4] {
+            let x = (tile % TILES_PER_ROW) * TILE + px;
+            let y = (tile / TILES_PER_ROW) * TILE + py;
+            let i = (y * ATLAS_SIZE + x) * 4;
+            [atlas[i], atlas[i + 1], atlas[i + 2], atlas[i + 3]]
+        };
+        assert!(get(0, 8, 8)[1] > get(0, 8, 8)[0], "cesped verde");
+        assert!(get(18, 8, 8)[0] > 150, "arena clara");
+        assert!(get(30, 8, 8)[0] > get(30, 8, 8)[2], "lava roja");
+        assert_eq!(get(12, 0, 0)[3], 0, "flor con alfa transparente");
+        assert_eq!(get(14, 8, 8)[3] < 255, true, "agua translucida");
+        assert_ne!(get(64, 8, 8), get(79, 8, 8), "telas distintas");
+        assert_eq!(get(1, 3, 3)[3], 255);
     }
 }

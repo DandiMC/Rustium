@@ -19,7 +19,7 @@ use super::tiles;
 use crate::entity::{randf, Fisica, TipoMob, Zombie};
 use crate::render::{tamano_inicial, Renderer, Vertex};
 use crate::world::{BlockBox, Mundo};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -1245,8 +1245,10 @@ impl Jugador {
                     + (paso.y0 - bb_inicial.y0).powi(2);
                 let actual = (bb.x0 - bb_inicial.x0).powi(2)
                     + (bb.y0 - bb_inicial.y0).powi(2);
+                // Estricto: con >= y rozar la cara el jugador subia 0.5 sin avanzar y daba micro saltos.
+                let se_movio = paso.x0 != bb_inicial.x0 || paso.y0 != bb_inicial.y0;
                 let libre = !nivel.cubes(&paso).iter().any(|c| c.intersects(&paso));
-                if avance >= actual && libre {
+                if avance > actual && se_movio && libre {
                     bb = paso;
                     self.y_slide += 0.5;
                     self.colision_horizontal = false;
@@ -1566,6 +1568,10 @@ pub struct App {
     invertir_y: bool,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
+    /// Chunks con malla pendiente de reconstruir. La lista sobrevive entre
+    /// frames: si una explosion deja cientos de columnas sucias, el remallado
+    /// se reparte con un presupuesto de tiempo en vez de congelar un frame.
+    malla_pendiente: VecDeque<usize>,
     nivel: Nivel,
     jugador: Jugador,
     zombis: Vec<Zombie>,
@@ -1606,6 +1612,9 @@ pub struct App {
     toques: Vec<(u64, ZonaTactil, (f32, f32))>,
     /// Cuanto se ha movido el dedo de "mirar": un toque quieto es un clic.
     mirar_movido: f32,
+    /// Giro pendiente del dedo (grados) que consume `frame` con suavizado.
+    mirar_dx: f32,
+    mirar_dy: f32,
     /// RD_TAP_TEST=x,y;x,y: toques sinteticos, para probar los botones sin
     /// telefono (uno por frame).
     tap_prueba: Vec<(f64, f64)>,
@@ -1708,6 +1717,9 @@ pub struct App {
     pausa_sel: usize,
     /// Pagina del menu de pausa: 0 = "Game menu" del jar, 1 = "Options".
     pausa_pagina: u8,
+    /// Aviso bajo los botones de pausa: Save/Load no tienen pantalla propia
+    /// en el port y sin esto el clic no daba ninguna senal visible.
+    aviso_pausa: Option<String>,
     /// Posicion del cursor en pixeles de ventana (botones del menu 0.25).
     raton: (f32, f32),
     distancia_corta: bool,
@@ -1751,20 +1763,35 @@ pub struct App {
 impl App {
     fn new(version: &'static str, modo: Modo) -> Self {
         declarar_dpi_aware();
-        if es_supervivencia(version) {
-            // 0.24/0.25: el atlas de 0.0.14a con el agua en el tile 14.
-            tiles::usar_atlas_025();
-        }
-        if es_027_familia(version) || es_tardia(version) || es_030_s(version) {
-            // 0.26/0.27/0.28 usan el atlas de 0.25: bedrock 17, agua 14 y lava 30.
+        // El atlas es por build y tanto estas banderas como RD_ATLAS_VERSION
+        // son globales del proceso. En el telefono se cambia de version sin
+        // cerrar la app: sin reiniciar, la 0.30 heredaba el atlas de la build
+        // anterior y la TNT y los iconos salian sin textura. RD_ATLAS_VERSION
+        // solo lo fijaban algunas familias, asi que 0.26/0.27 y las
+        // reconstruidas cargaban el terrain.png de otra version.
+        tiles::reiniciar_atlas();
+        std::env::set_var("RD_ATLAS_VERSION", version);
+        // growTrees: 0.30-s lo deja activo y el creativo de 0.29+ lo apaga.
+        tiles::usar_crecimiento_arboles(!es_tardia(version) || version == "0.28_01");
+        if es_familia_014(version)
+            || es_027_familia(version)
+            || es_tardia(version)
+            || es_030_s(version)
+        {
+            // 0.0.14a movio bedrock, agua y lava a 17/13/30. 0.26-0.30
+            // conservan ese atlas, con el agua en el 14 (bandera 025).
             tiles::usar_atlas_014();
+        }
+        if es_supervivencia(version) || es_tardia(version) {
+            // 0.24/0.25 y 0.26/0.27 traen el agua en el tile 14; 0.28-0.30-s
+            // tambien heredan ese atlas.
+            tiles::usar_atlas_025();
         }
         if es_020a(version) {
             // 0.0.20a..0.0.23a: el agua pasa al tile 14 y el 13 es la flor.
             tiles::usar_atlas_020();
         }
         if es_familia_014(version) {
-            tiles::usar_atlas_014();
             mesh::usar_sombras_liquidos(version != "c0.0.14a");
             // 0.0.15a estreno la lava mas brillante; las builds siguientes la
             // conservan. 0.0.14a y su _08 mantienen la lava original.
@@ -1879,7 +1906,10 @@ impl App {
         let mut jugador = Jugador::new(ancho_mundo, alto_mundo, fondo_mundo);
         // 0.28+ tiene Entity.footSize: el jugador sube escalones de hasta 0.5.
         jugador.escalon = es_027_familia(version) || es_tardia(version) || es_030_s(version);
-        jugador.salto_en_liquido = !(es_supervivencia(version) || es_tardia(version));
+        // Entity.move del jar sube nadando en todas estas builds (`z += 0.04`
+        // con la tecla de salto dentro del agua). Desactivarlo en la familia
+        // 0.24-0.30 dejaba al jugador pegado al fondo.
+        jugador.salto_en_liquido = true;
         // 0.24/0.25: el spawn sale de Level.findSpawn() (mitad central, encima
         // del bloque mas alto y fuera del agua) y no del punto al azar viejo.
         // RD_POS y RD_SPAWN siguen mandando en el arnes de capturas.
@@ -2072,6 +2102,7 @@ impl App {
             invertir_y: false,
             window: None,
             renderer: None,
+            malla_pendiente: VecDeque::new(),
             nivel,
             jugador,
             spawn,
@@ -2108,6 +2139,8 @@ impl App {
             salto_presionado: false,
             toques: Vec::new(),
             mirar_movido: 0.0,
+            mirar_dx: 0.0,
+            mirar_dy: 0.0,
             tap_prueba: std::env::var("RD_TAP_TEST")
                 .map(|v| {
                     v.split(';')
@@ -2228,6 +2261,7 @@ impl App {
             pausa: false,
             pausa_sel: 0,
             pausa_pagina: 0,
+            aviso_pausa: None,
             raton: (0.0, 0.0),
             distancia_corta: false,
             musica: true,
@@ -2817,6 +2851,12 @@ impl App {
                 let caja = self.ancho_boton_pausa(i);
                 menu_lineas.push((texto.clone(), bx + caja / 2.0 - ancho / 2.0, by + 6.0));
             }
+            // Estado de Save/Load: el "Back to game" acaba en y=200, asi que
+            // el aviso va pegado debajo; mas abajo cae sobre los corazones.
+            if let Some(aviso) = &self.aviso_pausa {
+                let ancho = self.ancho_hud(aviso);
+                menu_lineas.push((aviso.clone(), wg / 2.0 - ancho / 2.0, 200.0));
+            }
         }
         // 0.0.23a: menu de pausa con las opciones que la wiki documenta.
         if self.pausa && !es_supervivencia(self.version) && !es_opciones_largas(self.version) {
@@ -3152,6 +3192,13 @@ impl App {
                         && !repeat
                         && matches!(&logical_key, Key::Named(NamedKey::Escape))
                     {
+                        // c/r.java: la pantalla de muerte ya es un menu. Si se
+                        // abre el Game menu encima, el titulo y los botones se
+                        // pisan con "Game over!" y el Score. Escape se ignora;
+                        // el menu de tamanos (Generate new level) si se cancela.
+                        if self.muerto && !self.pausa {
+                            return;
+                        }
                         if self.pausa {
                             // En la pantalla de opciones, Escape vuelve al menu de
                             // pausa; solo desde el menu se sale al juego.
@@ -3622,18 +3669,29 @@ impl App {
     }
 
     fn reconstruir_todo(&mut self) {
+        // Una reconstruccion completa deja sin sentido cualquier chunk que
+        // estuviera pendiente (y sus indices, si el nivel cambio de tamano).
+        self.malla_pendiente.clear();
         let nx = self.nivel.ancho / mesh::CHUNK;
         let ny = self.nivel.alto / mesh::CHUNK;
         let mut capa0 = Vec::with_capacity(nx * ny);
         let mut capa1 = Vec::with_capacity(nx * ny);
+        let mut recorte0 = Vec::with_capacity(nx * ny);
+        let mut recorte1 = Vec::with_capacity(nx * ny);
         let mut liquidos0 = Vec::with_capacity(nx * ny);
         let mut liquidos1 = Vec::with_capacity(nx * ny);
         for cy in 0..ny {
             for cx in 0..nx {
-                capa0.push(mesh::construir(&self.nivel, cx, cy, 0));
-                capa1.push(mesh::construir(&self.nivel, cx, cy, 1));
-                liquidos0.push(mesh::construir_liquidos(&self.nivel, cx, cy, 0));
-                liquidos1.push(mesh::construir_liquidos(&self.nivel, cx, cy, 1));
+                let m = mesh::construir_todo(&self.nivel, cx, cy);
+                let [o0, o1] = m.opaco;
+                let [r0, r1] = m.recorte;
+                let [l0, l1] = m.liquido;
+                capa0.push(o0);
+                capa1.push(o1);
+                recorte0.push(r0);
+                recorte1.push(r1);
+                liquidos0.push(l0);
+                liquidos1.push(l1);
             }
         }
         if self.modo == Modo::Clasico {
@@ -3651,7 +3709,7 @@ impl App {
             ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()))
         };
         if let Some(r) = &mut self.renderer {
-            r.subir_chunks(capa0, capa1, nx, self.nivel.fondo);
+            r.subir_chunks(capa0, capa1, recorte0, recorte1, nx, self.nivel.fondo);
             r.subir_liquidos(liquidos0, liquidos1);
             r.subir_borde(borde, borde_agua);
         }
@@ -3662,10 +3720,53 @@ impl App {
     // quedaba con el bloque viejo hasta el siguiente clic.
     fn reconstruir_cambios(&mut self) {
         if self.renderer.is_none() {
+            self.malla_pendiente.clear();
             return;
         }
+        // Nivel::set apila la misma columna una vez por bloque tocado (una
+        // explosion de radio 4 deja cientos de entradas repetidas). Antes se
+        // remallaban 9 chunks x 4 mallas por columna y el frame se congelaba.
+        // Ahora se pasa a nivel de chunk (cada chunk una sola vez) y se gasta
+        // un presupuesto de tiempo por frame; lo que no entra se queda en
+        // `malla_pendiente` y sale en el frame siguiente.
+        const PRESUPUESTO_MS: u128 = 4;
+        let nx = self.nivel.ancho / mesh::CHUNK;
+        let mut vistas = HashSet::new();
+        let mut nuevos = false;
         for (x, y) in self.nivel.tomar_cambios() {
-            self.tocar_zona(x, y, x, y);
+            if !vistas.insert((x, y)) {
+                continue;
+            }
+            let (cx0, cx1, cy0, cy1) =
+                chunks_tocados(self.nivel.ancho, self.nivel.alto, x, y, x, y);
+            for cy in cy0..=cy1 {
+                for cx in cx0..=cx1 {
+                    let k = cy * nx + cx;
+                    if !self.malla_pendiente.contains(&k) {
+                        self.malla_pendiente.push_back(k);
+                        nuevos = true;
+                    }
+                }
+            }
+        }
+        if nuevos {
+            // Orden estable: el remallado avanza en el mismo sentido siempre.
+            let mut v: Vec<usize> = self.malla_pendiente.drain(..).collect();
+            v.sort_unstable();
+            v.dedup();
+            self.malla_pendiente.extend(v);
+        }
+        let inicio = Instant::now();
+        let mut hechos = 0usize;
+        while let Some(&k) = self.malla_pendiente.front() {
+            // Al menos un chunk por frame, aunque el primero se coma el
+            // presupuesto entero: asi el trabajo siempre avanza.
+            if hechos > 0 && inicio.elapsed().as_millis() >= PRESUPUESTO_MS {
+                break;
+            }
+            self.malla_pendiente.pop_front();
+            self.remallar_chunk(k % nx, k / nx);
+            hechos += 1;
         }
     }
 
@@ -3674,32 +3775,32 @@ impl App {
     // pueden estar en un chunk vecino; antes solo se reconstruia el chunk del
     // bloque y quedaban caras viejas en las costuras de 16.
     fn tocar_zona(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
-        let nx = self.nivel.ancho / mesh::CHUNK;
         let (cx0, cx1, cy0, cy1) =
             chunks_tocados(self.nivel.ancho, self.nivel.alto, x0, y0, x1, y1);
-        let nivel = &self.nivel;
-        let Some(r) = &mut self.renderer else { return };
-        let mut n = 0u32;
         for cy in cy0..=cy1 {
             for cx in cx0..=cx1 {
-                let k = cy * nx + cx;
-                r.actualizar_chunk(
-                    k,
-                    mesh::construir(nivel, cx, cy, 0),
-                    mesh::construir(nivel, cx, cy, 1),
-                );
-                r.actualizar_liquidos(
-                    k,
-                    mesh::construir_liquidos(nivel, cx, cy, 0),
-                    mesh::construir_liquidos(nivel, cx, cy, 1),
-                );
-                n += 2;
+                self.remallar_chunk(cx, cy);
             }
         }
+    }
+
+    /// Remalla un chunk: base y liquidos, las dos capas. Una sola vez por
+    /// chunk aunque el cambio toque varias de sus columnas.
+    fn remallar_chunk(&mut self, cx: usize, cy: usize) {
+        let nx = self.nivel.ancho / mesh::CHUNK;
+        let k = cy * nx + cx;
+        let nivel = &self.nivel;
+        let Some(r) = &mut self.renderer else { return };
+        let m = mesh::construir_todo(nivel, cx, cy);
+        let [o0, o1] = m.opaco;
+        let [r0, r1] = m.recorte;
+        let [l0, l1] = m.liquido;
+        r.actualizar_chunk(k, o0, o1, r0, r1);
+        r.actualizar_liquidos(k, l0, l1);
         if self.modo == Modo::Clasico {
-            self.chunk_updates += n;
+            self.chunk_updates += 2;
         }
-        self.perf_chunks += ((cx1 - cx0 + 1) * (cy1 - cy0 + 1)) as u32;
+        self.perf_chunks += 1;
     }
 
     /// l.java de 0.28-0.30-s: solo se pone sobre aire o agua/lava
@@ -3875,7 +3976,8 @@ impl App {
         if !self.jugador.on_ground || self.paso_dist <= self.paso_siguiente {
             return;
         }
-        self.paso_siguiente += 1.0;
+        // Entity.move del jar: el siguiente paso se marca en la distancia actual + 1.
+        self.paso_siguiente = self.paso_dist + 1.0;
         let x = self.jugador.x.floor() as i32;
         let y = self.jugador.y.floor() as i32;
         let z = (self.jugador.z - 1.82).floor() as i32;
@@ -3889,6 +3991,30 @@ impl App {
             let p = tono / (randf() * 0.2 + 0.9);
             self.audio.tocar_con(&format!("step.{tipo}"), v, p);
         }
+    }
+
+    /// Mob.playStepSound: `Entity.move` deja el paso en `paso_pendiente` al
+    /// cruzar nextStep y aqui se reproduce desde la posicion del mob
+    /// (Level.playSound), con la caida por distancia de `tocar_desde`.
+    fn sonar_paso_mob(&mut self, i: usize) {
+        if !self.sonido || !hay_pasos(self.version) {
+            self.zombis[i].paso_pendiente = None;
+            return;
+        }
+        let Some((muestra, vol, tono)) = self.zombis[i].paso_pendiente.take() else {
+            return;
+        };
+        // getVolume()*0.75 y getPitch() del jar.
+        let v = vol / (randf() * 0.4 + 1.0) * 0.5 * 0.75;
+        let p = tono / (randf() * 0.2 + 0.9);
+        let (x, y, z) = (
+            self.zombis[i].e.x,
+            self.zombis[i].e.y,
+            self.zombis[i].e.z + self.zombis[i].altura_jar(),
+        );
+        let oyente = [self.jugador.x, self.jugador.y, self.jugador.z];
+        self.audio
+            .tocar_desde(&format!("step.{muestra}"), v, p, x, y, z, oyente);
     }
 
     /// 0.24: Mob.fallDistance acumula la velocidad de bajada en el aire y al
@@ -3989,6 +4115,15 @@ impl App {
             // Player.die: cuerpo diminuto que sale empujado y sigue cayendo.
             self.jugador.morir(desde);
             self.keys.clear();
+            self.mouse_repeat = None;
+            self.romper_pos = None;
+            self.romper_prog = 0;
+            self.romper_espera = 0;
+            self.stick = (0.0, 0.0);
+            self.stick_activo = false;
+            self.salto_presionado = false;
+            self.mirar_dx = 0.0;
+            self.mirar_dy = 0.0;
         }
     }
 
@@ -4078,7 +4213,9 @@ impl App {
         for (i, id) in candidatos {
             // Inventory.addResource: misma casilla si el bloque ya estaba y, si
             // no, la primera vacia; con 99 unidades no entra nada.
-            let Some(slot) = self.inv_add(id) else { continue };
+            if self.inv_add(id).is_none() {
+                continue;
+            }
             // 0.25: las setas tambien entran en la barra (Inventory.addResource),
             // para poder comerlas con el derecho. El contador antiguo se
             // conserva para el atajo H del port.
@@ -4086,7 +4223,8 @@ impl App {
                 self.setas_marrons += 1;
             }
             self.bloques[id as usize] = self.bloques[id as usize].saturating_add(1);
-            self.hotbar_sel = slot;
+            // Inventory.addResource NO toca `selected`: recoger un bloque no
+            // cambia la casilla activa de la barra.
             self.items[i].tomar();
             recogidos = true;
         }
@@ -4664,7 +4802,31 @@ impl App {
         // 0.24 tiene la explosion del creeper (mob/a) pero no las flechas
         // del esqueleto; Skeleton$1 nace en 0.25.
         match tipo {
-            TipoMob::Creeper => self.explotar(mx, my, centro),
+            TipoMob::Creeper => {
+                self.explotar(mx, my, centro);
+                // Creeper$1.beforeRemove: Level.explode no suelta particulas,
+                // asi que el jar anade aparte 500 TerrainParticle con el tile
+                // de hojas (a.v) en la posicion del mob. Cada una sale en
+                // `pos + gaussiana * radio / 4` y con velocidad `g / |g|^2`;
+                // la gravedad es `Tile.ak * 0.04` (hojas: 0.4 -> 0.016).
+                let tex = tiles::textura_particula(tiles::HOJAS);
+                for _ in 0..500 {
+                    let gx = rand_gauss() * 4.0 / 4.0;
+                    let gy = rand_gauss() * 4.0 / 4.0;
+                    let gz = rand_gauss() * 4.0 / 4.0;
+                    let l = (gx * gx + gy * gy + gz * gz).sqrt().max(1e-4);
+                    self.particulas.push(Particula::nueva_terreno(
+                        mx + gx,
+                        my + gy,
+                        mz + gz,
+                        gx / l / l,
+                        gy / l / l,
+                        gz / l / l,
+                        tex,
+                        0.016,
+                    ));
+                }
+            }
             TipoMob::Esqueleto if !es_024(self.version) => {
                 let n = ((randf() + randf()) * 3.0 + 4.0) as i32;
                 // Skeleton.access$000 crea las flechas en el mundo; el jugador
@@ -5152,6 +5314,7 @@ impl App {
         self.pausa = true;
         self.pausa_sel = 0;
         self.pausa_pagina = 0;
+        self.aviso_pausa = None;
         if let Some(w) = self.window.clone() {
             let _ = w.set_cursor_grab(winit::window::CursorGrabMode::None);
             w.set_cursor_visible(true);
@@ -5377,6 +5540,7 @@ impl App {
                     // 0.24/0.25 no guardaban un level.dat local jugable.
                     "&7Load level..".to_string()
                 },
+                "Save and quit".to_string(),
             ]
         }
     }
@@ -5655,42 +5819,44 @@ impl App {
                 self.pausa_pagina = 2;
                 self.pausa_sel = 0;
             }
-            3 => self.guardar_nivel(),
+            3 => {
+                self.guardar_nivel();
+            }
             4 => self.cargar_nivel(),
+            5 => {
+                if self.guardar_nivel() {
+                    self.salir = true;
+                }
+            }
             _ => {}
         }
     }
 
     /// "Save level..": escribe level.dat con el mundo actual. No cierra el
     /// menu; el aviso va a la consola del chat para que se vea al volver.
-    fn guardar_nivel(&mut self) {
+    fn guardar_nivel(&mut self) -> bool {
         match self.nivel.save() {
-            Ok(()) => self.chat("Nivel guardado en level.dat.".to_string()),
-            Err(e) => self.chat(format!("No se pudo guardar el nivel: {e}")),
+            Ok(()) => {
+                let aviso = "Nivel guardado en level.dat.".to_string();
+                self.aviso_pausa = Some(aviso.clone());
+                self.chat(aviso);
+                true
+            }
+            Err(e) => {
+                let aviso = format!("No se pudo guardar: {e}");
+                self.aviso_pausa = Some(aviso.clone());
+                self.chat(aviso);
+                false
+            }
         }
     }
 
-    /// "Load level..": Level.load del jar. No se guardan entidades ni jugador
-    /// en level.dat, asi que se reconstruyen como Minecraft.a(Level): jugador
-    /// nuevo en findSpawn, inventario vacio y mobs/objetos fuera.
-    fn cargar_nivel(&mut self) {
-        if self.nivel.load().is_none() {
-            self.chat("No se pudo cargar level.dat.".to_string());
-            return;
-        }
-        let (sx, sy, sz) = self.nivel.find_spawn();
-        self.jugador = Jugador::new(self.nivel.ancho, self.nivel.alto, self.nivel.fondo);
-        self.jugador.escalon = es_027_familia(self.version)
-            || es_tardia(self.version)
-            || es_030_s(self.version);
-        self.jugador.salto_en_liquido = !(es_supervivencia(self.version)
-            || es_tardia(self.version));
-        self.jugador.nacer_en(&self.nivel, sx, sy, sz);
-        self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
-        self.zombis.clear();
-        self.items.clear();
-        self.tnts.clear();
-        self.romper_pos = None;
+    /// Estado inicial de la barra para la version: la paleta creativa de
+    /// 0.28-0.30, o el inventario de supervivencia de 0.30-s (10 TNT en la
+    /// ultima casilla, d/c.b(Player)). Lo usan tanto la carga como la
+    /// generacion de un nivel nuevo; antes solo lo aplicaba App::new y los
+    /// mundos creados desde el menu salian sin los items de serie.
+    fn barra_inicial(&mut self) {
         self.inv_slots = [-1; 9];
         self.inv_count = [0; 9];
         self.inv_pop = [0; 9];
@@ -5703,11 +5869,46 @@ impl App {
             self.hotbar = [0; 9];
             self.pintura = 0;
         }
+        if es_030_s(self.version) {
+            // d/c.b(Player): 10 TNT en la ultima casilla; el resto vacio.
+            self.inv_slots[8] = tiles::TNT as i32;
+            self.inv_count[8] = 10;
+            self.hotbar[8] = tiles::TNT;
+            self.pintura = self.hotbar[self.hotbar_sel];
+        }
+    }
+
+    /// "Load level..": Level.load del jar. No se guardan entidades ni jugador
+    /// en level.dat, asi que se reconstruyen como Minecraft.a(Level): jugador
+    /// nuevo en findSpawn, inventario vacio y mobs/objetos fuera.
+    fn cargar_nivel(&mut self) {
+        if self.nivel.load().is_none() {
+            let aviso = "No se pudo cargar level.dat.".to_string();
+            self.aviso_pausa = Some(aviso.clone());
+            self.chat(aviso);
+            return;
+        }
+        let (sx, sy, sz) = self.nivel.find_spawn();
+        self.jugador = Jugador::new(self.nivel.ancho, self.nivel.alto, self.nivel.fondo);
+        self.jugador.escalon = es_027_familia(self.version)
+            || es_tardia(self.version)
+            || es_030_s(self.version);
+        self.jugador.salto_en_liquido = true;
+        self.jugador.nacer_en(&self.nivel, sx, sy, sz);
+        self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
+        self.zombis.clear();
+        self.items.clear();
+        self.tnts.clear();
+        self.romper_pos = None;
+        self.barra_inicial();
         self.inventario_abierto = false;
         self.reiniciar_supervivencia();
         self.reconstruir_todo();
-        self.cerrar_pausa();
-        self.chat("Nivel cargado desde level.dat.".to_string());
+        // El menu se queda abierto con el aviso: el jar vuelve directo al
+        // juego, pero sin pantalla propia el clic parecia no hacer nada.
+        let aviso = "Nivel cargado desde level.dat.".to_string();
+        self.aviso_pausa = Some(aviso.clone());
+        self.chat(aviso);
     }
 
     /// c/f.java + Minecraft.a(int): "Generate new level" genera un mundo nuevo
@@ -5727,17 +5928,12 @@ impl App {
         self.jugador.escalon = es_027_familia(self.version)
             || es_tardia(self.version)
             || es_030_s(self.version);
-        self.jugador.salto_en_liquido = !(es_supervivencia(self.version)
-            || es_tardia(self.version));
+        self.jugador.salto_en_liquido = true;
         self.jugador.nacer_en(&self.nivel, sx, sy, sz);
         self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
-        // Player nuevo: Inventory() arranca con las nueve casillas vacias.
-        self.inv_slots = [-1; 9];
-        self.inv_count = [0; 9];
-        self.inv_pop = [0; 9];
-        self.hotbar = [0; 9];
-        self.hotbar_sel = 0;
-        self.pintura = 0;
+        // Player nuevo: Inventory() arranca con las nueve casillas vacias, mas
+        // los items de serie de la version (TNT de 0.30-s, paleta creativa).
+        self.barra_inicial();
         self.reiniciar_supervivencia();
         self.reconstruir_todo();
         self.cerrar_pausa();
@@ -5755,6 +5951,9 @@ impl App {
     /// 0.0.14a: mantener el izquierdo construye o rompe cada 0,25 s, como el
     /// original. Solo se repite el izquierdo; el derecho cambia de modo.
     fn repetir_clic(&mut self) {
+        if self.muerto && es_supervivencia(self.version) {
+            return;
+        }
         let a = (self.tick_acc * TPS).clamp(0.0, 1.0);
         // 0.24/0.25: el izquierdo golpea al mob apuntado o rompe, y el derecho
         // coloca, igual que la pulsacion inicial.
@@ -5799,10 +5998,11 @@ impl App {
         };
         let g = crate::render::tactil_geometria(ancho, alto);
         let dist = |c: (f32, f32)| ((x - c.0).powi(2) + (y - c.1).powi(2)).sqrt();
+        let muerto = self.muerto && es_supervivencia(self.version);
         match t.phase {
             TouchPhase::Started => {
                 // Fila de teclas extra (F3, G, TAB...): manda sobre las zonas.
-                let etiquetas = self.teclas_tactiles();
+                let etiquetas = if muerto { Vec::new() } else { self.teclas_tactiles() };
                 let centros = crate::render::teclas_geometria(ancho, alto, etiquetas.len());
                 if let Some(i) = centros
                     .iter()
@@ -5812,7 +6012,10 @@ impl App {
                     self.tecla_tactil(event_loop, id, etiquetas[i]);
                     return;
                 }
-                let zona = if dist(g.stick) < g.stick_r * 1.15 {
+                let zona = if muerto {
+                    // Muerto solo queda tocar la pantalla (Reaparecer/menu).
+                    ZonaTactil::Mirar
+                } else if dist(g.stick) < g.stick_r * 1.15 {
                     ZonaTactil::Stick
                 } else if dist(g.salto) < g.boton_r * 1.2 {
                     ZonaTactil::Salto
@@ -5860,18 +6063,16 @@ impl App {
                         self.mirar_movido += dx.abs() + dy.abs();
                         // Grados por pixel segun la sensibilidad elegida:
                         // dedo hacia abajo, camara hacia abajo, como el raton.
+                        // El giro se acumula y `frame` lo aplica suavizado.
                         let sens = App::sens_tactil();
-                        self.jugador.y_rot += dx * sens;
-                        let dy = dy * sens;
-                        self.jugador.x_rot -= if self.invertir_y { -dy } else { dy };
-                        self.jugador.x_rot = self.jugador.x_rot.clamp(-90.0, 90.0);
+                        self.mirar_dx += dx * sens;
+                        self.mirar_dy += dy * sens;
                     }
                     ZonaTactil::Stick => {
                         let rx = ((x - g.stick.0) / g.stick_r).clamp(-1.0, 1.0);
                         let ry = (-(y - g.stick.1) / g.stick_r).clamp(-1.0, 1.0);
                         self.stick = (rx, ry);
                         self.dedo = (x, y);
-                        self.aplicar_stick();
                     }
                     _ => {}
                 }
@@ -5885,7 +6086,6 @@ impl App {
                     ZonaTactil::Stick => {
                         self.stick = (0.0, 0.0);
                         self.stick_activo = false;
-                        self.aplicar_stick();
                     }
                     ZonaTactil::Salto => {
                         self.keys.remove(" ");
@@ -5921,11 +6121,13 @@ impl App {
 
     /// Teclas extra que esta build entiende, para la fila de botones de arriba.
     fn teclas_tactiles(&self) -> Vec<&'static str> {
-        let mut v: Vec<&'static str> = vec!["II", "F3"];
+        let mut v: Vec<&'static str> = vec!["II", "F2", "F3"];
         if self.modo == Modo::Legacy {
             v.push("G");
         }
-        if es_supervivencia(self.version) || es_lista_jugadores(self.version) {
+        if es_supervivencia(self.version) {
+            v.push("TAB_FLECHA");
+        } else if es_lista_jugadores(self.version) {
             v.push("TAB");
         }
         if tiene_mute_m(self.version) {
@@ -5955,6 +6157,9 @@ impl App {
                 }
             }
             "F3" => self.alternar_fps(),
+            // Captura: mismo efecto que F2 en el teclado, sin depender de
+            // RD_F2_SHOTS (en el telefono no hay teclado).
+            "F2" => self.pedir_captura = true,
             // RubyDung: G suelta un zombi donde esta el jugador.
             "G" => {
                 let mut z = Zombie::new(
@@ -5966,7 +6171,7 @@ impl App {
                 z.e.set_pos(self.jugador.x, self.jugador.y, self.jugador.z);
                 self.zombis.push(z);
             }
-            "TAB" => {
+            "TAB" | "TAB_FLECHA" => {
                 if es_supervivencia(self.version) {
                     self.disparar_jugador();
                 } else if es_lista_jugadores(self.version) {
@@ -6004,6 +6209,10 @@ impl App {
     /// si no, manda un clic izquierdo donde esta el dedo, para que funcionen los
     /// botones del jar (Reaparecer, menu de pausa, inventario).
     fn tocar_pantalla(&mut self, event_loop: &ActiveEventLoop, id: WindowId, x: f32, y: f32) {
+        if self.muerto && es_supervivencia(self.version) {
+            self.clic_en(event_loop, id, x, y);
+            return;
+        }
         // El dedo llega en pixeles del lienzo; `inner_size()` no lleva el giro en
         // Android y dejaba la barra y el inventario fuera de su sitio.
         let (ancho, alto) = match &self.renderer {
@@ -6071,21 +6280,23 @@ impl App {
         }
     }
 
-    /// Traduce el stick a las teclas que ya lee el tick (`w`/`a`/`s`/`d`).
-    fn aplicar_stick(&mut self) {
-        let (x, y) = self.stick;
-        for (tecla, on) in [
-            ("w", y > 0.25),
-            ("s", y < -0.25),
-            ("a", x < -0.25),
-            ("d", x > 0.25),
-        ] {
-            if on {
-                self.keys.insert(tecla.to_string());
-            } else {
-                self.keys.remove(tecla);
-            }
+    /// Stick analogico con zona muerta radial y curva de respuesta suave:
+    /// devuelve (adelante, derecha) en -1..1. El centro no tiembla y el borde
+    /// da velocidad completa.
+    fn stick_actual(&self) -> (f32, f32) {
+        if !self.stick_activo {
+            return (0.0, 0.0);
         }
+        let (x, y) = self.stick;
+        let mag = (x * x + y * y).sqrt();
+        const ZONA_MUERTA: f32 = 0.12;
+        if mag <= ZONA_MUERTA {
+            return (0.0, 0.0);
+        }
+        let g = ((mag - ZONA_MUERTA) / (1.0 - ZONA_MUERTA)).clamp(0.0, 1.0);
+        let curva = g * g * (3.0 - 2.0 * g);
+        let escala = curva / mag;
+        (y * escala, x * escala)
     }
 
     /// Boton de romper o poner: elige el boton del raton que hace eso en esta
@@ -6097,6 +6308,9 @@ impl App {
         romper: bool,
         state: ElementState,
     ) {
+        if self.muerto && es_supervivencia(self.version) {
+            return;
+        }
         let button = if self.modo == Modo::Legacy
             || (self.modo == Modo::Clasico && !self.modo_edicion)
         {
@@ -6221,13 +6435,23 @@ impl ApplicationHandler for App {
             nombres.push("mob/sheep.png");
             nombres.push("mob/sheep_fur.png");
         }
+        // HumanoidMob dibuja el modelo `humanoid.armor` con armor/plate.png
+        // (0.24-0.27 y 0.30-s; las creativas tambien traen el PNG). Va al
+        // final de la tira para no mover los trozos que ya usan los mobs.
+        let mut armadura_piel = None;
+        if es_supervivencia(version) || es_tardia(version) {
+            armadura_piel = Some(nombres.len());
+            nombres.push("armor/plate.png");
+        }
         // Piel propia de la instancia (RD_SKIN, un PNG 64x32 o 64x64 del
         // launcher). Se usa solo para el jugador: ocupa el primer trozo de la
         // tira y los mobs conservan las suyas.
         let propia = std::env::var_os("RD_SKIN")
             .map(PathBuf::from)
             .and_then(|p| crate::render::cargar_png_de_ruta(&p));
-        let base = propia.or_else(|| pedir_piel(nombres[0]));
+        let base = propia
+            .or_else(|| pedir_piel(nombres[0]))
+            .or_else(|| crate::render::cargar_png_de_bytes(PIEL_MOBS_ALT));
         if let Some(base) = base {
             let ancho = 64 * nombres.len() as u32;
             let mut tira = vec![0u8; (ancho * 32 * 4) as usize];
@@ -6264,6 +6488,11 @@ impl ApplicationHandler for App {
             }
             renderer.pon_piel(ancho, 32, &tira);
             crate::entity::fijar_ancho_piel(ancho);
+            if let Some(i) = armadura_piel {
+                // Cada trozo de la tira mide 64 texels: el modelo de armadura
+                // suma este desplazamiento a su u como el resto de pieles.
+                crate::entity::fijar_piel_armadura(64 * i as u32);
+            }
         }
         renderer.mostrar_cruz = true;
         // rd-160052 pinta la GUI en pixeles (glOrtho(0, width, height, 0)): el
@@ -6727,15 +6956,42 @@ impl App {
         // Con la consola abierta el jugador no se mueve: las teclas son texto.
         let bloqueado = self.chat_abierto
             || (self.inventario_abierto && !es_021a(self.version))
-            || self.pausa;
+            || self.pausa
+            || (self.muerto && es_supervivencia(self.version));
+        // Giro tactil suavizado: se consume la mayor parte del acumulado
+        // segun el dt para que el arrastre del dedo no de tirones. Con una
+        // pantalla delante se descarta el resto pendiente.
+        if bloqueado {
+            self.mirar_dx = 0.0;
+            self.mirar_dy = 0.0;
+        } else if self.mirar_dx != 0.0 || self.mirar_dy != 0.0 {
+            let alpha = 1.0 - (-dt * 32.0).exp();
+            let yaw = self.mirar_dx * alpha;
+            let dy = self.mirar_dy * alpha;
+            self.mirar_dx -= yaw;
+            self.mirar_dy -= dy;
+            if self.mirar_dx.abs() < 0.002 {
+                self.mirar_dx = 0.0;
+            }
+            if self.mirar_dy.abs() < 0.002 {
+                self.mirar_dy = 0.0;
+            }
+            self.jugador.y_rot += yaw;
+            self.jugador.x_rot -= if self.invertir_y { -dy } else { dy };
+            self.jugador.x_rot = self.jugador.x_rot.clamp(-90.0, 90.0);
+        }
+        let (stick_f, stick_s) = if bloqueado { (0.0, 0.0) } else { self.stick_actual() };
         let f: f32 = if bloqueado { 0.0 } else {
             (if self.keys.contains("w") || self.keys.contains("arrowup") { 1.0 } else { 0.0 })
                 - (if self.keys.contains("s") || self.keys.contains("arrowdown") { 1.0 } else { 0.0 })
+                + stick_f
         };
         let mut s: f32 = if bloqueado { 0.0 } else {
             (if self.keys.contains("d") || self.keys.contains("arrowright") { 1.0 } else { 0.0 })
                 - (if self.keys.contains("a") || self.keys.contains("arrowleft") { 1.0 } else { 0.0 })
+                + stick_s
         };
+        let f = f.clamp(-1.0, 1.0);
         // Arnés de capturas: caminar sin teclado.
         let mut f = f;
         // RD_PASEO: camina unos segundos a partir del segundo 2.
@@ -7285,6 +7541,7 @@ impl App {
                         }
                     }
                     self.zombis[i].tick_survival(&self.nivel, agua, lava, bajo_agua);
+                    self.sonar_paso_mob(i);
                     // Mob.hurt -> die: el premio se da al morir y el mob se
                     // queda 20 ticks tendido antes de beforeRemove.
                     if self.zombis[i].salud <= 0 && !self.zombis[i].premiado {
@@ -7300,6 +7557,7 @@ impl App {
                     self.empujar(i);
                 } else {
                     self.zombis[i].tick_con(&self.nivel, Fisica::ZOMBI_LEGACY);
+                    self.sonar_paso_mob(i);
                 }
                 if self.zombis[i].e.z < -100.0 {
                     self.zombis.swap_remove(i);
@@ -7820,8 +8078,8 @@ impl App {
             r.cielo_plano_color = color_cielo_plano(self.version);
             r.nubes_dim = [
                 self.nivel.ancho as f32,
-                self.nivel.fondo as f32,
                 self.nivel.alto as f32,
+                self.nivel.fondo as f32,
             ];
             // 0.0.13a_03 elige GL_EXP: agua 0.02/0.02/0.2 con densidad 0.1,
             // lava 0.6/0.1/0 con densidad 2.0. Antes de 13a la niebla de lava
@@ -8058,7 +8316,11 @@ impl App {
             } else {
                 None
             };
-            r.mostrar_cruz = !self.pausa && !self.inventario_abierto;
+            // El jar pinta la cruz dentro del HUD, debajo del velo de muerte; en
+            // el telefono el "+" se veia a pleno brillo sobre "Game over!" y
+            // tapaba el texto. Se oculta mientras hay pantalla de muerte.
+            let cruz = !self.pausa && !self.inventario_abierto && !self.muerto;
+            r.mostrar_cruz = cruz;
             // La barra rapida sigue en pantalla durante la pausa (el jar solo
             // pinta el velo encima); antes se vaciaba y el HUD desaparecia.
             if (es_019a(self.version) || es_supervivencia(self.version) || es_tardia(self.version))
@@ -9388,7 +9650,7 @@ mod tests {
         }
         let mut j = Jugador::new(256, 256, 64);
         j.set_pos(100.5, 170.5, 45.0);
-        for _ in 0..60 {
+        for _ in 0..100 {
             j.tick_con(&nivel, 0.0, 0.0, false, false, false, true);
         }
         println!("asentado x={:.4} y={:.4} pie={:.4} on={} v=({:.4},{:.4})",
@@ -10361,5 +10623,59 @@ mod red_tests {
         assert!(arriba < 120.0);
         // Detras de la camara no se dibuja nada.
         assert!(proyectar_nombre([0.0, 1.62, 0.0], 0.0, 0.0, [0.0, 1.62, 4.0], 4.0 / 3.0, 320.0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests_paridad_tactil_y_pausa {
+    use super::*;
+
+    #[test]
+    fn el_boton_tab_tactil_distingue_survival_de_lista() {
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        let teclas = app.teclas_tactiles();
+        assert!(teclas.contains(&"TAB_FLECHA"));
+        assert!(!teclas.contains(&"TAB"));
+        let mut app = App::new("c0.0.17a", Modo::Clasico);
+        let teclas = app.teclas_tactiles();
+        assert!(teclas.contains(&"TAB"));
+        assert!(!teclas.contains(&"TAB_FLECHA"));
+        app.modo = Modo::Legacy;
+        assert!(app.teclas_tactiles().contains(&"G"));
+    }
+
+    #[test]
+    fn la_pausa_tiene_save_and_quit_en_la_sexta_casilla() {
+        for v in ["0.24_SURVIVAL_TEST", "0.25_SURVIVAL_TEST", "0.30-s"] {
+            let app = App::new(v, Modo::Clasico);
+            let etiquetas = app.etiquetas_pausa();
+            assert_eq!(etiquetas.len(), 6, "{v}");
+            assert_eq!(etiquetas[5], "Save and quit", "{v}");
+        }
+        let app = App::new("0.0.23a", Modo::Clasico);
+        let etiquetas = app.etiquetas_pausa();
+        assert!(etiquetas.iter().any(|e| e == "Save and quit"));
+    }
+
+    #[test]
+    fn el_stick_tiene_zona_muerta_y_curva_suave() {
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.stick_activo = false;
+        app.stick = (1.0, 1.0);
+        assert_eq!(app.stick_actual(), (0.0, 0.0));
+        app.stick_activo = true;
+        app.stick = (0.05, -0.05);
+        assert_eq!(app.stick_actual(), (0.0, 0.0));
+        app.stick = (0.0, 0.5);
+        let (f, s) = app.stick_actual();
+        assert!(f > 0.0 && f < 0.5, "f={f}");
+        assert_eq!(s, 0.0);
+        app.stick = (1.0, 0.0);
+        let (f, s) = app.stick_actual();
+        assert_eq!(f, 0.0);
+        assert!((s - 1.0).abs() < 1e-5, "s={s}");
+        app.stick = (0.0, 1.0);
+        let (f, _) = app.stick_actual();
+        assert!((f - 1.0).abs() < 1e-5, "f={f}");
     }
 }

@@ -58,6 +58,9 @@ pub struct Particula {
     pub dueno: Option<u32>,
     /// Arrow.hasHit: la flecha se quedo clavada y ya no se mueve.
     pub clavada: bool,
+    /// Direccion de vuelo en el impacto. Al clavarse la velocidad se pone a
+    /// cero y el render necesita el eje original para orientar el quad.
+    dir_clavada: [f32; 3],
     clavada_t: i32,
     gravedad: f32,
 }
@@ -87,6 +90,7 @@ impl Particula {
             es_flecha: false,
             dueno: None,
             clavada: false,
+            dir_clavada: [0.0, 0.0, -1.0],
             clavada_t: 0,
             gravedad: 0.04,
         };
@@ -365,8 +369,11 @@ impl Particula {
         // Entity.move con la caja de 0.2x0.2
         let (cx, cy, cz) = self.mover(nivel, xa, ya, za);
         if self.es_flecha && (cx || cy || cz) {
-            // Arrow: al chocar se clava (hasHit) y deja de moverse.
+            // Arrow: al chocar se clava (hasHit) y deja de moverse. La
+            // direccion del vuelo se guarda antes de anular la velocidad: el
+            // render la usa para que la flecha clavada apunte a donde iba.
             self.clavada = true;
+            self.dir_clavada = [xa, ya, za];
             self.xd = 0.0;
             self.yd = 0.0;
             self.zd = 0.0;
@@ -451,8 +458,13 @@ impl Particula {
         // de la entidad. El spawn del esqueleto ya pone ese centro sobre el
         // suelo (juego.rs).
         let cz = self.zo + (self.z - self.zo) * a - 0.125;
-        // Eje en ejes del port: x, fondo (y) y alto (z).
-        let mut d = [self.xd, self.yd, self.zd];
+        // Eje en ejes del port: x, fondo (y) y alto (z). Clavada, la velocidad
+        // ya es cero: se usa la direccion que traia al chocar.
+        let mut d = if self.clavada && self.es_flecha {
+            self.dir_clavada
+        } else {
+            [self.xd, self.yd, self.zd]
+        };
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if l < 1e-4 {
             d = [0.0, 0.0, -1.0];
