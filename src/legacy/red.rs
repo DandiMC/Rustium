@@ -58,12 +58,16 @@ pub enum Evento {
     Bloque((i32, i32, i32), u8),
     /// Alguien se fue.
     Sale(u32),
+    /// Salud nueva de alguien (0 = muerto).
+    Salud { id: u32, salud: i32 },
     /// Mundo del anfitrion, para reemplazar el del cliente.
     Mundo {
         ancho: usize,
         alto: usize,
         fondo: usize,
         bloques: Vec<u8>,
+        /// Punto de aparicion para el cliente: x, y, altura (ojos), yaw.
+        spawn: (f32, f32, f32, f32),
     },
 }
 
@@ -71,6 +75,27 @@ struct Par {
     id: u32,
     nombre: String,
     escritura: Mutex<TcpStream>,
+}
+
+/// Foto viva del anfitrion: lo que se manda a cada cliente que entra, con el
+/// mundo y la posicion actuales del anfitrion (no los del arranque).
+struct EstadoAnfitrion {
+    ancho: usize,
+    alto: usize,
+    fondo: usize,
+    bloques: Vec<u8>,
+    spawn: (f32, f32, f32, f32),
+}
+
+fn indice_bloque(e: &EstadoAnfitrion, (x, y, z): (i32, i32, i32)) -> Option<usize> {
+    if x < 0 || y < 0 || z < 0 {
+        return None;
+    }
+    let (x, y, z) = (x as usize, y as usize, z as usize);
+    if x >= e.ancho || y >= e.alto || z >= e.fondo {
+        return None;
+    }
+    Some((z * e.alto + y) * e.ancho + x)
 }
 
 /// Envuelve una sesion abierta. Es `Send` y se queda quieta en el App.
@@ -82,6 +107,7 @@ pub struct Sesion {
     rx: Receiver<Evento>,
     /// Copia del emisor para que los hilos del anfitrion puedan dejar eventos.
     tx: Sender<Evento>,
+    estado: Option<Arc<Mutex<EstadoAnfitrion>>>,
 }
 
 impl Sesion {
@@ -91,6 +117,7 @@ impl Sesion {
         ancho: usize,
         alto: usize,
         fondo: usize,
+        spawn: (f32, f32, f32, f32),
     ) -> Result<Self, String> {
         let puerto = puerto_tcp();
         let oyente = TcpListener::bind((Ipv4Addr::UNSPECIFIED, puerto))
@@ -100,6 +127,13 @@ impl Sesion {
         let nombre_anfitrion = limpiar_nombre(nombre);
         let pares: Arc<Mutex<Vec<Arc<Par>>>> = Arc::new(Mutex::new(Vec::new()));
         let siguiente = Arc::new(Mutex::new(1u32));
+        let estado = Arc::new(Mutex::new(EstadoAnfitrion {
+            ancho,
+            alto,
+            fondo,
+            bloques,
+            spawn,
+        }));
 
         // UDP: responde a quien pregunte donde esta la partida.
         anunciar(puerto);
@@ -109,7 +143,7 @@ impl Sesion {
             let tx = tx.clone();
             let pares = pares.clone();
             let siguiente = siguiente.clone();
-            let mundo = comprimir(&bloques);
+            let estado = estado.clone();
             std::thread::spawn(move || {
                 for flujo in oyente.incoming() {
                     let Ok(flujo) = flujo else { continue };
@@ -130,6 +164,7 @@ impl Sesion {
                         *n += 1;
                         id
                     };
+                    remsg(format!("anfitrion: entra {nombre} id={id}"));
                     // El socket aceptado es el de escritura; el de lectura es el
                     // duplicado. Asi no queda ningun duplicado suelto que cerrar.
                     let escritura = flujo;
@@ -138,6 +173,22 @@ impl Sesion {
                         nombre: nombre.clone(),
                         escritura: Mutex::new(escritura),
                     });
+                    // Foto actual (el anfitrion pudo moverse o editar bloques
+                    // desde que abrio la partida) antes de bloquear `pares`.
+                    let (mundo, ancho, alto, fondo, spawn) = {
+                        let e = estado.lock().unwrap();
+                        (
+                            comprimir(&e.bloques),
+                            e.ancho,
+                            e.alto,
+                            e.fondo,
+                            e.spawn,
+                        )
+                    };
+                    let spawn_linea = format!(
+                        "SPAWN {:.3} {:.3} {:.3} {:.2}\n",
+                        spawn.0, spawn.1, spawn.2, spawn.3
+                    );
                     {
                         let mut lista = pares.lock().unwrap();
                         // El nuevo recibe el mundo y los que ya estaban.
@@ -155,6 +206,10 @@ impl Sesion {
                             continue;
                         }
                         if flujo.write_all(&mundo).is_err() {
+                            continue;
+                        }
+                        // La aparicion va pegada al mundo, antes de los ENTRA.
+                        if flujo.write_all(spawn_linea.as_bytes()).is_err() {
                             continue;
                         }
                         if flujo.write_all(extra.as_bytes()).is_err() {
@@ -180,8 +235,10 @@ impl Sesion {
                     // Hilo que lee a este cliente.
                     let tx = tx.clone();
                     let pares = pares.clone();
+                    let estado = estado.clone();
                     std::thread::spawn(move || {
                         let mut fin = "eof".to_string();
+                        let mut m_n = 0u32;
                         for linea in lector.lines() {
                             let linea = match linea {
                                 Ok(l) => l,
@@ -193,11 +250,36 @@ impl Sesion {
                             match leer_linea(&linea) {
                                 Some(Linea::Mueve(j)) => {
                                     difundir(&pares, par.id, &linea, false);
+                                    m_n = m_n.wrapping_add(1);
+                                    if m_n % 10 == 0 {
+                                        remsg(format!(
+                                            "anfitrion: M de {} en ({:.1}, {:.1}, {:.1})",
+                                            par.id, j.x, j.y, j.z
+                                        ));
+                                    }
                                     let _ = tx.send(Evento::Mueve(j));
                                 }
                                 Some(Linea::Bloque(p, b)) => {
                                     difundir(&pares, par.id, &linea, false);
+                                    remsg(format!(
+                                        "anfitrion: bloque de {} {:?} = {}",
+                                        par.id, p, b
+                                    ));
+                                    if let Ok(mut e) = estado.lock() {
+                                        if let Some(i) = indice_bloque(&e, p) {
+                                            e.bloques[i] = b;
+                                        }
+                                    }
                                     let _ = tx.send(Evento::Bloque(p, b));
+                                }
+                                Some(Linea::Salud { id: _, salud }) => {
+                                    remsg(format!(
+                                        "anfitrion: salud de {} = {}",
+                                        par.id, salud
+                                    ));
+                                    let linea = format!("SALUD {} {}", par.id, salud);
+                                    difundir(&pares, par.id, &linea, false);
+                                    let _ = tx.send(Evento::Salud { id: par.id, salud });
                                 }
                                 Some(Linea::Sale) | None => break,
                                 _ => {}
@@ -217,6 +299,7 @@ impl Sesion {
             propio: None,
             rx,
             tx,
+            estado: Some(estado),
         })
     }
 
@@ -271,6 +354,13 @@ impl Sesion {
         if zip.len() != esperado {
             return Err(format!("mundo incompleto: {} de {esperado}", zip.len()));
         }
+        // SPAWN x y z yaw: donde aparece este cliente en el mundo del anfitrion.
+        let mut linea = String::new();
+        lector.read_line(&mut linea).map_err(|e| e.to_string())?;
+        let spawn = match leer_linea(linea.trim()) {
+            Some(Linea::Spawn(x, y, z, yaw)) => (x, y, z, yaw),
+            _ => return Err(format!("respuesta inesperada: {}", linea.trim())),
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         let salida = Arc::new(Mutex::new(escritura));
         {
@@ -296,6 +386,9 @@ impl Sesion {
                         Some(Linea::Bloque(p, b)) => {
                             let _ = tx.send(Evento::Bloque(p, b));
                         }
+                        Some(Linea::Salud { id, salud }) => {
+                            let _ = tx.send(Evento::Salud { id, salud });
+                        }
                         Some(Linea::Sale) => break,
                         _ => {}
                     }
@@ -314,12 +407,14 @@ impl Sesion {
             propio: Some(salida),
             rx,
             tx,
+            estado: None,
         };
         let _ = sesion.tx.send(Evento::Mundo {
             ancho,
             alto,
             fondo,
             bloques: zip,
+            spawn,
         });
         Ok(sesion)
     }
@@ -366,6 +461,15 @@ impl Sesion {
     }
 
     pub fn mueve(&self, jugador: &Jugador) {
+        // La posicion del anfitrion es la referencia para el SPAWN que recibe
+        // el proximo cliente, aunque el anfitrion se haya movido mientras tanto.
+        if self.rol == Rol::Anfitrion && jugador.id == self.id {
+            if let Some(est) = &self.estado {
+                if let Ok(mut e) = est.lock() {
+                    e.spawn = (jugador.x, jugador.y, jugador.z, jugador.yaw);
+                }
+            }
+        }
         self.repartir(
             &format!(
                 "M {} {:.3} {:.3} {:.3} {:.2} {:.2}",
@@ -376,7 +480,39 @@ impl Sesion {
     }
 
     pub fn bloque(&self, (x, y, z): (i32, i32, i32), id: u8) {
+        if self.rol == Rol::Anfitrion {
+            if let Some(est) = &self.estado {
+                if let Ok(mut e) = est.lock() {
+                    if let Some(i) = indice_bloque(&e, (x, y, z)) {
+                        e.bloques[i] = id;
+                    }
+                }
+            }
+        }
         self.repartir(&format!("B {x} {y} {z} {id}"), None);
+    }
+
+    /// El anfitrion cambio muchos bloques de golpe (filtros del juego):
+    /// actualiza la copia que se manda a los clientes que entren despues.
+    pub fn mundo(&self, bloques: &[u8]) {
+        if self.rol == Rol::Anfitrion {
+            if let Some(est) = &self.estado {
+                if let Ok(mut e) = est.lock() {
+                    if e.bloques.len() == bloques.len() {
+                        e.bloques.copy_from_slice(bloques);
+                    }
+                }
+            }
+        }
+    }
+
+    /// La salud propia viaja a los demas; el anfitrion la reenvia a todos sus
+    /// clientes y el cliente se la manda al anfitrion.
+    pub fn salud(&self, id: u32, salud: i32) {
+        match self.rol {
+            Rol::Cliente => self.repartir(&format!("SALUD {id} {salud}"), None),
+            Rol::Anfitrion => self.repartir(&format!("SALUD {id} {salud}"), Some(id)),
+        }
     }
 }
 
@@ -486,6 +622,8 @@ enum Linea {
     Mueve(Jugador),
     Bloque((i32, i32, i32), u8),
     Entra(Jugador),
+    Salud { id: u32, salud: i32 },
+    Spawn(f32, f32, f32, f32),
     Sale,
 }
 
@@ -528,6 +666,18 @@ fn leer_linea(linea: &str) -> Option<Linea> {
                 yaw: 0.0,
                 pitch: 0.0,
             }))
+        }
+        "SALUD" => {
+            let id = it.next()?.parse().ok()?;
+            let salud = it.next()?.parse().ok()?;
+            Some(Linea::Salud { id, salud })
+        }
+        "SPAWN" => {
+            let x = it.next()?.parse().ok()?;
+            let y = it.next()?.parse().ok()?;
+            let z = it.next()?.parse().ok()?;
+            let yaw = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            Some(Linea::Spawn(x, y, z, yaw))
         }
         "SALE" => Some(Linea::Sale),
         _ => None,
@@ -619,7 +769,7 @@ mod tests {
         };
         std::env::set_var("RD_RED_PORT", libre.to_string());
         std::env::set_var("RD_RED_UDP", udp.to_string());
-        let host = Sesion::anfitrion("Anfitrion", mundo_prueba(), 8, 8, 8).unwrap();
+        let host = Sesion::anfitrion("Anfitrion", mundo_prueba(), 8, 8, 8, (4.5, 4.5, 7.5, 0.0)).unwrap();
         let destino = SocketAddr::from((Ipv4Addr::LOCALHOST, libre));
         let cliente = Sesion::unir("Dani", Some(destino)).unwrap();
         let mut host_vistos = 0;
@@ -658,7 +808,7 @@ mod tests {
         std::env::set_var("RD_RED_UDP", udp.to_string());
         let (a, b, c) = (256usize, 64usize, 256usize);
         let mundo: Vec<u8> = (0..a * b * c).map(|i| ((i / 7) % 5) as u8).collect();
-        let host = Sesion::anfitrion("Anfitrion", mundo.clone(), a, b, c).unwrap();
+        let host = Sesion::anfitrion("Anfitrion", mundo.clone(), a, b, c, (0.0, 0.0, 0.0, 0.0)).unwrap();
         let destino = SocketAddr::from((Ipv4Addr::LOCALHOST, libre));
         let cliente = Sesion::unir("Dani", Some(destino)).unwrap();
         let mut host_vistos = 0;
@@ -708,16 +858,25 @@ mod tests {
         std::env::set_var("RD_RED_PORT", libre.to_string());
         std::env::set_var("RD_RED_UDP", udp.to_string());
 
-        let host = Sesion::anfitrion("Anfitrion", mundo_prueba(), 8, 8, 8).unwrap();
+        let host = Sesion::anfitrion(
+            "Anfitrion",
+            mundo_prueba(),
+            8,
+            8,
+            8,
+            (12.5, 20.5, 30.5, 90.0),
+        )
+        .unwrap();
         let destino = SocketAddr::from((Ipv4Addr::LOCALHOST, libre));
         let cliente = Sesion::unir("Dani", Some(destino)).unwrap();
 
-        // El cliente recibe el mundo entero.
+        // El cliente recibe el mundo entero con su punto de aparicion.
         let mundo = espera("paso", &cliente, |e| matches!(e, Evento::Mundo { .. }), 2000);
         match mundo {
-            Evento::Mundo { ancho, alto, fondo, bloques } => {
+            Evento::Mundo { ancho, alto, fondo, bloques, spawn } => {
                 assert_eq!((ancho, alto, fondo), (8, 8, 8));
                 assert_eq!(bloques, mundo_prueba());
+                assert_eq!(spawn, (12.5, 20.5, 30.5, 90.0));
             }
             _ => unreachable!(),
         }
@@ -761,6 +920,20 @@ mod tests {
         let b = espera("paso", &host, |e| matches!(e, Evento::Bloque(..)), 2000);
         match b {
             Evento::Bloque(p, id) => assert_eq!((p, id), ((6, 7, 8), 3)),
+            _ => unreachable!(),
+        }
+
+        // La salud del cliente llega al anfitrion y la del anfitrion al cliente.
+        cliente.salud(cliente_id, 14);
+        let s = espera("paso", &host, |e| matches!(e, Evento::Salud { .. }), 2000);
+        match s {
+            Evento::Salud { id, salud } => assert_eq!((id, salud), (cliente_id, 14)),
+            _ => unreachable!(),
+        }
+        host.salud(0, 7);
+        let s = espera("paso", &cliente, |e| matches!(e, Evento::Salud { .. }), 2000);
+        match s {
+            Evento::Salud { id, salud } => assert_eq!((id, salud), (0, 7)),
             _ => unreachable!(),
         }
 

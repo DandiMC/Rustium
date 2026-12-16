@@ -237,6 +237,18 @@ impl Nivel {
         n
     }
 
+    /// Mundo que llega del anfitrion por la red, con las dimensiones que el
+    /// anfitrion tenga (el cliente pudo estar en un mundo local de otro tamano).
+    pub fn de_red(ancho: usize, alto: usize, fondo: usize, bloques: Vec<u8>) -> Self {
+        let mut n = Self::vacio(1, ancho, alto, fondo, Formato::Cabecera13a);
+        n.blocks = bloques;
+        n.lava_cada = 3;
+        n.plantas_no_decauen = true;
+        n.muro_invisible = true;
+        n.calc_light(0, 0, ancho, alto);
+        n
+    }
+
     /// El mundo de 0.0.24/0.25 generado desde la semilla, sin leer `level.dat`.
     /// Es el mismo que `new_clasico_024` cuando no hay nivel guardado; existe
     /// para que el careo contra el jar pueda fijar la semilla.

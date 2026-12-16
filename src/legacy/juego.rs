@@ -1512,6 +1512,10 @@ struct OtroJugador {
     a: f32,
     /// El primer paquete ya coloco al jugador: no se interpola desde (0,0,0).
     visto: bool,
+    /// Segundos que quedan de la inclinacion y el destello de dano.
+    dolor_t: f32,
+    /// Segundos desde que se sabe que esta muerto (para el desplome).
+    muerte_t: f32,
 }
 
 /// Proyecta un punto del mundo (x, altura, y) a la GUI de 240 de alto, con el
@@ -1643,6 +1647,12 @@ pub struct App {
     otros: Vec<OtroJugador>,
     /// Segundos desde el ultimo paquete de posicion.
     red_t: f32,
+    /// Segundos desde el ultimo latido de salud.
+    red_salud_t: f32,
+    /// Ultima salud enviada por la red.
+    red_salud_enviada: i32,
+    /// Aviso breve de la red en el HUD: (texto, segundos que quedan).
+    red_aviso: Option<(String, f32)>,
     /// Ya se intento abrir/entrar una vez: no se repite en cada `resumed`.
     red_probado: bool,
     /// RD_CAPTURA: lista de PNG con sus segundos (ver `capturas`).
@@ -1668,6 +1678,8 @@ pub struct App {
     paseo_ini: f32,
     poner: bool,
     puesto: bool,
+    /// Arnés: RD_DANO="seg,danio;seg,danio" aplica daño en esos instantes.
+    dano_arnes: Vec<(f32, i32)>,
     /// Arnés: coloca al jugador a un lado del spawn mirando al otro lado.
     /// `Some(true)` = este (+x), `Some(false)` = oeste (-x), a 3 bloques.
     encuentro: Option<bool>,
@@ -2175,6 +2187,9 @@ impl App {
             red: None,
             otros: Vec::new(),
             red_t: 0.0,
+            red_salud_t: 0.0,
+            red_salud_enviada: 20,
+            red_aviso: None,
             red_probado: false,
             captura_t: 0.0,
             captura_pedida: false,
@@ -2233,6 +2248,16 @@ impl App {
                 .unwrap_or(2.0),
             poner: std::env::var_os("RD_PONER").is_some(),
             puesto: false,
+            dano_arnes: std::env::var("RD_DANO")
+                .map(|v| {
+                    v.split(';')
+                        .filter_map(|p| {
+                            let (s, d) = p.split_once(',')?;
+                            Some((s.trim().parse().ok()?, d.trim().parse().ok()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             encuentro: std::env::var("RD_ENCUENTRO").ok().map(|v| v.trim() != "oeste"),
             despejar: std::env::var_os("RD_DESPEJAR").is_some(),
             despejado: false,
@@ -2799,6 +2824,12 @@ impl App {
                 2.0,
                 22.0,
             ));
+        }
+        // Aviso breve de la red (dano o muerte de otro jugador).
+        if let Some((txt, _)) = &self.red_aviso {
+            let (wg, _) = self.tamano_gui();
+            let ancho = self.ancho_hud(txt);
+            lineas.push((txt.clone(), (wg / 2.0 - ancho / 2.0).max(2.0), 36.0));
         }
         // Pantalla de muerte del jar (c/p.java): velo en gradiente, "Game over!"
         // a doble tamano en y=60 (30 con glScalef(2,2,2)), el Score en y=100 y
@@ -3528,6 +3559,80 @@ impl App {
                     }
     }
 
+    /// Busca un sitio seco y libre junto al anfitrion para que aparezca el
+    /// cliente que entra. Devuelve (x, y, altura de ojos, yaw) mirando hacia el
+    /// anfitrion, para que los dos se vean al entrar.
+    fn sitio_junto(
+        nivel: &Nivel,
+        px: f32,
+        py: f32,
+        pz: f32,
+        yaw_host: f32,
+    ) -> (f32, f32, f32, f32) {
+        let pies = (pz - 1.62).floor() as i32;
+        let bx = px.floor() as i32;
+        let by = py.floor() as i32;
+        let (sy_rot, cy_rot) = yaw_host.to_radians().sin_cos();
+        let mut cands: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
+        for dx in -4..=4 {
+            for dy in -4..=4 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let cx = bx + dx;
+                let cy = by + dy;
+                if cx < 1
+                    || cy < 1
+                    || cx >= nivel.ancho as i32 - 1
+                    || cy >= nivel.alto as i32 - 1
+                {
+                    continue;
+                }
+                let mut h = nivel.fondo as i32 - 1;
+                while h > 0 && nivel.get(cx, cy, h) == tiles::AIRE {
+                    h -= 1;
+                }
+                let suelo = h + 1;
+                if suelo < 1 || suelo + 2 >= nivel.fondo as i32 {
+                    continue;
+                }
+                if (suelo - pies).abs() > 1 {
+                    continue;
+                }
+                let bajo = nivel.get(cx, cy, suelo - 1);
+                if bajo == tiles::AIRE || tiles::es_liquido(bajo) {
+                    continue;
+                }
+                if nivel.get(cx, cy, suelo) != tiles::AIRE
+                    || nivel.get(cx, cy, suelo + 1) != tiles::AIRE
+                {
+                    continue;
+                }
+                // Preferir un sitio delante del anfitrion para que lo vea al entrar.
+                let delante = if sy_rot * dx as f32 - cy_rot * dy as f32 > 0.3 {
+                    0
+                } else {
+                    1
+                };
+                cands.push((delante, dx * dx + dy * dy, cx, cy, suelo));
+            }
+        }
+        cands.sort_by_key(|c| (c.0, c.1));
+        for (_, _, cx, cy, suelo) in cands {
+            let sx = cx as f32 + 0.5;
+            let sy = cy as f32 + 0.5;
+            let dxh = px - sx;
+            let dyh = py - sy;
+            if dxh.abs() + dyh.abs() < 0.2 {
+                continue;
+            }
+            let yaw = dxh.atan2(-dyh).to_degrees();
+            return (sx, sy, suelo as f32 + 1.62, yaw);
+        }
+        // Sin sitio cerca (cueva muy justa): aparece encima del anfitrion.
+        (px, py, pz, yaw_host)
+    }
+
     fn arrancar_red(&mut self) {
         if self.red_probado {
             return;
@@ -3545,6 +3650,12 @@ impl App {
                 self.nivel.ancho,
                 self.nivel.alto,
                 self.nivel.fondo,
+                (
+                    self.jugador.x,
+                    self.jugador.y,
+                    self.jugador.z,
+                    self.jugador.y_rot,
+                ),
             ),
             "join" | "cliente" => red::Sesion::unir(&nombre, red::direccion_manual()),
             _ => {
@@ -3564,6 +3675,12 @@ impl App {
     /// Aplica lo que llega de la red y manda la posicion propia. Se llama una
     /// vez por fotograma, antes de los ticks.
     fn red_paso(&mut self, dt: f32) {
+        if let Some((_, t)) = &mut self.red_aviso {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.red_aviso = None;
+            }
+        }
         let eventos = match &self.red {
             Some(r) => r.eventos(),
             None => return,
@@ -3585,7 +3702,14 @@ impl App {
                     z.yaw_cuerpo = -j.yaw;
                     z.run = 0.0;
                     z.anim_step = 0.0;
-                    self.otros.push(OtroJugador { j, z, a: 1.0, visto: false });
+                    self.otros.push(OtroJugador {
+                        j,
+                        z,
+                        a: 1.0,
+                        visto: false,
+                        dolor_t: 0.0,
+                        muerte_t: 0.0,
+                    });
                 }
                 red::Evento::Mueve(j) => {
                     if let Some(o) = self.otros.iter_mut().find(|o| o.j.id == j.id) {
@@ -3633,7 +3757,48 @@ impl App {
                     }
                 }
                 red::Evento::Bloque((x, y, z), id) => {
+                    if std::env::var_os("RD_RED_DEBUG").is_some() {
+                        eprintln!("red: recibo bloque {x} {y} {z} = {id}");
+                    }
                     self.nivel.set(x, y, z, id);
+                }
+                red::Evento::Salud { id, salud } => {
+                    if std::env::var_os("RD_RED_DEBUG").is_some() {
+                        eprintln!("red: recibo salud de {id} = {salud}");
+                    }
+                    let nueva = salud.clamp(0, 20);
+                    let mut aviso = None;
+                    if let Some(o) = self.otros.iter_mut().find(|o| o.j.id == id) {
+                        let antes = o.z.salud;
+                        if nueva < antes {
+                            o.dolor_t = 0.5;
+                            o.z.hurt_time = 10;
+                            o.z.invulnerable = o.z.invulnerable_max;
+                            if nueva <= 0 {
+                                o.muerte_t = 0.0;
+                                o.z.death_time = 0;
+                                if antes > 0 {
+                                    aviso = Some((format!("{} ha muerto", o.j.nombre), 5.0));
+                                }
+                            } else {
+                                aviso = Some((
+                                    format!("{} tiene {}/20 de vida", o.j.nombre, nueva),
+                                    3.0,
+                                ));
+                            }
+                        } else if nueva > antes && antes <= 0 {
+                            // Reaparicion o curacion tras estar muerto.
+                            o.muerte_t = 0.0;
+                            o.z.death_time = 0;
+                        }
+                        o.z.salud = nueva;
+                    }
+                    if let Some((txt, seg)) = aviso {
+                        if std::env::var_os("RD_RED_DEBUG").is_some() {
+                            eprintln!("red: aviso {txt}");
+                        }
+                        self.red_aviso = Some((txt, seg));
+                    }
                 }
                 red::Evento::Sale(id) => {
                     if id == 0 {
@@ -3643,15 +3808,43 @@ impl App {
                         self.otros.retain(|o| o.j.id != id);
                     }
                 }
-                red::Evento::Mundo { ancho, alto, fondo, bloques } => {
-                    if (ancho, alto, fondo)
-                        == (self.nivel.ancho, self.nivel.alto, self.nivel.fondo)
-                        && bloques.len() == self.nivel.blocks.len()
-                    {
-                        self.nivel.blocks.copy_from_slice(&bloques);
-                        self.nivel.calc_light(0, 0, ancho, alto);
+                red::Evento::Mundo { ancho, alto, fondo, bloques, spawn } => {
+                    let encaja = ancho > 0
+                        && alto > 0
+                        && fondo > 0
+                        && bloques.len() == ancho.saturating_mul(alto).saturating_mul(fondo);
+                    if encaja {
+                        if (ancho, alto, fondo)
+                            == (self.nivel.ancho, self.nivel.alto, self.nivel.fondo)
+                        {
+                            self.nivel.blocks.copy_from_slice(&bloques);
+                            self.nivel.calc_light(0, 0, ancho, alto);
+                        } else {
+                            // El mundo local pudo generarse con otro tamano (Small
+                            // 128, Normal 256...): manda el del anfitrion.
+                            self.nivel = Nivel::de_red(ancho, alto, fondo, bloques);
+                            self.jugador.ancho = ancho;
+                            self.jugador.alto = alto;
+                            self.jugador.fondo = fondo;
+                        }
                         self.nivel.dirty.clear();
+                        self.nivel.liquidos.clear();
                         self.reconstruir_todo();
+                        // El cliente aparece junto al anfitrion, no en su mundo
+                        // viejo: si no, cae desde otra altura y puede morir.
+                        let (sx, sy, sz, yaw) = Self::sitio_junto(
+                            &self.nivel, spawn.0, spawn.1, spawn.2, spawn.3,
+                        );
+                        self.jugador.set_pos(sx, sy, sz);
+                        self.jugador.xo = sx;
+                        self.jugador.yo = sy;
+                        self.jugador.zo = sz;
+                        self.jugador.xd = 0.0;
+                        self.jugador.yd = 0.0;
+                        self.jugador.zd = 0.0;
+                        self.jugador.on_ground = false;
+                        self.jugador.y_rot = yaw;
+                        self.spawn = (sx, sy, sz);
                     } else {
                         eprintln!(
                             "red: el mundo del anfitrion no encaja ({}x{}x{} de {} bytes)",
@@ -3661,14 +3854,31 @@ impl App {
                 }
             }
         }
-        // Interpolacion y envio de la posicion propia.
+        // Interpolacion, animacion de dano/muerte y envio del estado propio.
         for o in self.otros.iter_mut() {
             o.a = (o.a + dt / 0.12).min(1.0);
+            if o.dolor_t > 0.0 {
+                o.dolor_t = (o.dolor_t - dt).max(0.0);
+                o.z.hurt_time = ((o.dolor_t / 0.5) * 10.0).ceil() as i32;
+                o.z.invulnerable = if o.dolor_t > 0.25 {
+                    o.z.invulnerable_max
+                } else {
+                    0
+                };
+            } else {
+                o.z.hurt_time = 0;
+                o.z.invulnerable = 0;
+            }
+            if o.z.salud <= 0 {
+                o.muerte_t += dt;
+                o.z.death_time = (o.muerte_t * 20.0).min(20.0) as i32;
+            }
         }
         self.red_t += dt;
+        self.red_salud_t += dt;
+        let id = self.red.as_ref().map(|r| r.id).unwrap_or(0);
         if self.red_t >= 0.1 {
             self.red_t = 0.0;
-            let id = self.red.as_ref().map(|r| r.id).unwrap_or(0);
             let j = red::Jugador {
                 id,
                 nombre: nombre_jugador(),
@@ -3682,13 +3892,35 @@ impl App {
                 r.mueve(&j);
             }
         }
+        let salud = self.salud;
+        if salud != self.red_salud_enviada || self.red_salud_t >= 0.5 {
+            if salud != self.red_salud_enviada
+                && std::env::var_os("RD_RED_DEBUG").is_some()
+            {
+                eprintln!("red: mi salud {} -> {salud}", self.red_salud_enviada);
+            }
+            self.red_salud_t = 0.0;
+            self.red_salud_enviada = salud;
+            if let Some(r) = &self.red {
+                r.salud(id, salud);
+            }
+        }
     }
 
     /// Manda un bloque propio. El anfitrion lo reparte y el cliente lo manda
     /// al anfitrion, que es quien manda.
     fn red_bloque(&self, pos: (i32, i32, i32), id: u8) {
+        if std::env::var_os("RD_RED_DEBUG").is_some() {
+            eprintln!("red: mando bloque {:?} = {id}", pos);
+        }
         if let Some(r) = &self.red {
             r.bloque(pos, id);
+        }
+    }
+
+    fn red_mundo(&self) {
+        if let Some(r) = &self.red {
+            r.mundo(&self.nivel.blocks);
         }
     }
 
@@ -4126,6 +4358,9 @@ impl App {
             self.jugador.zd = (self.jugador.zd / 2.0 + 0.4).min(0.4);
         }
         if self.salud <= 0 {
+            if std::env::var_os("RD_RED_DEBUG").is_some() {
+                eprintln!("red: jugador local muerto");
+            }
             self.salud = 0;
             self.muerto = true;
             self.death_t = 0;
@@ -7189,6 +7424,7 @@ impl App {
             }
             self.nivel.dirty.clear();
             self.reconstruir_todo();
+            self.red_mundo();
         }
         if self.despejar && !self.despejado && self.captura_t > 1.0 {
             self.despejado = true;
@@ -7207,6 +7443,7 @@ impl App {
                 }
             }
             self.reconstruir_todo();
+            self.red_mundo();
         }
         // Arnés: los dos jugadores se colocan cara a cara, ya con el mundo del
         // anfitrion cargado y sin caerse desde el aire. El anfitrion usa su
@@ -7241,9 +7478,31 @@ impl App {
                 }
             }
         }
-        // Arnés: un bloque a 2 da al frente a los 2 s, por el mismo camino que un
-        // clic (set en el nivel y aviso a la red).
-        if self.poner && !self.puesto && self.captura_t > 2.0 {
+        // Arnés: RD_DANO aplica los daños programados una sola vez cada uno.
+        if !self.dano_arnes.is_empty() {
+            let mut quedan = Vec::new();
+            let mut aplicar = Vec::new();
+            for par in std::mem::take(&mut self.dano_arnes) {
+                if self.captura_t >= par.0 {
+                    aplicar.push(par.1);
+                } else {
+                    quedan.push(par);
+                }
+            }
+            self.dano_arnes = quedan;
+            for n in aplicar {
+                if !self.muerto {
+                    self.dano_jugador(n);
+                }
+            }
+        }
+        // Arnés: un bloque a 2 da al frente a los 2 s (RD_PONER_SEG lo cambia),
+        // por el mismo camino que un clic (set en el nivel y aviso a la red).
+        let poner_seg = std::env::var("RD_PONER_SEG")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .unwrap_or(2.0);
+        if self.poner && !self.puesto && self.captura_t > poner_seg {
             self.puesto = true;
             let yaw = self.jugador.y_rot.to_radians();
             let (ax, ay) = (yaw.sin(), -yaw.cos());
@@ -8012,12 +8271,24 @@ impl App {
             }
         }
         // Los demas jugadores de la red, con el modelo humanoide y su piel.
+        // En 0.24-0.30 usan el mismo pase que los mobs: inclinacion y destello
+        // al recibir dano, y desplome al morir.
         for o in self.otros.iter() {
             let claro = self.nivel.is_lit(o.z.e.x as i32, o.z.e.y as i32, o.z.e.z as i32);
             let destino = if claro { &mut mv } else { &mut mv_fondo };
-            let antes = destino.len();
-            o.z.vertices(o.a, destino);
-            let _ = antes;
+            if es_supervivencia(self.version) || es_tardia(self.version) {
+                o.z.vertices_survival(o.a, 1.0, destino);
+                if o.z.invulnerable > o.z.invulnerable_max - 10 {
+                    let brillo = if claro {
+                        &mut mv_brillo
+                    } else {
+                        &mut mv_brillo_fondo
+                    };
+                    o.z.vertices_survival(o.a, 1.0, brillo);
+                }
+            } else {
+                o.z.vertices(o.a, destino);
+            }
         }
         // 0.24/0.25 dibujan el modelo del jar (Mob.render + d/h, d/d, d/c, d/k);
         // las preclasicas conservan la ruta de siempre.
@@ -8115,8 +8386,15 @@ impl App {
                     if let Some((gx, gy)) =
                         proyectar_nombre(eye, yaw, pitch, p, ww / hh, gui_ancho)
                     {
-                        let ancho = r.ancho_texto_gui(&o.j.nombre);
-                        r.hud_lineas.push((o.j.nombre.clone(), gx - ancho * 0.5, gy));
+                        let etiqueta = if o.z.salud <= 0 {
+                            format!("{} (muerto)", o.j.nombre)
+                        } else if o.z.salud < 20 {
+                            format!("{} {}/20", o.j.nombre, o.z.salud)
+                        } else {
+                            o.j.nombre.clone()
+                        };
+                        let ancho = r.ancho_texto_gui(&etiqueta);
+                        r.hud_lineas.push((etiqueta, gx - ancho * 0.5, gy));
                     }
                 }
             }
