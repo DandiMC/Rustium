@@ -226,6 +226,8 @@ pub struct Launcher {
     estado: Estado,
     raiz_jars: String,
     seleccion: usize,
+    /// Build cuyo icono lleva la ventana del menu ahora mismo.
+    icono_build: String,
     /// Jar presente en la carpeta para cada build, en el orden de `BUILDS`.
     jars: Vec<bool>,
     /// Mensaje de la ultima comprobacion de carpeta.
@@ -292,6 +294,7 @@ impl Launcher {
             raiz_jars: raiz.to_string_lossy().to_string(),
             // La ultima build elegida se recuerda en config.txt.
             seleccion: recordada.unwrap_or_else(primera_disponible),
+            icono_build: String::new(),
             jars: Vec::new(),
             aviso: String::new(),
             ultimo_escaneo: std::time::Instant::now(),
@@ -669,9 +672,16 @@ impl Launcher {
                 ))
             })
             .unwrap_or(winit::dpi::PhysicalSize::new(720, 480));
+        let icono_build = self
+            .instancias
+            .get(self.instancia_sel)
+            .map(|i| i.build.clone())
+            .or_else(|| versiones::BUILDS.get(self.seleccion).map(|b| b.id.to_string()))
+            .unwrap_or_else(|| versiones::BUILDS[0].id.to_string());
         let window = match event_loop.create_window(
             Window::default_attributes()
                 .with_title("Rustium")
+                .with_window_icon(crate::render::icono_version(&icono_build))
                 .with_inner_size(tamano),
         ) {
             Ok(w) => Arc::new(w),
@@ -769,6 +779,7 @@ impl Launcher {
             estado_egui,
             pintor,
         });
+        self.icono_build = icono_build;
         event_loop.set_control_flow(ControlFlow::Poll);
     }
 
@@ -829,6 +840,18 @@ impl Launcher {
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let Some(mut gpu) = self.gpu.take() else { return };
+        let build_icono = self
+            .instancias
+            .get(self.instancia_sel)
+            .map(|i| i.build.clone())
+            .or_else(|| versiones::BUILDS.get(self.seleccion).map(|b| b.id.to_string()));
+        if let Some(id) = build_icono {
+            if self.icono_build != id {
+                gpu.window
+                    .set_window_icon(crate::render::icono_version(&id));
+                self.icono_build = id;
+            }
+        }
         let ahora = std::time::Instant::now();
         if ahora.duration_since(self.ultimo_frame).as_secs_f64() < 1.0 / MENU_FPS {
             gpu.window.request_redraw();

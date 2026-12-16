@@ -1722,6 +1722,36 @@ mod tests_velocidad_mobs {
             viejo.e.bb.y1
         );
     }
+
+    // Mob.footSize = 0.5 solo escala medio bloque (la losa). Un bloque entero
+    // no se sube solo: el reintento con footSize no gana avance horizontal.
+    #[test]
+    fn el_mob_no_sube_un_bloque_entero_con_foot_size() {
+        use crate::legacy::level::Nivel;
+        use crate::legacy::tiles;
+        let mut nivel = Nivel::new(12345);
+        for x in 98..104 {
+            for y in 98..112 {
+                for z in 0..nivel.fondo {
+                    let id = if z <= 30 { tiles::PIEDRA } else { tiles::AIRE };
+                    nivel.set(x, y, z as i32, id);
+                }
+            }
+        }
+        nivel.set(100, 101, 31, tiles::PIEDRA);
+        let mut z = Zombie::new_tipo(&nivel, 100.5, 100.5, 31.9, TipoMob::Zombi);
+        z.e.set_pos(100.5, 100.5, 31.9);
+        z.e.foot_size = 0.5;
+        z.rot = 0.0;
+        for _ in 0..25 {
+            z.yya = z.run_speed;
+            z.xxa = 0.0;
+            z.tick_survival(&nivel, false, false, false);
+        }
+        assert!(z.e.bb.z0 < 31.1, "subio un bloque entero: z0={}", z.e.bb.z0);
+        assert!(z.e.bb.y1 <= 101.001, "atraveso el bloque: y1={}", z.e.bb.y1);
+        assert!(z.e.bb.y0 < 100.9, "avanzo dentro del bloque: y0={}", z.e.bb.y0);
+    }
 }
 
 #[cfg(test)]

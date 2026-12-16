@@ -553,6 +553,7 @@ impl ApplicationHandler for App {
                 .create_window(
                     winit::window::WindowAttributes::default()
                         .with_title(format!("RubyDung RS ({})", self.version))
+                        .with_window_icon(render::icono_version(self.version))
                         .with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
                 )
                 .unwrap(),

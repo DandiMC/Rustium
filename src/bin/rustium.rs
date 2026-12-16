@@ -6608,11 +6608,67 @@ mod ui {
         egui::FontId::new(quantised / ppp, egui::FontFamily::Name("pixel".into()))
     }
 
-    /// Window and taskbar icon: the real logo tile, decoded from the PNG the
-    /// repo already ships, so the launcher no longer carries a second raw copy
-    /// of the same picture (1 MB) just for the icon.
-    fn app_icon() -> egui::IconData {
-        let bytes: &[u8] = include_bytes!("../../assets/logo_256.png");
+    /// PNG empaquetado de cada build (256 px) para el icono de ventana y barra
+    /// de tareas. Las 48 builds van dentro del launcher; si faltara alguna,
+    /// cae al logo de siempre.
+    fn icono_png_build(game: GameVersion) -> &'static [u8] {
+        match game.id() {
+            "rd-131655" => include_bytes!("../../assets/iconos_version/rd-131655.png"),
+            "rd-132211" => include_bytes!("../../assets/iconos_version/rd-132211.png"),
+            "rd-132328" => include_bytes!("../../assets/iconos_version/rd-132328.png"),
+            "rd-20090515" => include_bytes!("../../assets/iconos_version/rd-20090515.png"),
+            "rd-160052" => include_bytes!("../../assets/iconos_version/rd-160052.png"),
+            "rd-161348" => include_bytes!("../../assets/iconos_version/rd-161348.png"),
+            "mc-161607" => include_bytes!("../../assets/iconos_version/mc-161607.png"),
+            "mc-161616" => include_bytes!("../../assets/iconos_version/mc-161616.png"),
+            "mc-161625" => include_bytes!("../../assets/iconos_version/mc-161625.png"),
+            "mc-161648" => include_bytes!("../../assets/iconos_version/mc-161648.png"),
+            "c0.0.3a" => include_bytes!("../../assets/iconos_version/c0.0.3a.png"),
+            "c0.0.9a" => include_bytes!("../../assets/iconos_version/c0.0.9a.png"),
+            "c0.0.10a" => include_bytes!("../../assets/iconos_version/c0.0.10a.png"),
+            "c0.0.11a" => include_bytes!("../../assets/iconos_version/c0.0.11a.png"),
+            "c0.0.12a" => include_bytes!("../../assets/iconos_version/c0.0.12a.png"),
+            "c0.0.12a_01" => include_bytes!("../../assets/iconos_version/c0.0.12a_01.png"),
+            "c0.0.12a_02" => include_bytes!("../../assets/iconos_version/c0.0.12a_02.png"),
+            "c0.0.12a_03" => include_bytes!("../../assets/iconos_version/c0.0.12a_03.png"),
+            "c0.0.13a" => include_bytes!("../../assets/iconos_version/c0.0.13a.png"),
+            "c0.0.13a_03" => include_bytes!("../../assets/iconos_version/c0.0.13a_03.png"),
+            "c0.0.14a" => include_bytes!("../../assets/iconos_version/c0.0.14a.png"),
+            "c0.0.14a_08" => include_bytes!("../../assets/iconos_version/c0.0.14a_08.png"),
+            "c0.0.15a" => include_bytes!("../../assets/iconos_version/c0.0.15a.png"),
+            "c0.0.15a_01" => include_bytes!("../../assets/iconos_version/c0.0.15a_01.png"),
+            "c0.0.15a_02" => include_bytes!("../../assets/iconos_version/c0.0.15a_02.png"),
+            "c0.0.16a" => include_bytes!("../../assets/iconos_version/c0.0.16a.png"),
+            "c0.0.16a_02" => include_bytes!("../../assets/iconos_version/c0.0.16a_02.png"),
+            "c0.0.17a" => include_bytes!("../../assets/iconos_version/c0.0.17a.png"),
+            "c0.0.18a" => include_bytes!("../../assets/iconos_version/c0.0.18a.png"),
+            "c0.0.18a_02" => include_bytes!("../../assets/iconos_version/c0.0.18a_02.png"),
+            "c0.0.19a" => include_bytes!("../../assets/iconos_version/c0.0.19a.png"),
+            "c0.0.19a_06" => include_bytes!("../../assets/iconos_version/c0.0.19a_06.png"),
+            "c0.0.20a" => include_bytes!("../../assets/iconos_version/c0.0.20a.png"),
+            "c0.0.20a_02" => include_bytes!("../../assets/iconos_version/c0.0.20a_02.png"),
+            "c0.0.21a" => include_bytes!("../../assets/iconos_version/c0.0.21a.png"),
+            "c0.0.22a" => include_bytes!("../../assets/iconos_version/c0.0.22a.png"),
+            "c0.0.23a" => include_bytes!("../../assets/iconos_version/c0.0.23a.png"),
+            "0.24_SURVIVAL_TEST" => include_bytes!("../../assets/iconos_version/0.24_SURVIVAL_TEST.png"),
+            "0.25_SURVIVAL_TEST" => include_bytes!("../../assets/iconos_version/0.25_SURVIVAL_TEST.png"),
+            "0.26_SURVIVAL_TEST" => include_bytes!("../../assets/iconos_version/0.26_SURVIVAL_TEST.png"),
+            "0.27_SURVIVAL_TEST" => include_bytes!("../../assets/iconos_version/0.27_SURVIVAL_TEST.png"),
+            "0.28_01" => include_bytes!("../../assets/iconos_version/0.28_01.png"),
+            "0.29" => include_bytes!("../../assets/iconos_version/0.29.png"),
+            "0.29_01" => include_bytes!("../../assets/iconos_version/0.29_01.png"),
+            "0.29_02" => include_bytes!("../../assets/iconos_version/0.29_02.png"),
+            "0.30-c" => include_bytes!("../../assets/iconos_version/0.30-c.png"),
+            "0.30-s" => include_bytes!("../../assets/iconos_version/0.30-s.png"),
+            "0.30_01c" => include_bytes!("../../assets/iconos_version/0.30_01c.png"),
+            _ => include_bytes!("../../assets/logo_256.png"),
+        }
+    }
+
+    /// Window and taskbar icon for the selected build, decoded from the PNG
+    /// the repo already ships, so the launcher carries no baked raw copy.
+    fn app_icon(game: GameVersion) -> egui::IconData {
+        let bytes: &[u8] = icono_png_build(game);
         if let Some(img) = png_color_image(bytes) {
             let mut rgba = Vec::with_capacity(img.pixels.len() * 4);
             for p in &img.pixels {
@@ -6625,6 +6681,18 @@ mod ui {
             };
         }
         egui::IconData { rgba: vec![255, 255, 255, 255], width: 1, height: 1 }
+    }
+
+    /// The build shown by the window before `Window::new` runs: same saved
+    /// instance selection as the constructor, so the first taskbar icon is
+    /// already the right one.
+    fn juego_inicial(opts: &Options) -> GameVersion {
+        let instances = load_instances();
+        let saved = saved_instance().or_else(|| saved_game().map(|g| g.id().to_string()));
+        let sel = saved
+            .and_then(|id| instances.iter().position(|i| i.id == id))
+            .unwrap_or(0);
+        instances.get(sel).map(|i| i.game).unwrap_or(opts.game)
     }
 
     fn load_fonts(ctx: &egui::Context) {
@@ -7731,11 +7799,12 @@ mod ui {
             let (x, y) = v.split_once(',')?;
             Some([x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?])
         });
+        let juego_icono = juego_inicial(&opts);
         let mut viewport = egui::ViewportBuilder::default()
             .with_title(format!("{NAME} {}", env!("CARGO_PKG_VERSION")))
             .with_inner_size(tam.unwrap_or([1120.0, 680.0]))
             .with_min_inner_size([1000.0, 600.0])
-            .with_icon(app_icon())
+            .with_icon(app_icon(juego_icono))
             // Shown once the first frame is drawn, so the light background
             // Windows paints on a fresh window never flashes at the user.
             .with_visible(false);
@@ -8107,6 +8176,8 @@ mod ui {
         /// picking one in the rail feels like a change of scene.
         hero_fade: f32,
         hero_key: String,
+        /// Build whose PNG is on the window icon right now.
+        icono_game: GameVersion,
         shown_tab: Tab,
         /// Kept while the panel fades out, so it does not vanish mid-animation.
         panel_text: &'static str,
@@ -8276,6 +8347,7 @@ mod ui {
                 .and_then(|id| instances.iter().position(|i| i.id == id))
                 .unwrap_or(0);
             opts.game = instances[sel].game;
+            let icono_inicial = opts.game;
             let game_dir = instance_dir(&instances[sel]);
             let worlds = instances
                 .iter()
@@ -8382,6 +8454,7 @@ mod ui {
                 fade: 0.0,
                 hero_fade: 0.0,
                 hero_key: String::new(),
+                icono_game: icono_inicial,
                 shown_tab: Tab::Home,
                 panel_text: "",
                 t0: std::time::Instant::now(),
@@ -11463,6 +11536,12 @@ mod ui {
             if self.hero_key != sel_id {
                 self.hero_key = sel_id;
                 self.hero_fade = 0.0;
+            }
+            if self.icono_game != self.opts.game {
+                self.icono_game = self.opts.game;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(
+                    app_icon(self.opts.game),
+                ))));
             }
             if self.hero_fade < 1.0 {
                 self.hero_fade = (self.hero_fade + dt / 0.24).min(1.0);

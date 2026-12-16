@@ -989,11 +989,36 @@ fn fuente_quads(
     sombra: bool,
     out: &mut Vec<Vertex>,
 ) {
+    let d = if sombra { 1.0 } else { 0.0 };
+    let shade = if sombra { FUENTE_SOMBRA } else { 1.0 };
+    fuente_quads_shade(
+        texto, x_gui, y_gui, ancho, alto, fw, fh, esc, anchos, shade, d, d, out,
+    );
+}
+
+/// Igual que `fuente_quads`, con el brillo y el desplazamiento de la sombra
+/// elegidos por el llamante: el nombre del jar usa sombra 0x505050 desplazada
+/// un pixel de fuente (escala incluida), no la sombra 0.247 del HUD.
+#[allow(clippy::too_many_arguments)]
+fn fuente_quads_shade(
+    texto: &str,
+    x_gui: f32,
+    y_gui: f32,
+    ancho: u32,
+    alto: u32,
+    fw: f32,
+    fh: f32,
+    esc: f32,
+    anchos: &[u8; 128],
+    shade: f32,
+    dx: f32,
+    dy: f32,
+    out: &mut Vec<Vertex>,
+) {
     let sh = 240.0f32;
     let sw = ancho as f32 * sh / alto.max(1) as f32;
-    let mut cx = x_gui + if sombra { 1.0 } else { 0.0 };
-    let cy = y_gui + if sombra { 1.0 } else { 0.0 };
-    let shade = if sombra { FUENTE_SOMBRA } else { 1.0 };
+    let mut cx = x_gui + dx;
+    let cy = y_gui + dy;
     for ch in texto.chars() {
         let c = ch as usize;
         if c < 128 {
@@ -3075,6 +3100,18 @@ fn hud_inventario_vertices(
     out
 }
 
+/// Nombre de otro jugador apuntado, como `NetworkPlayer.renderHover`: va en
+/// coordenadas de GUI (alto 240), con su sombra y la escala 0.05 del jar.
+pub struct NombreHud {
+    pub texto: String,
+    pub sombra: String,
+    /// Centro horizontal y borde superior del texto en unidades de GUI.
+    pub x: f32,
+    pub y: f32,
+    pub esc: f32,
+    pub amarillo: bool,
+}
+
 pub struct Renderer {
     pub window: Arc<Window>,
     pub surface: wgpu::Surface<'static>,
@@ -3147,6 +3184,11 @@ pub struct Renderer {
     pub text3_bind_group: wgpu::BindGroup,
     pub text3_vbuf: wgpu::Buffer,
     pub text_verts3: usize,
+    /// Cuarta tanda: el amarillo puro 0xFFFF00 del nombre de Notch.
+    pub text4_uniform: wgpu::Buffer,
+    pub text4_bind_group: wgpu::BindGroup,
+    pub text4_vbuf: wgpu::Buffer,
+    pub text_verts4: usize,
     /// Texto del menu de pausa: va despues del velo, encima del HUD. El jar
     /// dibuja el HUD primero y la pantalla de pausa (velo, botones y rotulos)
     /// despues; separarlo de `text_vbuf` conserva ese orden.
@@ -3226,6 +3268,8 @@ pub struct Renderer {
     /// Classic: lineas del HUD en coordenadas de la GUI (alto 240), como
     /// Minecraft.drawGui (version arriba y "N fps, N chunk updates").
     pub hud_lineas: Vec<(String, f32, f32)>,
+    /// Nombres sobre otros jugadores apuntados (0.30-s: solo el apuntado).
+    pub hud_nombres: Vec<NombreHud>,
     /// 0.25: puntuacion alineada al borde derecho de la GUI.
     pub hud_derecha: Vec<String>,
     /// 0.24/0.25: flechas alineadas abajo a la derecha.
@@ -4831,6 +4875,23 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let text4_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("text4 uniform"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let text4_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("text4 bg"),
+            layout: &ui_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: text4_uniform.as_entire_binding() }],
+        });
+        let text4_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("text4 vbuf"),
+            size: (20000 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let textm_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("textm uniform"),
             size: 16,
@@ -5252,6 +5313,10 @@ impl Renderer {
             text3_bind_group,
             text3_vbuf,
             text_verts3: 0,
+            text4_uniform,
+            text4_bind_group,
+            text4_vbuf,
+            text_verts4: 0,
             hud_menu_lineas: Vec::new(),
             textm_uniform,
             textm_bind_group,
@@ -5300,6 +5365,7 @@ impl Renderer {
             hit_preview: None,
             mostrar_cruz: false,
             hud_lineas: Vec::new(),
+            hud_nombres: Vec::new(),
             hud_derecha: Vec::new(),
             hud_abajo_derecha: Vec::new(),
             hud_corazones: -1,
@@ -5704,6 +5770,16 @@ impl Renderer {
                 pass.draw(0..self.text_verts2 as u32, 0..1);
             }
         }
+        // Nombre amarillo puro (0xFFFF00) del jugador Notch.
+        if self.text_verts4 > 0 {
+            if let Some(bg) = &self.text_font_bg {
+                pass.set_pipeline(&self.text_pipeline);
+                pass.set_bind_group(0, &self.text4_bind_group, &[]);
+                pass.set_bind_group(1, bg, &[]);
+                pass.set_vertex_buffer(0, self.text4_vbuf.slice(..));
+                pass.draw(0..self.text_verts4 as u32, 0..1);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5972,8 +6048,10 @@ impl Renderer {
         self.text_verts = 0;
         self.text_verts2 = 0;
         self.text_verts3 = 0;
+        self.text_verts4 = 0;
         self.text_vertsm = 0;
         if !self.hud_lineas.is_empty()
+            || !self.hud_nombres.is_empty()
             || !self.hud_derecha.is_empty()
             || !self.hud_abajo_derecha.is_empty()
             || !self.hud_menu_lineas.is_empty()
@@ -5984,6 +6062,47 @@ impl Renderer {
                 let mut tv: Vec<Vertex> = Vec::new();
                 let mut tv2: Vec<Vertex> = Vec::new();
                 let mut tv3: Vec<Vertex> = Vec::new();
+                let mut tv4: Vec<Vertex> = Vec::new();
+                // Nombres de jugadores apuntados: primero la sombra (this.name,
+                // 0x505050, desplazada 1 pixel de fuente) y luego el texto
+                // (displayName, blanco o 0xFFFF00 si es Notch). Van antes que
+                // las lineas del HUD para que estas queden encima.
+                for nombre in &self.hud_nombres {
+                    let ancho_n = ancho_texto(&nombre.texto, anchos) * nombre.esc;
+                    let x = nombre.x - ancho_n * 0.5;
+                    let sombra_shade = 80.0 / 255.0;
+                    fuente_quads_shade(
+                        &nombre.sombra,
+                        x,
+                        nombre.y,
+                        w,
+                        h,
+                        *fw,
+                        *fh,
+                        nombre.esc,
+                        anchos,
+                        sombra_shade,
+                        nombre.esc,
+                        nombre.esc,
+                        &mut tv,
+                    );
+                    let dst = if nombre.amarillo { &mut tv4 } else { &mut tv };
+                    fuente_quads_shade(
+                        &nombre.texto,
+                        x,
+                        nombre.y,
+                        w,
+                        h,
+                        *fw,
+                        *fh,
+                        nombre.esc,
+                        anchos,
+                        1.0,
+                        0.0,
+                        0.0,
+                        dst,
+                    );
+                }
                 for sombra in [true, false] {
                     for (texto, x, y) in &self.hud_lineas {
                         repartir_texto(
@@ -6080,6 +6199,20 @@ impl Renderer {
                     // Los "&7" del menu (Save/Load apagados) comparten la
                     // tanda gris del HUD; en pausa no hay otra linea gris.
                     tv3.extend_from_slice(&tvm3);
+                }
+                // Amarillo puro del nombre de Notch (0xFFFF00).
+                if !tv4.is_empty() && tv4.len() <= 20000 {
+                    self.queue.write_buffer(&self.text4_vbuf, 0, unsafe {
+                        std::slice::from_raw_parts(
+                            tv4.as_ptr() as *const u8,
+                            tv4.len() * std::mem::size_of::<Vertex>(),
+                        )
+                    });
+                    let amarillo = [1.0f32, 1.0, 0.0, 1.0];
+                    self.queue.write_buffer(&self.text4_uniform, 0, unsafe {
+                        std::slice::from_raw_parts(amarillo.as_ptr() as *const u8, 16)
+                    });
+                    self.text_verts4 = tv4.len();
                 }
                 // Gris del boton desactivado (0x9F9F9F, el 0xFF9F9F9F de c/n.java).
                 if !tv3.is_empty() && tv3.len() <= 20000 {
@@ -6905,6 +7038,7 @@ impl Renderer {
                 || self.text_verts > 0
                 || self.text_verts2 > 0
                 || self.text_verts3 > 0
+                || self.text_verts4 > 0
                 || self.text_vertsm > 0
                 || self.hud_gui_n > 0
                 || self.hud_icons_n > 0
@@ -7673,6 +7807,37 @@ pub fn cargar_png_de_ruta(ruta: &std::path::Path) -> Option<(u32, u32, Vec<u8>)>
 /// Se usa para las pieles empaquetadas como recurso del juego.
 pub fn cargar_png_de_bytes(png_bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     decodificar_png(png_bytes)
+}
+
+/// Icono de ventana a partir de los bytes de un PNG.
+pub fn icono_version_png(png_bytes: &[u8]) -> Option<winit::window::Icon> {
+    let (w, h, rgba) = decodificar_png(png_bytes)?;
+    winit::window::Icon::from_rgba(rgba, w, h).ok()
+}
+
+/// Icono de la ventana del juego para una build. Busca
+/// `iconos_version/<build>.png` junto al ejecutable (o en `RUSTIUM_ICON_DIR`,
+/// que pone el instalador al lado de los PNG) y, si no esta, usa el logo.
+/// En Android `set_window_icon` no hace nada, pero la API compila igual.
+pub fn icono_version(version: &str) -> Option<winit::window::Icon> {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(d) = std::env::var_os("RUSTIUM_ICON_DIR") {
+        dirs.push(d.into());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            dirs.push(d.join("iconos_version"));
+        }
+    }
+    for dir in dirs {
+        let ruta = dir.join(format!("{version}.png"));
+        if let Ok(bytes) = std::fs::read(&ruta) {
+            if let Some(icono) = icono_version_png(&bytes) {
+                return Some(icono);
+            }
+        }
+    }
+    icono_version_png(include_bytes!("../assets/logo_256.png"))
 }
 
 fn decodificar_png(png_bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {

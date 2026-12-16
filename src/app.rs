@@ -416,11 +416,18 @@ impl ApplicationHandler for App {
         } else {
             render::tamano_inicial((1024, 768))
         };
+        let version = std::env::var("RUSTIUM_GAME_VERSION").unwrap_or_else(|_| "rd-132211".into());
+        let icono = if version == "rd-132211" {
+            render::icono_version_png(include_bytes!("../assets/iconos_version/rd-132211.png"))
+        } else {
+            render::icono_version(&version)
+        };
         let window = Arc::new(
             event_loop
                 .create_window(
                     winit::window::WindowAttributes::default()
                         .with_title("RubyDung RS")
+                        .with_window_icon(icono)
                         .with_inner_size(winit::dpi::PhysicalSize::new(size.0, size.1)),
                 )
                 .expect("no se pudo crear la ventana del juego"),

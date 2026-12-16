@@ -1503,13 +1503,26 @@ enum ZonaTactil {
     Tecla,
 }
 
-/// Otro jugador de la red: su ultimo paquete, su modelo y el avance entre
-/// paquete y paquete para que se mueva suave.
+/// Pose recibida de la red, ya en coordenadas del port: x, y horizontal,
+/// z = pies, yaw/x_rot como los guarda Mob (yRot/xRot del jar).
+#[derive(Clone, Copy, Debug, Default)]
+struct PoseRed {
+    x: f32,
+    y: f32,
+    z: f32,
+    yaw: f32,
+    pitch: f32,
+}
+
+/// Otro jugador de la red, con la misma cola de poses y el mismo Mob.tick que
+/// NetworkPlayer en c0.30-s.
 struct OtroJugador {
     j: red::Jugador,
     z: crate::entity::Zombie,
-    /// 0..1 desde el ultimo paquete.
-    a: f32,
+    /// Ultima pose recibida por red: la referencia para el punto medio.
+    objetivo: PoseRed,
+    /// Cada paquete encola dos poses (punto medio y final), como queue().
+    cola: VecDeque<PoseRed>,
     /// El primer paquete ya coloco al jugador: no se interpola desde (0,0,0).
     visto: bool,
     /// Segundos que quedan de la inclinacion y el destello de dano.
@@ -1518,16 +1531,185 @@ struct OtroJugador {
     muerte_t: f32,
 }
 
+fn normaliza_180(mut d: f32) -> f32 {
+    while d < -180.0 {
+        d += 360.0;
+    }
+    while d >= 180.0 {
+        d -= 360.0;
+    }
+    d
+}
+
+/// `e/l.b(String)` del jar: quita los pares `&x` de los codigos de color.
+fn limpiar_codigos_nombre(nombre: &str) -> String {
+    let mut out = String::with_capacity(nombre.len());
+    let mut it = nombre.chars();
+    while let Some(c) = it.next() {
+        if c == '&' {
+            let _ = it.next();
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Conversion de un paquete de posicion del port a la pose que usaria el
+/// NetworkPlayer del jar: +180 de yaw (el byte de yaw lleva +128), pitch
+/// invertido (en el port x_rot positivo mira hacia arriba) y pies en z.
+fn pose_de_red(j: &red::Jugador) -> PoseRed {
+    PoseRed {
+        x: j.x,
+        y: j.y,
+        z: j.z - 1.62,
+        yaw: normaliza_180(j.yaw + 180.0),
+        pitch: -j.pitch,
+    }
+}
+
+/// NetworkPlayer.bb: el constructor del jar recibe y = ojo - 22/32 y setPos
+/// centra una caja de 0.6x1.8 en ese punto. En pies eso deja
+/// [pies + 0.0325, pies + 1.8325].
+fn aplicar_pose_red(z: &mut crate::entity::Zombie, p: PoseRed) {
+    z.e.x = p.x;
+    z.e.y = p.y;
+    z.e.z = p.z;
+    z.e.bb = BlockBox {
+        x0: p.x - 0.3,
+        x1: p.x + 0.3,
+        y0: p.y - 0.3,
+        y1: p.y + 0.3,
+        z0: p.z + 0.0325,
+        z1: p.z + 1.8325,
+    };
+    z.yaw = p.yaw;
+    z.x_rot = p.pitch;
+}
+
+fn colocar_otro(o: &mut OtroJugador, p: PoseRed) {
+    aplicar_pose_red(&mut o.z, p);
+    o.z.e.xo = p.x;
+    o.z.e.yo = p.y;
+    o.z.e.zo = p.z;
+    o.z.yaw_o = p.yaw;
+    o.z.yaw_cuerpo = p.yaw;
+    o.z.yaw_cuerpo_o = p.yaw;
+    o.z.x_rot_o = p.pitch;
+    o.z.run = 0.0;
+    o.z.run_o = 0.0;
+    o.z.anim_step = 0.0;
+    o.z.anim_step_o = 0.0;
+    o.objetivo = p;
+    o.cola.clear();
+    o.visto = true;
+}
+
+/// Un tick de NetworkPlayer: super.tick, aiStep (consume la cola) y el bloque
+/// de Mob.tick que mueve yBodyRot/run/animStep.
+fn tick_otro(o: &mut OtroJugador) {
+    o.z.e.tick_prev();
+    o.z.anim_step_o = o.z.anim_step;
+    o.z.yaw_cuerpo_o = o.z.yaw_cuerpo;
+    o.z.yaw_o = o.z.yaw;
+    o.z.x_rot_o = o.z.x_rot;
+    o.z.run_o = o.z.run;
+    o.z.tick_count += 1;
+    // `int n2 = 5; do { if (size<=0) continue; pop; } while (n2-- > 0 && size > 10);`
+    let mut n2 = 5i32;
+    loop {
+        let Some(p) = o.cola.pop_front() else { break };
+        aplicar_pose_red(&mut o.z, p);
+        let cond = n2 > 0;
+        n2 -= 1;
+        if !(cond && o.cola.len() > 10) {
+            break;
+        }
+    }
+    o.z.e.on_ground = true;
+    let dx = o.z.e.x - o.z.e.xo;
+    let dy = o.z.e.y - o.z.e.yo;
+    let dist = (dx * dx + dy * dy).sqrt();
+    let mut cuerpo = o.z.yaw_cuerpo;
+    let mut paso = 0.0;
+    let mut objetivo = 0.0;
+    if dist > 0.05 {
+        objetivo = 1.0;
+        paso = dist * 3.0;
+        cuerpo = -(dx.atan2(dy).to_degrees());
+    }
+    o.z.run += (objetivo - o.z.run) * 0.3;
+    let d2 = normaliza_180(cuerpo - o.z.yaw_cuerpo);
+    o.z.yaw_cuerpo += d2 * 0.1;
+    let mut d3 = normaliza_180(o.z.yaw - o.z.yaw_cuerpo);
+    let girado = d3 < -90.0 || d3 >= 90.0;
+    d3 = d3.clamp(-75.0, 75.0);
+    o.z.yaw_cuerpo = o.z.yaw - d3;
+    o.z.yaw_cuerpo += d3 * 0.1;
+    if girado {
+        paso = -paso;
+    }
+    o.z.anim_step += paso;
+}
+
+/// Resultado del pick de entidades del jar (l.java:495-529).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EntidadApuntada {
+    Otro(usize),
+    Mob(usize),
+}
+
+/// AABB.clip del jar: interseccion del segmento origen->fin con la caja.
+/// Prueba las seis caras y devuelve la mas cercana al origen, como el
+/// original (que elige por distancia al cuadrado).
+fn clip_a_caja(origen: [f32; 3], fin: [f32; 3], caja: &BlockBox) -> Option<f32> {
+    let d = [fin[0] - origen[0], fin[1] - origen[1], fin[2] - origen[2]];
+    let mut mejor: Option<f32> = None;
+    let mut probar = |t: f32, dentro: bool| {
+        if t >= 0.0 && t <= 1.0 && dentro && mejor.map_or(true, |m| t < m) {
+            mejor = Some(t);
+        }
+    };
+    if d[0] * d[0] >= 1.0e-7 {
+        for x in [caja.x0, caja.x1] {
+            let t = (x - origen[0]) / d[0];
+            let py = origen[1] + d[1] * t;
+            let pz = origen[2] + d[2] * t;
+            probar(t, py >= caja.y0 && py <= caja.y1 && pz >= caja.z0 && pz <= caja.z1);
+        }
+    }
+    if d[1] * d[1] >= 1.0e-7 {
+        for y in [caja.y0, caja.y1] {
+            let t = (y - origen[1]) / d[1];
+            let px = origen[0] + d[0] * t;
+            let pz = origen[2] + d[2] * t;
+            probar(t, px >= caja.x0 && px <= caja.x1 && pz >= caja.z0 && pz <= caja.z1);
+        }
+    }
+    if d[2] * d[2] >= 1.0e-7 {
+        for z in [caja.z0, caja.z1] {
+            let t = (z - origen[2]) / d[2];
+            let px = origen[0] + d[0] * t;
+            let py = origen[1] + d[1] * t;
+            probar(t, px >= caja.x0 && px <= caja.x1 && py >= caja.y0 && py <= caja.y1);
+        }
+    }
+    let t = mejor?;
+    let h = [d[0] * t, d[1] * t, d[2] * t];
+    Some((h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt())
+}
+
 /// Proyecta un punto del mundo (x, altura, y) a la GUI de 240 de alto, con el
 /// mismo campo de vision (70 grados) y los mismos ejes que `planea`/`render`.
-fn proyectar_nombre(
+/// Devuelve tambien la escala de la fuente (0.05 bloques por pixel del jar).
+fn proyectar_nombre_escala(
     eye: [f32; 3],
     yaw: f32,
     pitch: f32,
     p: [f32; 3],
     aspecto: f32,
     gui_ancho: f32,
-) -> Option<(f32, f32)> {
+) -> Option<(f32, f32, f32)> {
     let (sy, cy) = yaw.sin_cos();
     let (sp, cp) = pitch.sin_cos();
     let fwd = [sy * cp, sp, -cy * cp];
@@ -1546,10 +1728,26 @@ fn proyectar_nombre(
     if nx.abs() > 1.15 || ny.abs() > 1.15 {
         return None;
     }
+    // glScalef(0.05) sobre una GUI de 240: 0.05 * 120 = 6 unidades de GUI
+    // por pixel de fuente y bloque proyectado a distancia zc.
+    let esc = 6.0 * f / zc;
     Some((
         (nx * 0.5 + 0.5) * gui_ancho,
         (0.5 - ny * 0.5) * 240.0,
+        esc,
     ))
+}
+
+fn proyectar_nombre(
+    eye: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    p: [f32; 3],
+    aspecto: f32,
+    gui_ancho: f32,
+) -> Option<(f32, f32)> {
+    proyectar_nombre_escala(eye, yaw, pitch, p, aspecto, gui_ancho)
+        .map(|(x, y, _)| (x, y))
 }
 
 /// Acumulador de tiempos del arnes RD_PERF, en microsegundos.
@@ -3691,21 +3889,30 @@ impl App {
                     if self.otros.iter().any(|o| o.j.id == j.id) {
                         continue;
                     }
+                    if std::env::var_os("RD_RED_DEBUG").is_some() {
+                        eprintln!("red: entra evento {} id={} en ({:.1}, {:.1}, {:.1})", j.nombre, j.id, j.x, j.y, j.z);
+                    }
                     let mut z = crate::entity::Zombie::new(&self.nivel, j.x, j.y, j.z - 1.62);
                     z.cabeza_fija = !es_supervivencia(self.version);
                     z.piel = 0.0;
-                    z.e.set_pos(j.x, j.y, j.z - 1.62);
-                    z.e.xo = j.x;
-                    z.e.yo = j.y;
-                    z.e.zo = j.z - 1.62;
-                    z.yaw = -j.yaw;
-                    z.yaw_cuerpo = -j.yaw;
+                    let p0 = PoseRed::default();
+                    aplicar_pose_red(&mut z, p0);
+                    z.e.xo = p0.x;
+                    z.e.yo = p0.y;
+                    z.e.zo = p0.z;
+                    z.yaw_o = p0.yaw;
+                    z.yaw_cuerpo = p0.yaw;
+                    z.yaw_cuerpo_o = p0.yaw;
+                    z.x_rot_o = p0.pitch;
                     z.run = 0.0;
+                    z.run_o = 0.0;
                     z.anim_step = 0.0;
+                    z.anim_step_o = 0.0;
                     self.otros.push(OtroJugador {
                         j,
                         z,
-                        a: 1.0,
+                        objetivo: p0,
+                        cola: VecDeque::new(),
                         visto: false,
                         dolor_t: 0.0,
                         muerte_t: 0.0,
@@ -3713,47 +3920,34 @@ impl App {
                 }
                 red::Evento::Mueve(j) => {
                     if let Some(o) = self.otros.iter_mut().find(|o| o.j.id == j.id) {
-                        if !o.visto {
-                            // Primer paquete: se coloca sin arrastrar desde el origen.
-                            o.visto = true;
-                            o.z.e.set_pos(j.x, j.y, j.z - 1.62);
-                            o.z.e.xo = j.x;
-                            o.z.e.yo = j.y;
-                            o.z.e.zo = j.z - 1.62;
-                            o.z.yaw = -j.yaw;
-                            o.z.yaw_o = -j.yaw;
-                            o.z.yaw_cuerpo = -j.yaw;
-                            o.z.yaw_cuerpo_o = -j.yaw;
-                            o.z.x_rot = j.pitch;
-                            o.z.x_rot_o = j.pitch;
-                            let nombre = o.j.nombre.clone();
-                            o.j = j;
-                            o.j.nombre = nombre;
-                            o.a = 1.0;
-                            continue;
-                        }
-                        o.z.e.xo = o.z.e.x;
-                        o.z.e.yo = o.z.e.y;
-                        o.z.e.zo = o.z.e.z;
-                        o.z.e.x = j.x;
-                        o.z.e.y = j.y;
-                        o.z.e.z = j.z - 1.62;
-                        o.z.yaw_o = o.z.yaw;
-                        o.z.yaw_cuerpo_o = o.z.yaw_cuerpo;
-                        o.z.yaw = -j.yaw;
-                        o.z.yaw_cuerpo = -j.yaw;
-                        o.z.x_rot_o = o.z.x_rot;
-                        o.z.x_rot = j.pitch;
-                        let avance = ((j.x - o.j.x).powi(2) + (j.y - o.j.y).powi(2)).sqrt();
-                        o.z.run_o = o.z.run;
-                        o.z.run = (avance * 6.0).clamp(0.15, 1.0);
-                        o.z.anim_step_o = o.z.anim_step;
-                        o.z.anim_step += 0.4;
-                        o.a = 0.0;
+                        let pose = pose_de_red(&j);
                         // La linea M no lleva nombre: se conserva el de ENTRA.
                         let nombre = o.j.nombre.clone();
                         o.j = j;
                         o.j.nombre = nombre;
+                        if !o.visto {
+                            // Primer paquete: se coloca sin arrastrar desde el origen.
+                            if std::env::var_os("RD_RED_DEBUG").is_some() {
+                                eprintln!("red: primer M id={} en ({:.1}, {:.1}, {:.1}) yaw={:.1} pitch={:.1}", o.j.id, o.j.x, o.j.y, o.j.z, o.j.yaw, o.j.pitch);
+                            }
+                            colocar_otro(o, pose);
+                            continue;
+                        }
+                        // NetworkPlayer.queue: punto medio (posicion y giro por el
+                        // arco corto) y final, dos poses para los dos ticks que
+                        // dura el intervalo de 0,1 s entre paquetes.
+                        let dyaw = normaliza_180(pose.yaw - o.objetivo.yaw);
+                        let dpitch = normaliza_180(pose.pitch - o.objetivo.pitch);
+                        let mid = PoseRed {
+                            x: (o.objetivo.x + pose.x) * 0.5,
+                            y: (o.objetivo.y + pose.y) * 0.5,
+                            z: (o.objetivo.z + pose.z) * 0.5,
+                            yaw: normaliza_180(o.objetivo.yaw + dyaw * 0.5),
+                            pitch: o.objetivo.pitch + dpitch * 0.5,
+                        };
+                        o.cola.push_back(mid);
+                        o.cola.push_back(pose);
+                        o.objetivo = pose;
                     }
                 }
                 red::Evento::Bloque((x, y, z), id) => {
@@ -3854,9 +4048,8 @@ impl App {
                 }
             }
         }
-        // Interpolacion, animacion de dano/muerte y envio del estado propio.
+        // Animacion de dano/muerte y envio del estado propio.
         for o in self.otros.iter_mut() {
-            o.a = (o.a + dt / 0.12).min(1.0);
             if o.dolor_t > 0.0 {
                 o.dolor_t = (o.dolor_t - dt).max(0.0);
                 o.z.hurt_time = ((o.dolor_t / 0.5) * 10.0).ceil() as i32;
@@ -4213,6 +4406,115 @@ impl App {
             t += dt;
         }
         None
+    }
+
+    /// Level.clip del jar para el limite de alcance del hover: distancia desde
+    /// el ojo al primer bloque solido (con su forma; la losa mide 0.5).
+    fn distancia_bloque_solido(&self, cam: [f32; 3], dir: [f32; 3], alcance: f32) -> Option<f32> {
+        let l = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        if l < 1e-6 {
+            return None;
+        }
+        let d = [dir[0] / l, dir[1] / l, dir[2] / l];
+        let fin = [
+            cam[0] + d[0] * alcance,
+            cam[1] + d[1] * alcance,
+            cam[2] + d[2] * alcance,
+        ];
+        let mut pos = cam;
+        let mut t = 0.0f32;
+        while t <= alcance {
+            let bx = pos[0].floor() as i32;
+            let by = pos[1].floor() as i32;
+            let bz = pos[2].floor() as i32;
+            let id = self.nivel.get(bx, by, bz);
+            if tiles::solido(id) {
+                let alto = tiles::altura(id);
+                let caja = BlockBox {
+                    x0: bx as f32,
+                    x1: bx as f32 + 1.0,
+                    y0: by as f32,
+                    y1: by as f32 + 1.0,
+                    z0: bz as f32,
+                    z1: bz as f32 + alto,
+                };
+                if let Some(dist) = clip_a_caja(cam, fin, &caja) {
+                    return Some(dist);
+                }
+            }
+            let step = [
+                if d[0] > 0.0 { 1 } else { -1 },
+                if d[1] > 0.0 { 1 } else { -1 },
+                if d[2] > 0.0 { 1 } else { -1 },
+            ];
+            let mut tmax = [f32::INFINITY; 3];
+            for i in 0..3 {
+                if d[i].abs() > 1e-6 {
+                    tmax[i] = if step[i] > 0 {
+                        (pos[i].floor() + 1.0 - pos[i]) / d[i]
+                    } else {
+                        (pos[i] - pos[i].floor()) / -d[i]
+                    };
+                }
+            }
+            let axis = if tmax[0] < tmax[1] && tmax[0] < tmax[2] {
+                0
+            } else if tmax[1] < tmax[2] {
+                1
+            } else {
+                2
+            };
+            let dt = tmax[axis].max(1e-4);
+            for i in 0..3 {
+                pos[i] += d[i] * dt;
+            }
+            t += dt;
+        }
+        None
+    }
+
+    /// Pick de entidades de l.java:495-529: el rayo de la camara (ojo, yaw y
+    /// pitch interpolados) contra las cajas crecidas 0.1 de los demas
+    /// jugadores y los mobs; gana la mas cercana y solo si queda delante del
+    /// primer bloque (en supervivencia). En creativo el alcance es 32 sin
+    /// recorte por bloques.
+    fn entidad_apuntada(&self, a: f32) -> Option<EntidadApuntada> {
+        let creativo = es_tardia(self.version) || es_030_c(self.version);
+        let alcance = if creativo { 32.0 } else { 4.0 };
+        let cam = self.jugador.camara(a);
+        let yaw = self.jugador.y_rot.to_radians();
+        let pitch = self.jugador.x_rot.to_radians();
+        let (sy, cy) = yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        let dir = [sy * cp, -cy * cp, sp];
+        let alcance = if creativo {
+            alcance
+        } else {
+            self.distancia_bloque_solido(cam, dir, alcance).unwrap_or(alcance)
+        };
+        let fin = [
+            cam[0] + dir[0] * alcance,
+            cam[1] + dir[1] * alcance,
+            cam[2] + dir[2] * alcance,
+        ];
+        let mut mejor: Option<(EntidadApuntada, f32)> = None;
+        for (i, z) in self.zombis.iter().enumerate() {
+            let caja = z.e.bb.grown(0.1, 0.1, 0.1);
+            if let Some(d) = clip_a_caja(cam, fin, &caja) {
+                if mejor.map_or(true, |(_, m)| d < m) {
+                    mejor = Some((EntidadApuntada::Mob(i), d));
+                }
+            }
+        }
+        for (i, o) in self.otros.iter().enumerate() {
+            let caja = o.z.e.bb.grown(0.1, 0.1, 0.1);
+            if let Some(d) = clip_a_caja(cam, fin, &caja) {
+                if mejor.map_or(true, |(_, m)| d < m) {
+                    mejor = Some((EntidadApuntada::Otro(i), d));
+                }
+            }
+        }
+        mejor.map(|(e, _)| e)
     }
 }
 
@@ -6860,6 +7162,7 @@ impl ApplicationHandler for App {
         let mut attrs = Window::default_attributes()
             .with_title(format!("RubyDung RS ({})", self.version))
             .with_inner_size(winit::dpi::PhysicalSize::new(w, h))
+            .with_window_icon(crate::render::icono_version(self.version))
             .with_visible(!oculto);
         // RD_PANTALLA=n: centra la ventana en el monitor n (0 el principal).
         if let Some(n) = std::env::var("RD_PANTALLA")
@@ -7521,6 +7824,9 @@ impl App {
         }
         for _ in 0..steps {
             self.nivel.tick();
+            for o in self.otros.iter_mut() {
+                tick_otro(o);
+            }
             // Contadores de Mob.tick que usa el HUD (parpadeo y temblor).
             self.invulnerable = (self.invulnerable - 1).max(0);
             self.hurt_time = (self.hurt_time - 1).max(0);
@@ -8277,17 +8583,17 @@ impl App {
             let claro = self.nivel.is_lit(o.z.e.x as i32, o.z.e.y as i32, o.z.e.z as i32);
             let destino = if claro { &mut mv } else { &mut mv_fondo };
             if es_supervivencia(self.version) || es_tardia(self.version) {
-                o.z.vertices_survival(o.a, 1.0, destino);
+                o.z.vertices_survival(a, 1.0, destino);
                 if o.z.invulnerable > o.z.invulnerable_max - 10 {
                     let brillo = if claro {
                         &mut mv_brillo
                     } else {
                         &mut mv_brillo_fondo
                     };
-                    o.z.vertices_survival(o.a, 1.0, brillo);
+                    o.z.vertices_survival(a, 1.0, brillo);
                 }
             } else {
-                o.z.vertices(o.a, destino);
+                o.z.vertices(a, destino);
             }
         }
         // 0.24/0.25 dibujan el modelo del jar (Mob.render + d/h, d/d, d/c, d/k);
@@ -8372,32 +8678,39 @@ impl App {
         if self.modo == Modo::Clasico {
             self.actualizar_hud();
         }
-        // Nombre de cada jugador de la red encima de su cabeza.
-        if !self.otros.is_empty() {
-            if let Some(r) = &mut self.renderer {
+        // Nombre solo del jugador apuntado, como NetworkPlayer.renderHover del
+        // jar: ancla en ojo + 0.8 (pies + 2.42), escala 0.05 por pixel de
+        // fuente, sombra gris 0x505050 y amarillo puro solo para Notch.
+        let mut nombres_hud: Vec<crate::render::NombreHud> = Vec::new();
+        if let Some(EntidadApuntada::Otro(i)) = self.entidad_apuntada(a) {
+            if let (Some(o), Some(r)) = (self.otros.get(i), &self.renderer) {
                 let ww = r.config.width.max(1) as f32;
                 let hh = r.config.height.max(1) as f32;
                 let gui_ancho = ww * 240.0 / hh;
-                let eye = [self.jugador.x, self.jugador.z, self.jugador.y];
+                let eye = [camara[0], camara[2], camara[1]];
                 let yaw = self.jugador.y_rot.to_radians();
                 let pitch = self.jugador.x_rot.to_radians();
-                for o in &self.otros {
-                    let p = [o.z.e.x, o.z.e.z + 2.0, o.z.e.y];
-                    if let Some((gx, gy)) =
-                        proyectar_nombre(eye, yaw, pitch, p, ww / hh, gui_ancho)
-                    {
-                        let etiqueta = if o.z.salud <= 0 {
-                            format!("{} (muerto)", o.j.nombre)
-                        } else if o.z.salud < 20 {
-                            format!("{} {}/20", o.j.nombre, o.z.salud)
-                        } else {
-                            o.j.nombre.clone()
-                        };
-                        let ancho = r.ancho_texto_gui(&etiqueta);
-                        r.hud_lineas.push((etiqueta, gx - ancho * 0.5, gy));
-                    }
+                let px = o.z.e.xo + (o.z.e.x - o.z.e.xo) * a;
+                let py = o.z.e.yo + (o.z.e.y - o.z.e.yo) * a;
+                let pz = o.z.e.zo + (o.z.e.z - o.z.e.zo) * a + 2.42;
+                if let Some((gx, gy, esc)) =
+                    proyectar_nombre_escala(eye, yaw, pitch, [px, pz, py], ww / hh, gui_ancho)
+                {
+                    let texto = limpiar_codigos_nombre(&o.j.nombre);
+                    let amarillo = texto.eq_ignore_ascii_case("Notch");
+                    nombres_hud.push(crate::render::NombreHud {
+                        sombra: texto.clone(),
+                        texto,
+                        x: gx,
+                        y: gy,
+                        esc,
+                        amarillo,
+                    });
                 }
             }
+        }
+        if let Some(r) = &mut self.renderer {
+            r.hud_nombres = nombres_hud;
         }
         // Botones del telefono: la geometria es la misma que usa `toque`, para
         // que el dedo pulse justo lo que se ve.
@@ -11096,7 +11409,27 @@ mod tests_casillas_y_pila {
 
 #[cfg(test)]
 mod red_tests {
-    use super::proyectar_nombre;
+    use super::*;
+
+    #[test]
+    fn el_nombre_del_jar_se_escala_con_la_distancia() {
+        let eye = [0.0, 1.62, 0.0];
+        let (x, y, esc4) =
+            proyectar_nombre_escala(eye, 0.0, 0.0, [0.0, 2.42, -4.0], 4.0 / 3.0, 320.0)
+                .unwrap();
+        let (_, _, esc8) =
+            proyectar_nombre_escala(eye, 0.0, 0.0, [0.0, 2.42, -8.0], 4.0 / 3.0, 320.0)
+                .unwrap();
+        let f = 1.0 / (35.0f32).to_radians().tan();
+        // glScalef(0.05) sobre GUI de 240: 120 * 0.05 = 6 unidades por pixel.
+        assert!((esc4 - 6.0 * f / 4.0).abs() < 1e-4, "esc4 = {esc4}");
+        assert!((esc8 - esc4 * 0.5).abs() < 1e-4, "esc8 = {esc8}");
+        // El ancla del jar esta en ojo + 0.8: por encima del centro.
+        assert!((x - 160.0).abs() < 0.5);
+        assert!(y < 120.0);
+        let y_esperado = 120.0 - (f * 0.8 / 4.0) * 120.0;
+        assert!((y - y_esperado).abs() < 0.5, "y = {y}, esperado {y_esperado}");
+    }
 
     #[test]
     fn el_nombre_de_frente_cae_en_el_centro() {
@@ -11111,6 +11444,171 @@ mod red_tests {
         assert!(arriba < 120.0);
         // Detras de la camara no se dibuja nada.
         assert!(proyectar_nombre([0.0, 1.62, 0.0], 0.0, 0.0, [0.0, 1.62, 4.0], 4.0 / 3.0, 320.0).is_none());
+    }
+
+    fn otro_de_prueba(app: &App, id: u32, nombre: &str, pose: PoseRed) -> OtroJugador {
+        let mut z = crate::entity::Zombie::new(&app.nivel, 0.0, 0.0, 0.0);
+        z.piel = 0.0;
+        z.salud = 20;
+        let mut o = OtroJugador {
+            j: red::Jugador {
+                id,
+                nombre: nombre.to_string(),
+                x: pose.x,
+                y: pose.y,
+                z: pose.z + 1.62,
+                yaw: pose.yaw,
+                pitch: -pose.pitch,
+            },
+            z,
+            objetivo: PoseRed::default(),
+            cola: VecDeque::new(),
+            visto: false,
+            dolor_t: 0.0,
+            muerte_t: 0.0,
+        };
+        colocar_otro(&mut o, pose);
+        o
+    }
+
+    #[test]
+    fn el_nombre_solo_sale_al_apuntar_dentro_del_alcance_del_jar() {
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.sonido = false;
+        app.zombis.clear();
+        for x in 4..20 {
+            for y in 0..20 {
+                for z in 38..46 {
+                    app.nivel.set(x, y, z, tiles::AIRE);
+                }
+            }
+        }
+        app.jugador.set_pos(10.5, 10.5, 41.62);
+        app.jugador.xo = 10.5;
+        app.jugador.yo = 10.5;
+        app.jugador.zo = 41.62;
+        app.jugador.y_rot = 0.0;
+        app.jugador.x_rot = 0.0;
+        let base = PoseRed { x: 10.5, y: 7.5, z: 40.0, yaw: 0.0, pitch: 0.0 };
+        app.otros.push(otro_de_prueba(&app, 1, "Dani", base));
+        // Mirando al norte, a 3 bloques: el rayo lo toca (NetworkPlayer.bb).
+        assert_eq!(app.entidad_apuntada(1.0), Some(EntidadApuntada::Otro(0)));
+        // Mirando a otro lado no.
+        app.jugador.y_rot = 90.0;
+        assert_eq!(app.entidad_apuntada(1.0), None);
+        // A 5 bloques supera el alcance 4 de supervivencia.
+        app.jugador.y_rot = 0.0;
+        app.otros[0] = otro_de_prueba(&app, 1, "Dani", PoseRed { y: 5.5, ..base });
+        assert_eq!(app.entidad_apuntada(1.0), None);
+        // Un bloque solido en medio lo tapa en supervivencia...
+        app.otros[0] = otro_de_prueba(&app, 1, "Dani", base);
+        app.nivel.set(10, 9, 41, tiles::PIEDRA);
+        assert_eq!(app.entidad_apuntada(1.0), None);
+        // ...pero en creativo el alcance es 32 sin recorte por bloques.
+        app.version = "0.30-c";
+        assert_eq!(app.entidad_apuntada(1.0), Some(EntidadApuntada::Otro(0)));
+        // Un mob delante gana el pick: no hay nametag porque los mobs no
+        // sobrescriben renderHover en el jar.
+        app.version = "0.30-s";
+        app.nivel.set(10, 9, 41, tiles::AIRE);
+        let mut mob = crate::entity::Zombie::new_tipo(&app.nivel, 10.5, 8.5, 40.0, TipoMob::Zombi);
+        mob.e.bb = BlockBox {
+            x0: 10.2,
+            x1: 10.8,
+            y0: 8.2,
+            y1: 8.8,
+            z0: 40.0,
+            z1: 41.8,
+        };
+        app.zombis.push(mob);
+        assert_eq!(app.entidad_apuntada(1.0), Some(EntidadApuntada::Mob(0)));
+    }
+
+    #[test]
+    fn la_cabeza_remota_usa_el_yaw_y_el_cuerpo_del_jar() {
+        // Conversion del paquete: yaw + 180 (el byte del jar lleva +128) y
+        // pitch invertido; los pies quedan en el ojo - 1.62.
+        let j = red::Jugador {
+            id: 7,
+            nombre: "Dani".into(),
+            x: 1.0,
+            y: 2.0,
+            z: 41.62,
+            yaw: 30.0,
+            pitch: 20.0,
+        };
+        let p = pose_de_red(&j);
+        assert!((p.yaw - (-150.0)).abs() < 1e-4, "yaw = {}", p.yaw);
+        assert!((p.pitch - (-20.0)).abs() < 1e-4);
+        assert!((p.z - 40.0).abs() < 1e-4);
+        assert_eq!(normaliza_180(180.0), -180.0);
+        assert_eq!(limpiar_codigos_nombre("&eNotch&f_1"), "Notch_1");
+
+        let nivel = crate::legacy::level::Nivel::new(12345);
+        let mut z = crate::entity::Zombie::new(&nivel, 0.0, 0.0, 0.0);
+        z.piel = 0.0;
+        z.salud = 20;
+        let mut o = OtroJugador {
+            j: j.clone(),
+            z,
+            objetivo: PoseRed::default(),
+            cola: VecDeque::new(),
+            visto: false,
+            dolor_t: 0.0,
+            muerte_t: 0.0,
+        };
+        colocar_otro(
+            &mut o,
+            PoseRed { x: 0.0, y: 0.0, z: 40.0, yaw: 0.0, pitch: 0.0 },
+        );
+        // Un paquete de giro a 90 grados encola 45 y 90; Mob.tick avanza el
+        // cuerpo un 10 % con el tope de 75 grados de separacion.
+        o.cola.push_back(PoseRed { yaw: 45.0, ..PoseRed::default() });
+        o.cola.push_back(PoseRed { yaw: 90.0, ..PoseRed::default() });
+        tick_otro(&mut o);
+        assert!((o.z.yaw - 45.0).abs() < 1e-4);
+        assert!((o.z.yaw_o - 0.0).abs() < 1e-4);
+        assert!((o.z.yaw_cuerpo - 4.5).abs() < 1e-4, "cuerpo = {}", o.z.yaw_cuerpo);
+        tick_otro(&mut o);
+        assert!((o.z.yaw - 90.0).abs() < 1e-4);
+        assert!((o.z.yaw_cuerpo - 22.5).abs() < 1e-3, "cuerpo = {}", o.z.yaw_cuerpo);
+
+        // Al moverse, el cuerpo apunta a la direccion de avance y run/animStep
+        // suben como en Mob.tick.
+        let mut m = otro_de_prueba(
+            &App::new("0.30-s", Modo::Clasico),
+            9,
+            "Mueve",
+            PoseRed { x: 0.0, y: 0.0, z: 40.0, yaw: 0.0, pitch: 0.0 },
+        );
+        m.cola.push_back(PoseRed { x: 0.3, y: 0.0, z: 40.0, yaw: 0.0, pitch: 0.0 });
+        m.cola.push_back(PoseRed { x: 0.6, y: 0.0, z: 40.0, yaw: 0.0, pitch: 0.0 });
+        tick_otro(&mut m);
+        assert!((m.z.e.x - 0.3).abs() < 1e-4);
+        assert!(m.z.run > 0.2, "run = {}", m.z.run);
+        assert!(m.z.anim_step > 0.5, "anim = {}", m.z.anim_step);
+        assert!((m.z.e.bb.z0 - (40.0 + 0.0325)).abs() < 1e-4);
+        assert!((m.z.e.bb.z1 - (40.0 + 1.8325)).abs() < 1e-4);
+
+        // Con mas de 10 poses en cola, aiStep consume hasta 6 por tick.
+        let mut atras = otro_de_prueba(
+            &App::new("0.30-s", Modo::Clasico),
+            10,
+            "Atras",
+            PoseRed { x: 0.0, y: 0.0, z: 40.0, yaw: 0.0, pitch: 0.0 },
+        );
+        for i in 1..=20 {
+            atras.cola.push_back(PoseRed {
+                x: i as f32 * 0.1,
+                y: 0.0,
+                z: 40.0,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        tick_otro(&mut atras);
+        assert_eq!(atras.cola.len(), 14);
+        assert!((atras.z.e.x - 0.6).abs() < 1e-4);
     }
 }
 

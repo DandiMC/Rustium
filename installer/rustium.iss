@@ -117,6 +117,9 @@ Source: "..\target\x86_64-pc-windows-gnu\pequeno\classic030c.exe"; DestDir: "{ap
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\classic030s.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\x86_64-pc-windows-gnu\pequeno\classic03001c.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\rustium.ico"; DestDir: "{app}"; Flags: ignoreversion
+; Iconos por build (PNG para la ventana del juego e ICO para accesos directos).
+Source: "..\assets\iconos_version\*.png"; DestDir: "{app}\iconos_version"; Flags: ignoreversion
+Source: "..\assets\iconos_version\*.ico"; DestDir: "{app}\iconos_version"; Flags: ignoreversion
 ; Apache 2.0 asks for the licence and the attribution notice to be handed to
 ; every recipient, so they are installed next to the executables.
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE"; Flags: ignoreversion
