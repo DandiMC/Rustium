@@ -644,6 +644,16 @@ impl NewInstance {
 }
 
 /// What the launcher passes to the game for the current instance.
+/// Red y nombre que se pasan al juego por entorno (`RD_RED`, `RD_RED_IP`,
+/// `RD_NOMBRE`). Vacio en `modo` = un jugador.
+#[derive(Clone, Default)]
+struct RedOpts {
+    modo: String,
+    ip: String,
+    nombre: String,
+}
+
+/// What the launcher passes to the game for the current instance.
 #[derive(Clone, Default)]
 struct Extras {
     coords: bool,
@@ -654,6 +664,7 @@ struct Extras {
     width: u32,
     height: u32,
     skin: Option<PathBuf>,
+    red: RedOpts,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1019,6 +1030,20 @@ struct Options {
     help: bool,
     version: bool,
     console: bool,
+    /// Red y nombre del jugador, guardados en config.txt o puestos en la UI.
+    red_modo: String,
+    red_ip: String,
+    nombre: String,
+}
+
+impl RedOpts {
+    fn from_opts(opts: &Options) -> Self {
+        RedOpts {
+            modo: red_modo_valido(&opts.red_modo),
+            ip: limpiar_valor_config(&opts.red_ip),
+            nombre: limpiar_valor_config(&opts.nombre),
+        }
+    }
 }
 
 // ------------------------------------------------------------------ languages
@@ -1548,6 +1573,104 @@ struct SkinTexts {
     deleted: &'static str,
     active_now: &'static str,
     unsupported: &'static str,
+}
+
+/// Server settings tab (single player / host / join). Kept apart like the
+/// skin texts so the shell languages stay readable.
+struct ServerTexts {
+    title: &'static str,
+    intro: &'static str,
+    name_label: &'static str,
+    name_hint: &'static str,
+    solo: &'static str,
+    solo_hint: &'static str,
+    host: &'static str,
+    host_hint: &'static str,
+    join: &'static str,
+    join_hint: &'static str,
+    ip_label: &'static str,
+    ip_hint: &'static str,
+    note: &'static str,
+}
+
+fn server_texts(l: Lang) -> ServerTexts {
+    match l {
+        Lang::En => ServerTexts {
+            title: "Server",
+            intro: "Pick how to play. The choice is saved and applied when you press Play.",
+            name_label: "YOUR NAME",
+            name_hint: "Jugador",
+            solo: "Single player",
+            solo_hint: "Play alone, no connection.",
+            host: "Create server",
+            host_hint: "Open this world so others on your network or by IP can join.",
+            join: "Join server",
+            join_hint: "Enter another player's world on your network or type their IP.",
+            ip_label: "SERVER IP",
+            ip_hint: "192.168.1.10 (empty = search local network)",
+            note: "Port TCP/UDP 45731. In game, press T to open chat.",
+        },
+        Lang::Es => ServerTexts {
+            title: "Servidor",
+            intro: "Elige como jugar. La opcion se guarda y se aplica al pulsar Play.",
+            name_label: "TU NOMBRE",
+            name_hint: "Jugador",
+            solo: "Un jugador",
+            solo_hint: "Juega solo, sin conexion.",
+            host: "Crear servidor",
+            host_hint: "Abre este mundo para que entren otros de tu red o por IP.",
+            join: "Unirse a servidor",
+            join_hint: "Entra al mundo de otro jugador de tu red o escribe su IP.",
+            ip_label: "IP DEL SERVIDOR",
+            ip_hint: "192.168.1.10 (vacio = buscar en la red local)",
+            note: "Puerto TCP/UDP 45731. Dentro de la partida, pulsa T para abrir el chat.",
+        },
+        Lang::Pt => ServerTexts {
+            title: "Servidor",
+            intro: "Escolhe como jogar. A opcao fica guardada e aplica-se ao carregar em Jogar.",
+            name_label: "O TEU NOME",
+            name_hint: "Jugador",
+            solo: "Um jogador",
+            solo_hint: "Joga sozinho, sem ligacao.",
+            host: "Criar servidor",
+            host_hint: "Abre este mundo para outros da tua rede ou por IP entrar.",
+            join: "Entrar no servidor",
+            join_hint: "Entra no mundo de outro jogador da tua rede ou escreve o IP.",
+            ip_label: "IP DO SERVIDOR",
+            ip_hint: "192.168.1.10 (vazio = procurar na rede local)",
+            note: "Porta TCP/UDP 45731. No jogo, carrega em T para abrir o chat.",
+        },
+        Lang::Fr => ServerTexts {
+            title: "Serveur",
+            intro: "Choisis comment jouer. Le choix est enregistre et applique au clic sur Jouer.",
+            name_label: "TON NOM",
+            name_hint: "Jugador",
+            solo: "Solo",
+            solo_hint: "Jouer seul, sans connexion.",
+            host: "Creer un serveur",
+            host_hint: "Ouvre ce monde aux autres joueurs de ton reseau ou par IP.",
+            join: "Rejoindre un serveur",
+            join_hint: "Entre dans le monde d'un autre joueur de ton reseau ou tape son IP.",
+            ip_label: "IP DU SERVEUR",
+            ip_hint: "192.168.1.10 (vide = chercher sur le reseau local)",
+            note: "Port TCP/UDP 45731. En jeu, appuie sur T pour ouvrir le chat.",
+        },
+        Lang::De => ServerTexts {
+            title: "Server",
+            intro: "Wahle, wie du spielen willst. Die Wahl wird gespeichert und bei Play angewendet.",
+            name_label: "DEIN NAME",
+            name_hint: "Jugador",
+            solo: "Einzelspieler",
+            solo_hint: "Allein spielen, ohne Verbindung.",
+            host: "Server erstellen",
+            host_hint: "Offnet diese Welt fur andere in deinem Netzwerk oder per IP.",
+            join: "Server beitreten",
+            join_hint: "Betritt die Welt eines anderen Spielers im Netzwerk oder gib seine IP ein.",
+            ip_label: "SERVER-IP",
+            ip_hint: "192.168.1.10 (leer = im lokalen Netzwerk suchen)",
+            note: "Port TCP/UDP 45731. Im Spiel offnet T den Chat.",
+        },
+    }
 }
 
 fn skin_texts(l: Lang) -> SkinTexts {
@@ -3473,6 +3596,78 @@ fn saved_instance() -> Option<String> {
         .map(str::to_string)
 }
 
+/// Normaliza el modo de red guardado en config.txt: vacio = un jugador,
+/// `host` = crear servidor, `join` = unirse.
+fn red_modo_valido(v: &str) -> String {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "host" | "anfitrion" => "host".to_string(),
+        "join" | "cliente" => "join".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn limpiar_valor_config(v: &str) -> String {
+    v.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Lee `red=`, `red_ip=` y `red_nombre=` de config.txt.
+fn parse_red(txt: &str) -> (String, String, String) {
+    let mut modo = String::new();
+    let mut ip = String::new();
+    let mut nombre = String::new();
+    for linea in txt.lines() {
+        let linea = linea.trim();
+        if let Some(v) = linea.strip_prefix("red=") {
+            modo = red_modo_valido(v);
+        } else if let Some(v) = linea.strip_prefix("red_ip=") {
+            ip = limpiar_valor_config(v);
+        } else if let Some(v) = linea.strip_prefix("red_nombre=") {
+            nombre = limpiar_valor_config(v);
+        }
+    }
+    (modo, ip, nombre)
+}
+
+fn saved_red() -> (String, String, String) {
+    config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| parse_red(&t))
+        .unwrap_or_default()
+}
+
+/// Nuevo contenido de config.txt con la configuracion de red, conservando
+/// todas las demas claves.
+fn red_a_texto(previo: &str, modo: &str, ip: &str, nombre: &str) -> String {
+    let mut lineas: Vec<String> = previo.lines().map(str::to_string).collect();
+    lineas.retain(|linea| {
+        let clave = linea.trim_start().split('=').next().unwrap_or("");
+        clave != "red" && clave != "red_ip" && clave != "red_nombre"
+    });
+    let modo = red_modo_valido(modo);
+    let ip = limpiar_valor_config(ip);
+    let nombre = limpiar_valor_config(nombre);
+    lineas.push(format!("red={modo}"));
+    lineas.push(format!("red_ip={ip}"));
+    lineas.push(format!("red_nombre={nombre}"));
+    lineas.join("\n") + "\n"
+}
+
+fn guardar_red(modo: &str, ip: &str, nombre: &str) {
+    let Some(p) = config_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let previo = std::fs::read_to_string(&p).unwrap_or_default();
+    let texto = red_a_texto(&previo, modo, ip, nombre);
+    if texto != previo {
+        escribir_atomico(&p, &texto);
+    }
+}
+
 /// Language, the chosen build and the chosen instance share one tiny file, so
 /// writing any of them keeps the rest.
 fn save_config(l: Lang, game: GameVersion, instance: &str) {
@@ -4846,14 +5041,15 @@ fn run_with(opts: &Options, inst: Option<&Instance>) -> R<()> {
         return Ok(());
     }
     match inst {
-        Some(i) => launch_instance(det.path.as_deref(), &t, i, opts.lang),
-        None => launch_game(det.path.as_deref(), &t, opts.game, opts.lang),
+        Some(i) => launch_instance(det.path.as_deref(), &t, i, opts),
+        None => launch_game(det.path.as_deref(), &t, opts),
     }
 }
 
 // ---------------------------------------------------------------- arguments
 
 fn options() -> R<Options> {
+    let (red_modo, red_ip, nombre) = saved_red();
     let mut opts = Options {
         dir_minecraft: minecraft_dir()?,
         atlas: None,
@@ -4863,6 +5059,9 @@ fn options() -> R<Options> {
         help: false,
         version: false,
         console: false,
+        red_modo,
+        red_ip,
+        nombre,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -5213,12 +5412,25 @@ fn world_looks_legacy(path: &Path) -> Option<bool> {
 
 // ---------------------------------------------------------------------- game
 
-fn launch_game(atlas: Option<&Path>, t: &Texts, game: GameVersion, lang: Lang) -> R<()> {
-    let exe = find_game(t, game)?;
-    start_game(&exe, t, game, &world_dir(game), true, Extras::default(), atlas, lang)
+fn launch_game(atlas: Option<&Path>, t: &Texts, opts: &Options) -> R<()> {
+    let exe = find_game(t, opts.game)?;
+    let extras = Extras {
+        red: RedOpts::from_opts(opts),
+        ..Default::default()
+    };
+    start_game(
+        &exe,
+        t,
+        opts.game,
+        &world_dir(opts.game),
+        true,
+        extras,
+        atlas,
+        opts.lang,
+    )
 }
 
-fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, lang: Lang) -> R<()> {
+fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, opts: &Options) -> R<()> {
     let exe = find_game(t, inst.game)?;
     start_game(
         &exe,
@@ -5239,9 +5451,10 @@ fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, lang: Lang)
                 .active_path()
                 .or_else(|| inst.skin.clone())
                 .filter(|_| inst.game.supports_skin()),
+            red: RedOpts::from_opts(opts),
         },
         atlas,
-        lang,
+        opts.lang,
     )
 }
 
@@ -5301,6 +5514,31 @@ fn start_game(
         if let Some(model) = SkinStore::load().active_model() {
             cmd.env("RD_SKIN_MODEL", model.key());
         }
+    }
+    // Red y nombre del jugador: el modo manda y limpia cualquier variable
+    // heredada para que "Un jugador" no se cuele en una partida en red.
+    match extras.red.modo.as_str() {
+        "host" => {
+            cmd.env("RD_RED", "host");
+            cmd.env_remove("RD_RED_IP");
+        }
+        "join" => {
+            cmd.env("RD_RED", "join");
+            if extras.red.ip.is_empty() {
+                cmd.env_remove("RD_RED_IP");
+            } else {
+                cmd.env("RD_RED_IP", &extras.red.ip);
+            }
+        }
+        _ => {
+            cmd.env_remove("RD_RED");
+            cmd.env_remove("RD_RED_IP");
+        }
+    }
+    if extras.red.nombre.is_empty() {
+        cmd.env_remove("RD_NOMBRE");
+    } else {
+        cmd.env("RD_NOMBRE", &extras.red.nombre);
     }
     let mut child = cmd
         .spawn()
@@ -6203,6 +6441,7 @@ mod ui {
         Worlds,
         Shots,
         Skins,
+        Server,
     }
 
     /// Las tres pantallas de instancia se pintan en el mismo sitio: lista,
@@ -7120,6 +7359,7 @@ mod ui {
         Shots,
         Skins,
         Instances,
+        Server,
     }
 
     /// Redondea las esquinas de un poligono: recorta cada vertice y une los dos
@@ -7307,6 +7547,34 @@ mod ui {
                         if i == 0 { color } else { Color32::TRANSPARENT },
                         egui::Stroke::new(1.2_f32, color),
                         egui::StrokeKind::Inside,
+                    );
+                }
+            }
+            NavIcon::Server => {
+                // Dos bandejas de servidor con su luz: red local / anfitrion.
+                for i in 0..2 {
+                    let r = egui::Rect::from_min_size(
+                        egui::pos2(c.x - 7.4, c.y - 7.2 + i as f32 * 8.0),
+                        egui::vec2(14.8, 6.0),
+                    );
+                    p.rect(
+                        r,
+                        1.6,
+                        Color32::TRANSPARENT,
+                        egui::Stroke::new(1.4_f32, color),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.circle_filled(
+                        egui::pos2(r.left() + 3.2, r.center().y),
+                        1.1,
+                        color,
+                    );
+                    p.line_segment(
+                        [
+                            egui::pos2(r.left() + 6.0, r.center().y),
+                            egui::pos2(r.right() - 2.4, r.center().y),
+                        ],
+                        thin,
                     );
                 }
             }
@@ -8145,6 +8413,10 @@ mod ui {
         profile_menu: bool,
         /// Panel oculto de multijugador: cinco clics en el logo lo abren.
         show_multi: bool,
+        /// Configuracion visible de servidor (pestana Servidor).
+        red_modo: String,
+        red_ip: String,
+        red_nombre: String,
         /// Clics seguidos en el logo, para la ruta secreta.
         logo_clics: u8,
         /// Momento del último clic que contó para abrir el panel.
@@ -8244,6 +8516,9 @@ mod ui {
             let path = det.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
             let which = std::env::var("RUSTIUM_PANEL").unwrap_or_default();
             let (egg_clics, egg_pista, egg_ultima) = cargar_egg();
+            let red_modo_inicial = red_modo_valido(&opts.red_modo);
+            let red_ip_inicial = limpiar_valor_config(&opts.red_ip);
+            let red_nombre_inicial = limpiar_valor_config(&opts.nombre);
             let show = match which.as_str() {
                 "how" | "instalar" => Some(t.how_text),
                 "legal" => Some(t.legal),
@@ -8254,6 +8529,7 @@ mod ui {
                 "worlds" | "mundos" => Tab::Worlds,
                 "shots" | "capturas" => Tab::Shots,
                 "skins" => Tab::Skins,
+                "server" | "servidor" | "multiplayer" | "multijugador" => Tab::Server,
                 _ => Tab::Home,
             };
             // Arnes: importar skins compartidas sin abrir el selector nativo.
@@ -8435,6 +8711,9 @@ mod ui {
                 // `RUSTIUM_PANEL=multi` abre el panel oculto para las capturas
                 // del arnes; la ruta normal son cinco clics en el logo.
                 show_multi: which == "multi",
+                red_modo: red_modo_inicial,
+                red_ip: red_ip_inicial,
+                red_nombre: red_nombre_inicial,
                 logo_clics: 0,
                 logo_ultimo: None,
                 egg_clics,
@@ -10153,6 +10432,20 @@ mod ui {
             if opts.atlas.is_none() {
                 opts.atlas = self.det.path.clone();
             }
+            // Red y nombre que se ven en la pestana Servidor mandan sobre lo
+            // guardado al arrancar (que ya coincide, salvo el perfil cargado).
+            opts.red_modo = red_modo_valido(&self.red_modo);
+            opts.red_ip = limpiar_valor_config(&self.red_ip);
+            let nombre = limpiar_valor_config(&self.red_nombre);
+            opts.nombre = if nombre.is_empty() {
+                self.profile
+                    .as_ref()
+                    .and_then(|p| p.name.clone())
+                    .map(|n| limpiar_valor_config(&n))
+                    .unwrap_or_default()
+            } else {
+                nombre
+            };
             let inst = self.instances.get(self.sel).cloned();
             std::thread::spawn(move || {
                 let line = tx.clone();
@@ -10243,7 +10536,15 @@ mod ui {
             }
             if let Some(rx) = self.profile_rx.take() {
                 match rx.try_recv() {
-                    Ok(ProfileMsg::Loaded(Ok(p))) => self.profile = Some(p),
+                    Ok(ProfileMsg::Loaded(Ok(p))) => {
+                        // Si no hay nombre de red guardado, se usa el del perfil.
+                        if self.red_nombre.trim().is_empty() {
+                            if let Some(n) = p.name.as_deref() {
+                                self.red_nombre = n.to_string();
+                            }
+                        }
+                        self.profile = Some(p);
+                    }
                     Ok(ProfileMsg::Loaded(Err(_))) => {}
                     Ok(ProfileMsg::Saved(Ok(p), name)) => {
                         self.profile = Some(p);
@@ -10546,6 +10847,7 @@ mod ui {
                 (Tab::Worlds, NavIcon::Worlds, u.tab_worlds),
                 (Tab::Shots, NavIcon::Shots, u.tab_shots),
                 (Tab::Skins, NavIcon::Skins, skin_texts(self.lang).title),
+                (Tab::Server, NavIcon::Server, server_texts(self.lang).title),
             ] {
                 if rail_icon(ui, icon, label, self.tab == dest).clicked() {
                     go = Some(dest);
@@ -11156,6 +11458,92 @@ mod ui {
             self.skin_rename_modal(ui.ctx());
         }
 
+        /// Pestana Servidor: modo de juego (un jugador / crear / unirse),
+        /// nombre e IP. Se guarda en config.txt y se pasa al juego al pulsar Play.
+        fn server_tab(&mut self, ui: &mut egui::Ui) {
+            let t = server_texts(self.lang);
+            ui.label(RichText::new(t.intro).size(12.5).color(SOFT));
+            ui.add_space(10.0);
+
+            let mut cambio = false;
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(t.name_label).size(10.0).color(MUTED).strong());
+                ui.add_space(4.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.red_nombre)
+                        .char_limit(24)
+                        .hint_text(t.name_hint)
+                        .desired_width(320.0),
+                );
+                if resp.changed() {
+                    cambio = true;
+                }
+            });
+            ui.add_space(10.0);
+
+            let modes = [
+                ("", t.solo, t.solo_hint),
+                ("host", t.host, t.host_hint),
+                ("join", t.join, t.join_hint),
+            ];
+            for (modo, label, hint) in modes {
+                let selected = self.red_modo == modo;
+                let w = ui.available_width();
+                let resp = egui::Frame::NONE
+                    .fill(GLASS)
+                    .stroke(egui::Stroke::new(1.0_f32, EDGE))
+                    .corner_radius(RADIUS)
+                    .inner_margin(egui::Margin::symmetric(18, 14))
+                    .show(ui, |ui| {
+                        ui.set_width((w - 36.0).max(120.0));
+                        ui.horizontal(|ui| {
+                            let r = ui.radio_value(&mut self.red_modo, modo.to_string(), "");
+                            if r.changed() {
+                                cambio = true;
+                            }
+                            ui.vertical(|ui| {
+                                let color = if selected { TEXT } else { SOFT };
+                                ui.label(RichText::new(label).size(13.5).strong().color(color));
+                                ui.label(RichText::new(hint).size(10.5).color(MUTED));
+                            });
+                        });
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                // Toda la tarjeta es clicable, no solo el circulo.
+                if resp.clicked() && self.red_modo != modo {
+                    self.red_modo = modo.to_string();
+                    cambio = true;
+                }
+                ui.add_space(8.0);
+            }
+
+            if self.red_modo == "join" {
+                card(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(t.ip_label).size(10.0).color(MUTED).strong());
+                    ui.add_space(4.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.red_ip)
+                            .char_limit(64)
+                            .hint_text(t.ip_hint)
+                            .desired_width(320.0),
+                    );
+                    if resp.changed() {
+                        cambio = true;
+                    }
+                });
+                ui.add_space(8.0);
+            }
+
+            ui.label(RichText::new(t.note).size(10.5).color(MUTED));
+
+            if cambio {
+                guardar_red(&self.red_modo, &self.red_ip, &self.red_nombre);
+            }
+        }
+
         fn skin_add_modal(&mut self, ctx: &egui::Context) {
             let Some(mut draft) = self.skin_add.clone() else { return };
             let t = skin_texts(self.lang);
@@ -11718,6 +12106,7 @@ mod ui {
                                 Tab::Worlds => u.worlds_title.to_string(),
                                 Tab::Shots => u.shots_title.to_string(),
                                 Tab::Skins => skin_texts(self.lang).title.to_string(),
+                                Tab::Server => server_texts(self.lang).title.to_string(),
                             };
                             ui.horizontal(|ui| {
                                 ui.add(
@@ -12411,6 +12800,8 @@ mod ui {
                                 self.shots_tab(ui);
                             } else if tab == Tab::Skins {
                                 self.skins_tab(ui);
+                            } else if tab == Tab::Server {
+                                self.server_tab(ui);
                             } else {
                                 self.worlds_tab(ui);
                             }
@@ -14063,5 +14454,34 @@ Esta versión lleva el launcher a la página de instancias.\n\n\
             Some("e4b6dfc935c6911a32c6379790a78240b5ff18b6067ee6f39363ffc8c5947726")
         );
         assert!(is_newer(&u.version, "0.1.0"));
+    }
+
+    #[test]
+    fn la_config_de_red_se_lee_normaliza_y_conserva_el_resto() {
+        let previo = "lang=es\ngame=0.30-s\nred=ANFITRION\nred_ip=  192.168.1.20  \nred_nombre=Dani\nwin=800x600\n";
+        let (modo, ip, nombre) = parse_red(previo);
+        assert_eq!(modo, "host");
+        assert_eq!(ip, "192.168.1.20");
+        assert_eq!(nombre, "Dani");
+
+        // Valores raros se normalizan a un jugador; el resto de claves intacto.
+        let nuevo = red_a_texto(previo, "cliente", "10.0.0.5\r\n", "  Ana\t");
+        assert!(nuevo.contains("lang=es\n"));
+        assert!(nuevo.contains("game=0.30-s\n"));
+        assert!(nuevo.contains("win=800x600\n"));
+        assert_eq!(nuevo.matches("red=").count(), 1);
+        assert!(nuevo.contains("red=join\n"));
+        assert!(nuevo.contains("red_ip=10.0.0.5\n"));
+        assert!(nuevo.contains("red_nombre=Ana\n"));
+        let (modo, ip, nombre) = parse_red(&nuevo);
+        assert_eq!((modo.as_str(), ip.as_str(), nombre.as_str()), ("join", "10.0.0.5", "Ana"));
+
+        // Un modo desconocido y campos vacios quedan limpios.
+        let solo = red_a_texto(&nuevo, "otro", "  ", "");
+        assert!(solo.contains("red=\n"));
+        assert!(solo.contains("red_ip=\n"));
+        assert!(solo.contains("red_nombre=\n"));
+        let (modo, ip, nombre) = parse_red(&solo);
+        assert!(modo.is_empty() && ip.is_empty() && nombre.is_empty());
     }
 }

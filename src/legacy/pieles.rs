@@ -12,6 +12,37 @@ use crate::render::cargar_png_de_bytes;
 /// Textura RGBA decodificada, en el mismo formato que las del jar.
 pub type Piel = (u32, u32, Vec<u8>);
 
+/// Tamano del trozo de piel de jugador que viaja por la red: 64x32 RGBA,
+/// el formato clasico que muestran todos los modelos del jar.
+pub const PIEL_RED_ANCHO: u32 = 64;
+pub const PIEL_RED_ALTO: u32 = 32;
+pub const PIEL_RED_BYTES: usize = (PIEL_RED_ANCHO * PIEL_RED_ALTO * 4) as usize;
+
+/// Recorta una piel decodificada (64x32 o 64x64) al trozo clasico 64x32 RGBA
+/// que comparten todos los jugadores en la tira y que viaja por la red.
+pub fn piel_a_red(piel: &Piel) -> Vec<u8> {
+    let (pw, ph, px) = (piel.0, piel.1, &piel.2);
+    let mut out = vec![0u8; PIEL_RED_BYTES];
+    let w = pw.min(PIEL_RED_ANCHO);
+    let h = ph.min(PIEL_RED_ALTO);
+    for y in 0..h {
+        for x in 0..w {
+            let src = ((y * pw + x) * 4) as usize;
+            let dst = ((y * PIEL_RED_ANCHO + x) * 4) as usize;
+            out[dst..dst + 4].copy_from_slice(&px[src..src + 4]);
+        }
+    }
+    out
+}
+
+/// Vuelve a montar una `Piel` desde los bytes RGBA 64x32 que llegan por red.
+pub fn piel_desde_red(rgba: Vec<u8>) -> Option<Piel> {
+    if rgba.len() != PIEL_RED_BYTES {
+        return None;
+    }
+    Some((PIEL_RED_ANCHO, PIEL_RED_ALTO, rgba))
+}
+
 /// Placeholder original de Rustium (64x32, formato clasico). Va dentro del
 /// binario: no se copia ni se descarga ningun recurso de Mojang.
 pub const PIEL_RUSTIUM: &[u8] = include_bytes!("../../assets/skins/rustium.png");
@@ -316,8 +347,7 @@ pub fn construir_tira(
     propia: Option<Piel>,
     pedir: &dyn Fn(&str) -> Option<Piel>,
 ) -> (u32, Vec<u8>) {
-    let ancho = 64 * nombres.len() as u32;
-    let mut tira = vec![0u8; (ancho * 32 * 4) as usize];
+    let mut pieles: Vec<Option<Piel>> = Vec::with_capacity(nombres.len());
     for (i, nombre) in nombres.iter().enumerate() {
         let piel = if i == 0 {
             propia
@@ -327,10 +357,21 @@ pub fn construir_tira(
         } else {
             pedir(nombre).or_else(|| piel_mob_respaldo(nombre))
         };
+        pieles.push(piel);
+    }
+    construir_tira_de_pieles(&pieles)
+}
+
+/// Arma la tira horizontal a partir de una textura ya resuelta por trozo
+/// (64x32 cada una). Un `None` deja ese trozo en transparente.
+pub fn construir_tira_de_pieles(pieles: &[Option<Piel>]) -> (u32, Vec<u8>) {
+    let ancho = 64 * pieles.len() as u32;
+    let mut tira = vec![0u8; (ancho * 32 * 4) as usize];
+    for (i, piel) in pieles.iter().enumerate() {
         let Some((pw, ph, px)) = piel else { continue };
-        for y in 0..32u32.min(ph) {
-            for x in 0..64u32.min(pw) {
-                let src = ((y * pw + x) * 4) as usize;
+        for y in 0..32u32.min(*ph) {
+            for x in 0..64u32.min(*pw) {
+                let src = ((y * *pw + x) * 4) as usize;
                 let dst = ((y * ancho + i as u32 * 64 + x) * 4) as usize;
                 tira[dst..dst + 4].copy_from_slice(&px[src..src + 4]);
             }
@@ -528,5 +569,35 @@ mod tests {
                 NOMBRES_030S[i]
             );
         }
+    }
+
+    #[test]
+    fn la_piel_de_red_es_64x32_y_los_trozos_extra_conservan_su_sitio() {
+        // Una piel 64x64 se recorta al formato clasico que usa el modelo.
+        let mut px = vec![0u8; 64 * 64 * 4];
+        px[((8 * 64 + 8) * 4)..((8 * 64 + 8) * 4 + 4)].copy_from_slice(&[9, 8, 7, 255]);
+        let piel64 = (64, 64, px);
+        let red = piel_a_red(&piel64);
+        assert_eq!(red.len(), PIEL_RED_BYTES);
+        assert_eq!(&red[((8 * 64 + 8) * 4)..][..4], &[9, 8, 7, 255]);
+        assert_eq!(piel_desde_red(red).map(|p| (p.0, p.1)), Some((64, 32)));
+        assert!(piel_desde_red(vec![0; 10]).is_none());
+
+        // La tira base resuelve jugador y mobs; los trozos extra van detras y
+        // no pisan a los mobs.
+        let mut partes: Vec<Option<Piel>> = vec![
+            Some(solida([1, 2, 3])),
+            Some(solida([4, 5, 6])),
+            Some(solida([7, 8, 9])),
+        ];
+        partes.push(Some(solida([20, 21, 22])));
+        partes.push(Some(solida([30, 31, 32])));
+        let (ancho, tira) = construir_tira_de_pieles(&partes);
+        assert_eq!(ancho, 64 * 5);
+        assert!(es_de_un_solo_color(&trozo(&tira, ancho, 0), [1, 2, 3]));
+        assert!(es_de_un_solo_color(&trozo(&tira, ancho, 1), [4, 5, 6]));
+        assert!(es_de_un_solo_color(&trozo(&tira, ancho, 2), [7, 8, 9]));
+        assert!(es_de_un_solo_color(&trozo(&tira, ancho, 3), [20, 21, 22]));
+        assert!(es_de_un_solo_color(&trozo(&tira, ancho, 4), [30, 31, 32]));
     }
 }

@@ -1484,7 +1484,7 @@ impl Nivel {
         out
     }
 
-    fn save_at(&self, path: &Path) -> io::Result<()> {
+    pub(crate) fn save_at(&self, path: &Path) -> io::Result<()> {
         let datos = match self.formato {
             Formato::Crudo => self.blocks.clone(),
             Formato::Cabecera13a => self.codificar_cabecera(),
@@ -1497,7 +1497,7 @@ impl Nivel {
         self.save_at(Path::new("level.dat"))
     }
 
-    fn load_at(&mut self, path: &Path) -> Option<()> {
+    pub(crate) fn load_at(&mut self, path: &Path) -> Option<()> {
         let datos = crate::world::load_gzip_any(path)?;
         if let Some((ancho, alto, fondo, blocks, nombre, creador, creado)) =
             decodificar_cabecera(&datos)

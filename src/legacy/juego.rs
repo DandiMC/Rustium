@@ -9,6 +9,7 @@
 // particulas) y el izquierdo coloca el bloque elegido.
 
 use super::red;
+use super::pieles::Piel;
 use super::item::Item;
 use super::level::Nivel;
 use super::tnt::Tnt;
@@ -19,7 +20,7 @@ use super::tiles;
 use crate::entity::{randf, Fisica, TipoMob, Zombie};
 use crate::render::{tamano_inicial, Renderer, Vertex};
 use crate::world::{BlockBox, Mundo};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -273,6 +274,35 @@ pub fn nombre_jugador() -> String {
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "Jugador".to_string())
+}
+
+/// Nombres de los trozos de la tira base de pieles para una version: indice 0
+/// = jugador (char.png), luego los mobs que dibuja esa build y la armadura al
+/// final. Los jugadores remotos de la red ocupan trozos detras de esta base.
+fn nombres_piel(version: &'static str) -> Vec<&'static str> {
+    let mut nombres = vec![
+        "char.png",
+        "mob/zombie.png",
+        "mob/skeleton.png",
+        "mob/creeper.png",
+        "mob/pig.png",
+    ];
+    // La arana aparece en 0.27; su piel va despues de las cinco de 0.25 para
+    // que los desplazamientos de piel de los demas no cambien.
+    if es_027_o_030_s(version) || es_tardia(version) {
+        nombres.push("mob/spider.png");
+    }
+    // La oveja y su lana van al final; antes la tira se quedaba en cinco
+    // pieles y la oveja muestreaba fuera de rango.
+    if es_030_s(version) || es_tardia(version) {
+        nombres.push("mob/sheep.png");
+        nombres.push("mob/sheep_fur.png");
+    }
+    // HumanoidMob dibuja el modelo `humanoid.armor` con armor/plate.png.
+    if es_supervivencia(version) || es_tardia(version) {
+        nombres.push("armor/plate.png");
+    }
+    nombres
 }
 
 fn preparar_clasico(
@@ -1514,6 +1544,16 @@ struct PoseRed {
     pitch: f32,
 }
 
+/// Tira base de pieles ya resuelta al crear el renderer: indice 0 = skin por
+/// defecto del jugador, 1.. = mobs. Se guarda para poder reconstruir la tira
+/// cuando llega o cambia la piel de un jugador por red.
+struct PielBase {
+    fijas: Vec<Piel>,
+    /// RD_MOBS_ALT: piel alternativa y los indices de creeper y arana en la
+    /// tira, para volver a pegarla tras cada reconstruccion.
+    mobs_alt: Option<(Piel, Option<usize>, Option<usize>)>,
+}
+
 /// Otro jugador de la red, con la misma cola de poses y el mismo Mob.tick que
 /// NetworkPlayer en c0.30-s.
 struct OtroJugador {
@@ -1843,6 +1883,21 @@ pub struct App {
     red: Option<red::Sesion>,
     /// Los demas jugadores de la partida, con su modelo.
     otros: Vec<OtroJugador>,
+    /// Piel propia ya decodificada (RD_SKIN); None = char.png del jar o
+    /// placeholder. Se envia por red y ocupa el trozo 0 de la tira.
+    piel_propia: Option<Piel>,
+    /// Ultima piel propia enviada por red (RGBA 64x32; vacio = por defecto).
+    piel_enviada: Option<Vec<u8>>,
+    /// Sesion de red para la que se calculo `piel_enviada`; al cambiar de
+    /// sesion se reenvia la piel al nuevo anfitrion.
+    piel_sesion: Option<(red::Rol, u32, u16)>,
+    /// Pieles custom recibidas por red, por id de jugador.
+    pieles_remotas: HashMap<u32, Piel>,
+    /// Id de jugador remoto -> indice relativo de su trozo en la tira
+    /// (despues de la tira base).
+    piel_slots: HashMap<u32, usize>,
+    /// Tira base resuelta al crear el renderer (solo existe con ventana).
+    piel_base: Option<PielBase>,
     /// Segundos desde el ultimo paquete de posicion.
     red_t: f32,
     /// Segundos desde el ultimo latido de salud.
@@ -1946,6 +2001,9 @@ pub struct App {
     /// Aviso bajo los botones de pausa: Save/Load no tienen pantalla propia
     /// en el port y sin esto el clic no daba ninguna senal visible.
     aviso_pausa: Option<String>,
+    /// Ruta de level.dat que lee "Load level..". En el juego normal es
+    /// `level.dat`; los tests la apuntan a un archivo temporal.
+    ruta_level_dat: PathBuf,
     /// Posicion del cursor en pixeles de ventana (botones del menu 0.25).
     raton: (f32, f32),
     distancia_corta: bool,
@@ -2384,6 +2442,14 @@ impl App {
                 || std::env::var_os("RD_TACTIL").is_some(),
             red: None,
             otros: Vec::new(),
+            piel_propia: std::env::var_os("RD_SKIN")
+                .map(PathBuf::from)
+                .and_then(|p| crate::render::cargar_png_de_ruta(&p)),
+            piel_enviada: None,
+            piel_sesion: None,
+            pieles_remotas: HashMap::new(),
+            piel_slots: HashMap::new(),
+            piel_base: None,
             red_t: 0.0,
             red_salud_t: 0.0,
             red_salud_enviada: 20,
@@ -2501,6 +2567,7 @@ impl App {
             pausa_sel: 0,
             pausa_pagina: 0,
             aviso_pausa: None,
+            ruta_level_dat: PathBuf::from("level.dat"),
             raton: (0.0, 0.0),
             distancia_corta: false,
             musica: true,
@@ -3148,8 +3215,9 @@ impl App {
             ));
         }
         // 0.0.16a: consola de chat. El registro se ve al escribir y unos
-        // segundos despues de un comando; la linea de entrada va abajo.
-        if es_chat(self.version)
+        // segundos despues de un comando; la linea de entrada va abajo. En
+        // red tambien se muestra en las builds sin consola propia (0.24-0.30).
+        if (es_chat(self.version) || self.red.is_some())
             && (self.chat_abierto
                 || self
                     .chat_hasta
@@ -3288,6 +3356,12 @@ impl App {
         if linea.is_empty() {
             return;
         }
+        // En partida en red, una linea sin `/` es un mensaje de chat para el
+        // resto de jugadores; los comandos (`/help`, ...) siguen siendo locales.
+        if !linea.starts_with('/') && self.red.is_some() {
+            self.enviar_chat_red(linea);
+            return;
+        }
         let (cmd, resto) = match linea.split_once(char::is_whitespace) {
             Some((c, r)) => (c, r.trim()),
             None => (linea, ""),
@@ -3365,6 +3439,25 @@ impl App {
                 }
             }
             _ => self.chat(format!("Comando desconocido: /{cmd}.")),
+        }
+    }
+
+    /// Manda un mensaje de chat por la red. El cliente espera el eco del
+    /// anfitrion para pintarlo; el anfitrion lo pinta el mismo al instante.
+    fn enviar_chat_red(&mut self, texto: &str) {
+        let limpio = red::limpiar_chat(texto);
+        if limpio.is_empty() {
+            return;
+        }
+        let es_host = match &self.red {
+            Some(r) => {
+                r.chat(&limpio);
+                r.rol == red::Rol::Anfitrion
+            }
+            None => return,
+        };
+        if es_host {
+            self.chat(format!("{} {}", nombre_jugador(), limpio));
         }
     }
 
@@ -3542,10 +3635,11 @@ impl App {
                         self.abrir_inventario();
                         return;
                     }
-                    // 0.0.16a: T abre la consola de chat.
+                    // 0.0.16a: T abre la consola de chat. En red tambien en las
+                    // builds sin consola propia para poder escribir al resto.
                     if state == ElementState::Pressed
                         && !repeat
-                        && es_chat(self.version)
+                        && (es_chat(self.version) || self.red.is_some())
                         && matches!(&logical_key, Key::Character(c) if c.eq_ignore_ascii_case("t"))
                     {
                         self.chat_abierto = true;
@@ -3831,6 +3925,111 @@ impl App {
         (px, py, pz, yaw_host)
     }
 
+    /// Indice relativo en la tira para un jugador remoto; reutiliza huecos
+    /// libres para no crecer sin tope cuando entran y salen jugadores.
+    fn slot_remoto_para(&mut self, id: u32) -> usize {
+        if let Some(&rel) = self.piel_slots.get(&id) {
+            return rel;
+        }
+        let usados: HashSet<usize> = self.piel_slots.values().copied().collect();
+        let mut rel = 0usize;
+        while usados.contains(&rel) {
+            rel += 1;
+        }
+        self.piel_slots.insert(id, rel);
+        rel
+    }
+
+    /// Trozo absoluto de la tira donde se pinta un jugador remoto.
+    fn slot_absoluto(&self, rel: usize) -> usize {
+        nombres_piel(self.version).len() + rel
+    }
+
+    /// Arma la tira completa: jugador local en el trozo 0, los mobs de la
+    /// version detras y, al final, un trozo por jugador remoto. Los remotos
+    /// sin piel custom usan la skin por defecto del jugador (nunca la propia).
+    fn tira_de_piel(
+        base: &PielBase,
+        propia: Option<&Piel>,
+        slots: &HashMap<u32, usize>,
+        remotas: &HashMap<u32, Piel>,
+    ) -> (u32, Vec<u8>) {
+        let mut pieles: Vec<Option<Piel>> = base.fijas.iter().cloned().map(Some).collect();
+        if let Some(p) = propia {
+            if let Some(slot0) = pieles.first_mut() {
+                *slot0 = Some(p.clone());
+            }
+        }
+        if let Some(max_rel) = slots.values().copied().max() {
+            let por_rel: HashMap<usize, u32> =
+                slots.iter().map(|(&id, &rel)| (rel, id)).collect();
+            let defecto = base.fijas.first().cloned();
+            for rel in 0..=max_rel {
+                let piel = por_rel
+                    .get(&rel)
+                    .and_then(|id| remotas.get(id))
+                    .cloned()
+                    .or_else(|| defecto.clone());
+                pieles.push(piel);
+            }
+        }
+        let (ancho, mut tira) = super::pieles::construir_tira_de_pieles(&pieles);
+        if let Some((alt, i_cre, i_ara)) = &base.mobs_alt {
+            pegar_piel_humanoide(&mut tira, ancho, 1, alt);
+            pegar_piel_humanoide(&mut tira, ancho, 2, alt);
+            if let Some(i) = i_cre {
+                pegar_cara(&mut tira, ancho, *i as u32, 8, 8, alt);
+            }
+            if let Some(i) = i_ara {
+                pegar_cara(&mut tira, ancho, *i as u32, 40, 12, alt);
+            }
+        }
+        (ancho, tira)
+    }
+
+    /// Vuelve a subir la tira de pieles a la GPU tras un cambio de piel.
+    fn refrescar_tira_piel(&mut self) {
+        let Some(base) = &self.piel_base else { return };
+        if self.renderer.is_none() {
+            return;
+        }
+        let (ancho, tira) = Self::tira_de_piel(
+            base,
+            self.piel_propia.as_ref(),
+            &self.piel_slots,
+            &self.pieles_remotas,
+        );
+        if let Some(r) = &mut self.renderer {
+            r.pon_piel(ancho, 32, &tira);
+            crate::entity::fijar_ancho_piel(ancho);
+        }
+    }
+
+    /// Manda la piel propia si cambio o si aun no se ha mandado a esta sesion.
+    fn red_piel(&mut self) {
+        let Some(r) = &self.red else { return };
+        let bytes = self
+            .piel_propia
+            .as_ref()
+            .map(super::pieles::piel_a_red)
+            .unwrap_or_default();
+        if self.piel_enviada.as_deref() == Some(bytes.as_slice()) {
+            return;
+        }
+        r.piel(r.id, &bytes);
+        self.piel_enviada = Some(bytes);
+    }
+
+    /// Cambia la piel del jugador local en caliente: actualiza su trozo de la
+    /// tira y, si hay red, manda la nueva piel a los demas (None = volver a
+    /// la skin por defecto).
+    pub fn cambiar_piel_propia(&mut self, piel: Option<Piel>) {
+        self.piel_propia = piel;
+        self.piel_enviada = None;
+        self.refrescar_tira_piel();
+        self.red_piel();
+    }
+
     fn arrancar_red(&mut self) {
         if self.red_probado {
             return;
@@ -3864,7 +4063,10 @@ impl App {
         match sesion {
             Ok(s) => {
                 eprintln!("red: {} como {nombre}", if s.rol == red::Rol::Anfitrion { "anfitrion" } else { "cliente" });
+                self.piel_sesion = None;
+                self.piel_enviada = None;
                 self.red = Some(s);
+                self.red_piel();
             }
             Err(e) => eprintln!("red: {e}"),
         }
@@ -3877,6 +4079,13 @@ impl App {
             *t -= dt;
             if *t <= 0.0 {
                 self.red_aviso = None;
+            }
+        }
+        if let Some(r) = &self.red {
+            let clave = (r.rol, r.id, r.puerto_local());
+            if self.piel_sesion != Some(clave) {
+                self.piel_sesion = Some(clave);
+                self.piel_enviada = None;
             }
         }
         let eventos = match &self.red {
@@ -3892,9 +4101,13 @@ impl App {
                     if std::env::var_os("RD_RED_DEBUG").is_some() {
                         eprintln!("red: entra evento {} id={} en ({:.1}, {:.1}, {:.1})", j.nombre, j.id, j.x, j.y, j.z);
                     }
+                    let rel = self.slot_remoto_para(j.id);
+                    let trozo = self.slot_absoluto(rel);
                     let mut z = crate::entity::Zombie::new(&self.nivel, j.x, j.y, j.z - 1.62);
                     z.cabeza_fija = !es_supervivencia(self.version);
-                    z.piel = 0.0;
+                    // Cada remoto tiene su trozo: el 0 es la piel del jugador
+                    // local y no debe verse en los demas.
+                    z.piel = (trozo * 64) as f32;
                     let p0 = PoseRed::default();
                     aplicar_pose_red(&mut z, p0);
                     z.e.xo = p0.x;
@@ -3917,6 +4130,9 @@ impl App {
                         dolor_t: 0.0,
                         muerte_t: 0.0,
                     });
+                    // Su trozo ya existe en la tira (con su piel si llego
+                    // antes que el ENTRA, o la de por defecto si no).
+                    self.refrescar_tira_piel();
                 }
                 red::Evento::Mueve(j) => {
                     if let Some(o) = self.otros.iter_mut().find(|o| o.j.id == j.id) {
@@ -3998,9 +4214,73 @@ impl App {
                     if id == 0 {
                         // El anfitrion cerro: se limpia la lista sin error.
                         self.otros.clear();
+                        self.pieles_remotas.clear();
+                        self.piel_slots.clear();
                     } else {
                         self.otros.retain(|o| o.j.id != id);
+                        self.pieles_remotas.remove(&id);
+                        self.piel_slots.remove(&id);
                     }
+                    self.refrescar_tira_piel();
+                }
+                red::Evento::Piel { id, rgba } => {
+                    let propio_id = self.red.as_ref().map(|r| r.id).unwrap_or(u32::MAX);
+                    if id == propio_id {
+                        // Eco de la piel propia confirmada por el anfitrion:
+                        // se aplica al jugador local si cambio.
+                        let actual = self
+                            .piel_propia
+                            .as_ref()
+                            .map(super::pieles::piel_a_red)
+                            .unwrap_or_default();
+                        if actual != rgba {
+                            let nueva = if rgba.is_empty() {
+                                Some(None)
+                            } else {
+                                super::pieles::piel_desde_red(rgba.clone()).map(Some)
+                            };
+                            if let Some(nueva) = nueva {
+                                self.piel_propia = nueva;
+                                self.piel_enviada = Some(rgba);
+                                self.refrescar_tira_piel();
+                            }
+                        }
+                    } else {
+                        // Otro jugador: se guarda su piel en su trozo y se
+                        // actualiza su modelo si ya entro.
+                        let rel = self.slot_remoto_para(id);
+                        let trozo = self.slot_absoluto(rel);
+                        if rgba.is_empty() {
+                            self.pieles_remotas.remove(&id);
+                        } else if let Some(piel) = super::pieles::piel_desde_red(rgba) {
+                            self.pieles_remotas.insert(id, piel);
+                        }
+                        if let Some(o) = self.otros.iter_mut().find(|o| o.j.id == id) {
+                            o.z.piel = (trozo * 64) as f32;
+                        }
+                        self.refrescar_tira_piel();
+                    }
+                }
+                red::Evento::Chat { id, texto } => {
+                    let propio_id = self.red.as_ref().map(|r| r.id).unwrap_or(u32::MAX);
+                    let nombre = if id == propio_id {
+                        nombre_jugador()
+                    } else if let Some(o) = self.otros.iter().find(|o| o.j.id == id) {
+                        o.j.nombre.clone()
+                    } else if id == 0 {
+                        "Anfitrion".to_string()
+                    } else {
+                        format!("Jugador {id}")
+                    };
+                    self.chat(format!("{nombre} {texto}"));
+                }
+                red::Evento::NuevoNivel(tamano) => {
+                    // Solo lo pide un cliente al anfitrion; el anfitrion genera
+                    // y reparte el mundo con `red_nuevo_mundo`.
+                    self.generar_nivel_nuevo(tamano);
+                }
+                red::Evento::CargarNivel => {
+                    self.cargar_nivel();
                 }
                 red::Evento::Mundo { ancho, alto, fondo, bloques, spawn } => {
                     let encaja = ancho > 0
@@ -4023,12 +4303,29 @@ impl App {
                         }
                         self.nivel.dirty.clear();
                         self.nivel.liquidos.clear();
+                        // El mundo entero viene del anfitrion: fuera entidades y
+                        // partida local que apuntaban al nivel viejo. Los demas
+                        // jugadores siguen en la lista, pero su interpolacion se
+                        // reinicia para que el primer M los coloque en el nivel
+                        // nuevo sin arrastrarse desde el mundo anterior.
+                        self.tnts.clear();
+                        self.romper_pos = None;
+                        self.romper_prog = 0;
+                        self.romper_espera = 0;
+                        self.inventario_abierto = false;
+                        for o in self.otros.iter_mut() {
+                            o.visto = false;
+                            o.cola.clear();
+                        }
                         self.reconstruir_todo();
                         // El cliente aparece junto al anfitrion, no en su mundo
                         // viejo: si no, cae desde otra altura y puede morir.
                         let (sx, sy, sz, yaw) = Self::sitio_junto(
                             &self.nivel, spawn.0, spawn.1, spawn.2, spawn.3,
                         );
+                        self.spawn = (sx, sy, sz);
+                        self.barra_inicial();
+                        self.reiniciar_supervivencia();
                         self.jugador.set_pos(sx, sy, sz);
                         self.jugador.xo = sx;
                         self.jugador.yo = sy;
@@ -4038,7 +4335,10 @@ impl App {
                         self.jugador.zd = 0.0;
                         self.jugador.on_ground = false;
                         self.jugador.y_rot = yaw;
-                        self.spawn = (sx, sy, sz);
+                        self.jugador.x_rot = 0.0;
+                        // Anunciar cuanto antes la posicion nueva al anfitrion.
+                        self.red_t = 0.1;
+                        self.cerrar_pausa();
                     } else {
                         eprintln!(
                             "red: el mundo del anfitrion no encaja ({}x{}x{} de {} bytes)",
@@ -4098,6 +4398,11 @@ impl App {
                 r.salud(id, salud);
             }
         }
+        // Primera piel propia en cuanto hay sesion; los cambios en caliente
+        // los manda `cambiar_piel_propia`.
+        if self.piel_enviada.is_none() {
+            self.red_piel();
+        }
     }
 
     /// Manda un bloque propio. El anfitrion lo reparte y el cliente lo manda
@@ -4114,6 +4419,28 @@ impl App {
     fn red_mundo(&self) {
         if let Some(r) = &self.red {
             r.mundo(&self.nivel.blocks);
+        }
+    }
+
+    /// El anfitrion cambio de nivel: publica la foto nueva para los que
+    /// entren y reparte el mundo entero a los clientes conectados.
+    fn red_nuevo_mundo(&self) {
+        if let Some(r) = &self.red {
+            if r.rol == red::Rol::Anfitrion {
+                let spawn = (
+                    self.jugador.x,
+                    self.jugador.y,
+                    self.jugador.z,
+                    self.jugador.y_rot,
+                );
+                r.nuevo_mundo(
+                    &self.nivel.blocks,
+                    self.nivel.ancho,
+                    self.nivel.alto,
+                    self.nivel.fondo,
+                    spawn,
+                );
+            }
         }
     }
 
@@ -5652,8 +5979,23 @@ impl App {
             return false;
         }
         if id == tiles::ESPONJA {
+            let mut antes = Vec::with_capacity(125);
+            for dx in -2..=2 {
+                for dy in -2..=2 {
+                    for dz in -2..=2 {
+                        let (bx, by, bz) = (x + dx, y + dy, z + dz);
+                        antes.push((bx, by, bz, self.nivel.get(bx, by, bz)));
+                    }
+                }
+            }
             let n = self.nivel.absorber_esponja(x, y, z);
             if n > 0 {
+                for (bx, by, bz, id0) in antes {
+                    let id1 = self.nivel.get(bx, by, bz);
+                    if id1 != id0 {
+                        self.red_bloque((bx, by, bz), id1);
+                    }
+                }
                 self.chat(format!("La esponja absorbe {n} bloques de agua."));
                 return true;
             }
@@ -5663,21 +6005,23 @@ impl App {
         // propia losa.
         if id == tiles::LOSA_MITAD && es_027_o_030_s(self.version) {
             if self.nivel.get(x, y, z) == tiles::LOSA_MITAD {
-                self.nivel.set(x, y, z, tiles::LOSA);
+                if self.nivel.set(x, y, z, tiles::LOSA) {
+                    self.red_bloque((x, y, z), tiles::LOSA);
+                }
                 return true;
             }
             if self.nivel.get(x, y, z) == tiles::AIRE
                 && self.nivel.get(x, y, z - 1) == tiles::LOSA_MITAD
             {
-                self.nivel.set(x, y, z - 1, tiles::LOSA);
+                if self.nivel.set(x, y, z - 1, tiles::LOSA) {
+                    self.red_bloque((x, y, z - 1), tiles::LOSA);
+                }
                 return true;
             }
         }
         let puesto = self.nivel.set(x, y, z, id);
         if puesto {
             self.red_bloque((x, y, z), id);
-        }
-        if puesto {
         }
         puesto
     }
@@ -5788,7 +6132,9 @@ impl App {
         // 0.27: golpear la TNT la enciende (Tile.destroy de j.class crea un
         // PrimedTnt en el centro) y el bloque desaparece sin soltar nada.
         if es_027_o_030_s(self.version) && id == tiles::TNT {
-            self.nivel.set(x, y, z, tiles::AIRE);
+            if self.nivel.set(x, y, z, tiles::AIRE) {
+                self.red_bloque((x, y, z), tiles::AIRE);
+            }
             self.tnts.push(Tnt::new(
                 x as f32 + 0.5,
                 y as f32 + 0.5,
@@ -5801,6 +6147,7 @@ impl App {
             return false;
         }
         if self.nivel.set(x, y, z, tiles::AIRE) {
+            self.red_bloque((x, y, z), tiles::AIRE);
             // 0.24/0.25 no emite particulas al romper: Tile.a(Level,x,y,z,
             // ParticleEngine) y su variante de caras no tienen llamadores en el
             // jar; solo la explosion del creeper crea particulas. Las builds
@@ -6477,7 +6824,17 @@ impl App {
     /// en level.dat, asi que se reconstruyen como Minecraft.a(Level): jugador
     /// nuevo en findSpawn, inventario vacio y mobs/objetos fuera.
     fn cargar_nivel(&mut self) {
-        if self.nivel.load().is_none() {
+        if let Some(r) = &self.red {
+            if r.rol == red::Rol::Cliente {
+                r.pedir_carga();
+                let aviso = "El anfitrion esta cargando level.dat...".to_string();
+                self.aviso_pausa = Some(aviso.clone());
+                self.chat(aviso);
+                return;
+            }
+        }
+        let ruta = self.ruta_level_dat.clone();
+        if self.nivel.load_at(&ruta).is_none() {
             let aviso = "No se pudo cargar level.dat.".to_string();
             self.aviso_pausa = Some(aviso.clone());
             self.chat(aviso);
@@ -6498,7 +6855,12 @@ impl App {
         self.barra_inicial();
         self.inventario_abierto = false;
         self.reiniciar_supervivencia();
+        for o in self.otros.iter_mut() {
+            o.visto = false;
+            o.cola.clear();
+        }
         self.reconstruir_todo();
+        self.red_nuevo_mundo();
         // El menu se queda abierto con el aviso: el jar vuelve directo al
         // juego, pero sin pantalla propia el clic parecia no hacer nada.
         let aviso = "Nivel cargado desde level.dat.".to_string();
@@ -6512,11 +6874,21 @@ impl App {
     /// flechas y 0 puntos, en el findSpawn del mundo nuevo. Antes solo se
     /// cambiaba el terreno y se reaprovechaban posicion, objetos y vida.
     fn generar_nivel_nuevo(&mut self, tamano: u32) {
+        let tamano = tamano.min(2);
+        if let Some(r) = &self.red {
+            if r.rol == red::Rol::Cliente {
+                r.pedir_nivel(tamano);
+                let aviso = "El anfitrion esta generando un nivel nuevo...".to_string();
+                self.aviso_pausa = Some(aviso.clone());
+                self.chat(aviso);
+                return;
+            }
+        }
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as i64)
             .unwrap_or(SPAWN_SEED);
-        let lado = 128usize << tamano.min(2);
+        let lado = 128usize << tamano;
         self.nivel = Nivel::new_clasico_024_con(seed, lado, lado);
         let (sx, sy, sz) = self.nivel.find_spawn();
         self.jugador = Jugador::new(self.nivel.ancho, self.nivel.alto, self.nivel.fondo);
@@ -6528,10 +6900,20 @@ impl App {
         self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
         // Player nuevo: Inventory() arranca con las nueve casillas vacias, mas
         // los items de serie de la version (TNT de 0.30-s, paleta creativa).
+        self.tnts.clear();
+        self.romper_pos = None;
+        self.romper_prog = 0;
+        self.romper_espera = 0;
+        self.inventario_abierto = false;
         self.barra_inicial();
         self.reiniciar_supervivencia();
+        for o in self.otros.iter_mut() {
+            o.visto = false;
+            o.cola.clear();
+        }
         self.reconstruir_todo();
         self.cerrar_pausa();
+        self.red_nuevo_mundo();
     }
 
     fn elegir_del_inventario(&mut self) {
@@ -7215,63 +7597,42 @@ impl ApplicationHandler for App {
                 }
             })
         };
-        let mut nombres = vec![
-            "char.png",
-            "mob/zombie.png",
-            "mob/skeleton.png",
-            "mob/creeper.png",
-            "mob/pig.png",
-        ];
-        // La arana aparece en 0.27; su piel va despues de las cinco de 0.25
-        // para que los desplazamientos de piel de los demas no cambien.
-        // 0.28-0.30 tambien traen su mob/spider.png en el jar, aunque 0.30-c
-        // solo la use al invocar la arana.
-        if es_027_o_030_s(version) || es_tardia(version) {
-            nombres.push("mob/spider.png");
-        }
-        // La oveja y su lana van al final. 0.30-s y las creativas 0.28-0.30
-        // las usan; antes la tira se quedaba en cinco pieles y la oveja
-        // muestreaba fuera de rango (piel de Steve/cerdo).
-        if es_030_s(version) || es_tardia(version) {
-            nombres.push("mob/sheep.png");
-            nombres.push("mob/sheep_fur.png");
-        }
-        // HumanoidMob dibuja el modelo `humanoid.armor` con armor/plate.png
-        // (0.24-0.27 y 0.30-s; las creativas tambien traen el PNG). Va al
-        // final de la tira para no mover los trozos que ya usan los mobs.
-        let mut armadura_piel = None;
-        if es_supervivencia(version) || es_tardia(version) {
-            armadura_piel = Some(nombres.len());
-            nombres.push("armor/plate.png");
-        }
-        // Piel propia de la instancia (RD_SKIN, un PNG 64x32 o 64x64 del
-        // launcher). Se usa solo para el jugador: ocupa el primer trozo de la
-        // tira y los mobs conservan las suyas.
-        let propia = std::env::var_os("RD_SKIN")
-            .map(PathBuf::from)
-            .and_then(|p| crate::render::cargar_png_de_ruta(&p));
+        let nombres = nombres_piel(version);
         // El jugador usa su piel (RD_SKIN), luego el char.png del jar y, si
         // no hay ninguno, el placeholder original de Rustium. Los mobs usan
         // su textura del jar y, si falta, un respaldo de su propio tipo;
         // nunca la piel del jugador. Ver legacy/pieles.rs.
-        let (ancho, mut tira) =
-            super::pieles::construir_tira(&nombres, propia, &pedir_piel);
-        // Modo opcional del launcher: humanos con otra piel y cara
-        // cambiada en creeper y arana. Apagado, la tira queda como el jar.
-        if std::env::var_os("RD_MOBS_ALT").is_some() {
-            if let Some(piel) = crate::render::cargar_png_de_bytes(PIEL_MOBS_ALT) {
-                pegar_piel_humanoide(&mut tira, ancho, 1, &piel);
-                pegar_piel_humanoide(&mut tira, ancho, 2, &piel);
-                if let Some(i) = nombres.iter().position(|n| *n == "mob/creeper.png") {
-                    // d/c del jar: cabeza en (0,0), cara frontal en (8,8).
-                    pegar_cara(&mut tira, ancho, i as u32, 8, 8, &piel);
-                }
-                if let Some(i) = nombres.iter().position(|n| *n == "mob/spider.png") {
-                    // d/j del jar: cabeza en (32,4), cara frontal en (40,12).
-                    pegar_cara(&mut tira, ancho, i as u32, 40, 12, &piel);
-                }
-            }
+        let mut fijas: Vec<Piel> = Vec::with_capacity(nombres.len());
+        for nombre in nombres.iter() {
+            let piel = pedir_piel(nombre)
+                .or_else(|| super::pieles::piel_mob_respaldo(nombre))
+                .unwrap_or_else(super::pieles::placeholder_rustium);
+            fijas.push(piel);
         }
+        let armadura_piel = if es_supervivencia(version) || es_tardia(version) {
+            nombres.iter().position(|n| *n == "armor/plate.png")
+        } else {
+            None
+        };
+        // Modo opcional del launcher: humanos con otra piel y cara cambiada
+        // en creeper y arana. Apagado, la tira queda como el jar.
+        let mobs_alt = if std::env::var_os("RD_MOBS_ALT").is_some() {
+            crate::render::cargar_png_de_bytes(PIEL_MOBS_ALT).map(|piel| {
+                let i_cre = nombres.iter().position(|n| *n == "mob/creeper.png");
+                let i_ara = nombres.iter().position(|n| *n == "mob/spider.png");
+                (piel, i_cre, i_ara)
+            })
+        } else {
+            None
+        };
+        let piel_base = PielBase { fijas, mobs_alt };
+        let (ancho, tira) = Self::tira_de_piel(
+            &piel_base,
+            self.piel_propia.as_ref(),
+            &self.piel_slots,
+            &self.pieles_remotas,
+        );
+        self.piel_base = Some(piel_base);
         renderer.pon_piel(ancho, 32, &tira);
         crate::entity::fijar_ancho_piel(ancho);
         if let Some(i) = armadura_piel {
@@ -11700,5 +12061,818 @@ mod tests_tps {
         let mut acc = 0.5;
         assert_eq!(pasos_de_tick(&mut acc, 1.0, true), 0);
         assert_eq!(acc, 0.5);
+    }
+}
+
+#[cfg(test)]
+mod tests_red {
+    use super::*;
+    use crate::legacy::red;
+
+    fn app_red() -> App {
+        let mut app = App::new("0.30_01c", Modo::Clasico);
+        app.red_probado = true;
+        app.zombis.clear();
+        app
+    }
+
+    fn conectar_loopback(host: &mut App, cliente: &mut App) {
+        let sesion_host = red::Sesion::anfitrion_en(
+            0,
+            "Anfitrion",
+            host.nivel.blocks.clone(),
+            host.nivel.ancho,
+            host.nivel.alto,
+            host.nivel.fondo,
+            (
+                host.jugador.x,
+                host.jugador.y,
+                host.jugador.z,
+                host.jugador.y_rot,
+            ),
+        )
+        .expect("anfitrion loopback");
+        let destino = std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            sesion_host.puerto_local(),
+        ));
+        let sesion_cliente = red::Sesion::unir("Cliente", Some(destino))
+            .expect("unir al anfitrion loopback");
+        host.red = Some(sesion_host);
+        cliente.red = Some(sesion_cliente);
+    }
+
+    fn bombear_hasta(
+        host: &mut App,
+        cliente: &mut App,
+        mut listo: impl FnMut(&App, &App) -> bool,
+    ) -> bool {
+        let inicio = std::time::Instant::now();
+        loop {
+            host.red_paso(0.016);
+            cliente.red_paso(0.016);
+            if listo(host, cliente) {
+                return true;
+            }
+            if inicio.elapsed() > std::time::Duration::from_secs(15) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    fn bloque_de_prueba(nivel: &Nivel) -> (i32, i32, i32, u8) {
+        let (x, y) = (16, 16);
+        for z in (1..nivel.fondo as i32).rev() {
+            let id = nivel.get(x, y, z);
+            if id != tiles::AIRE && id != tiles::BEDROCK && !tiles::es_liquido(id) {
+                return (x, y, z, id);
+            }
+        }
+        panic!("no hay bloque de prueba en {x},{y}");
+    }
+
+    fn jugadores_cerca(a: &App, b: &App) -> bool {
+        let dx = a.jugador.x - b.jugador.x;
+        let dy = a.jugador.y - b.jugador.y;
+        let dz = a.jugador.z - b.jugador.z;
+        (dx * dx + dy * dy).sqrt() <= 8.0 && dz.abs() <= 4.0
+    }
+
+    #[test]
+    fn el_chat_de_red_se_ve_en_anfitrion_y_cliente() {
+        let mut host = app_red();
+        let mut cliente = app_red();
+        // 0.30 no trae consola propia, pero en red debe poder escribir y ver.
+        assert!(!es_chat("0.30_01c"));
+        conectar_loopback(&mut host, &mut cliente);
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                !c.otros.is_empty()
+                    && (c.nivel.ancho, c.nivel.alto, c.nivel.fondo)
+                        == (h.nivel.ancho, h.nivel.alto, h.nivel.fondo)
+            }),
+            "el cliente no recibio el mundo y el anfitrion"
+        );
+        host.ejecutar_comando("hola desde el host");
+        assert!(
+            host.chat_log.iter().any(|l| l.ends_with("hola desde el host")),
+            "el anfitrion no pinta su propio chat: {:?}",
+            host.chat_log
+        );
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |_, c| {
+                c.chat_log.iter().any(|l| l.ends_with("hola desde el host"))
+            }),
+            "el chat del anfitrion no llego al cliente: {:?}",
+            cliente.chat_log
+        );
+        cliente.ejecutar_comando("respuesta del cliente");
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                h.chat_log.iter().any(|l| l.ends_with("respuesta del cliente"))
+                    && c.chat_log.iter().any(|l| l.ends_with("respuesta del cliente"))
+            }),
+            "el chat del cliente no llego a los dos: host={:?} cliente={:?}",
+            host.chat_log,
+            cliente.chat_log
+        );
+        assert!(
+            host.chat_log.iter().any(|l| l.starts_with("Cliente ")),
+            "el nombre del cliente no acompana al mensaje: {:?}",
+            host.chat_log
+        );
+    }
+
+    #[test]
+    fn romper_y_colocar_se_sincronizan_en_los_dos_sentidos() {
+        let mut host = app_red();
+        let mut cliente = app_red();
+        // Lejos del bloque (16,16) que se va a tocar.
+        host.jugador.set_pos(230.5, 230.5, 50.0);
+        cliente.jugador.set_pos(230.5, 230.5, 50.0);
+        conectar_loopback(&mut host, &mut cliente);
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                (c.nivel.ancho, c.nivel.alto, c.nivel.fondo)
+                    == (h.nivel.ancho, h.nivel.alto, h.nivel.fondo)
+                    && c.nivel.blocks == h.nivel.blocks
+            }),
+            "el cliente no recibio el mundo inicial del anfitrion"
+        );
+
+        let (x, y, z, inicial) = bloque_de_prueba(&host.nivel);
+        assert_eq!(cliente.nivel.get(x, y, z), inicial);
+
+        // Anfitrion rompe: el cliente lo ve.
+        assert!(host.romper(x, y, z));
+        assert_eq!(host.nivel.get(x, y, z), tiles::AIRE);
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |_, c| {
+                c.nivel.get(x, y, z) == tiles::AIRE
+            }),
+            "romper del anfitrion no llego al cliente"
+        );
+
+        // Anfitrion coloca: el cliente lo ve.
+        host.pintura = tiles::LADRILLO;
+        assert!(host.colocar(x, y, z));
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |_, c| {
+                c.nivel.get(x, y, z) == tiles::LADRILLO
+            }),
+            "colocar del anfitrion no llego al cliente"
+        );
+
+        // Cliente rompe: el anfitrion lo ve.
+        assert!(cliente.romper(x, y, z));
+        assert_eq!(cliente.nivel.get(x, y, z), tiles::AIRE);
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, _| {
+                h.nivel.get(x, y, z) == tiles::AIRE
+            }),
+            "romper del cliente no llego al anfitrion"
+        );
+
+        // Cliente coloca: el anfitrion lo ve.
+        cliente.pintura = tiles::MADERA;
+        assert!(cliente.colocar(x, y, z));
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, _| {
+                h.nivel.get(x, y, z) == tiles::MADERA
+            }),
+            "colocar del cliente no llego al anfitrion"
+        );
+        assert_eq!(host.nivel.get(x, y, z), tiles::MADERA);
+        assert_eq!(cliente.nivel.get(x, y, z), tiles::MADERA);
+    }
+
+    #[test]
+    fn nivel_nuevo_manda_el_anfitrion_y_el_cliente_lo_sigue() {
+        let mut host = app_red();
+        let mut cliente = app_red();
+        conectar_loopback(&mut host, &mut cliente);
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                (c.nivel.ancho, c.nivel.alto, c.nivel.fondo)
+                    == (h.nivel.ancho, h.nivel.alto, h.nivel.fondo)
+                    && c.nivel.blocks == h.nivel.blocks
+            }),
+            "el cliente no recibio el mundo inicial del anfitrion"
+        );
+        let ancho_inicial = host.nivel.ancho;
+        let bloques_iniciales = host.nivel.blocks.clone();
+
+        // El cliente pulsa Small en Generate new level: no genera en local,
+        // se lo pide al anfitrion y espera con el menu abierto.
+        cliente.pausa = true;
+        cliente.pausa_pagina = 2;
+        cliente.pausa_sel = 0;
+        cliente.accion_pausa();
+        assert_eq!(cliente.nivel.ancho, ancho_inicial);
+        assert!(cliente.pausa);
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                h.nivel.ancho == 128
+                    && c.nivel.ancho == 128
+                    && (c.nivel.alto, c.nivel.fondo) == (h.nivel.alto, h.nivel.fondo)
+                    && c.nivel.blocks == h.nivel.blocks
+                    && h.nivel.blocks != bloques_iniciales
+            }),
+            "el nivel nuevo pedido por el cliente no llego sincronizado"
+        );
+        assert!(!cliente.pausa, "el cliente debe volver al juego al recibir el mundo");
+        assert!(
+            jugadores_cerca(&host, &cliente),
+            "posiciones separadas: host=({:.1},{:.1},{:.1}) cliente=({:.1},{:.1},{:.1})",
+            host.jugador.x,
+            host.jugador.y,
+            host.jugador.z,
+            cliente.jugador.x,
+            cliente.jugador.y,
+            cliente.jugador.z
+        );
+
+        // Ahora es el anfitrion el que pulsa Normal: su mundo manda para todos.
+        let bloques_pequenos = host.nivel.blocks.clone();
+        host.pausa = true;
+        host.pausa_pagina = 2;
+        host.pausa_sel = 1;
+        host.accion_pausa();
+        assert_eq!(host.nivel.ancho, 256);
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                h.nivel.ancho == 256
+                    && c.nivel.ancho == 256
+                    && (c.nivel.alto, c.nivel.fondo) == (h.nivel.alto, h.nivel.fondo)
+                    && c.nivel.blocks == h.nivel.blocks
+                    && h.nivel.blocks != bloques_pequenos
+            }),
+            "el nivel nuevo del anfitrion no reemplazo el del cliente"
+        );
+        assert!(jugadores_cerca(&host, &cliente));
+
+        // Los bloques siguen sincronizandose en los dos sentidos tras cambiar
+        // de mundo.
+        let (x, y, z, inicial) = bloque_de_prueba(&host.nivel);
+        assert_eq!(cliente.nivel.get(x, y, z), inicial);
+        assert!(host.romper(x, y, z));
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |_, c| {
+                c.nivel.get(x, y, z) == tiles::AIRE
+            }),
+            "romper tras nivel nuevo no llego al cliente"
+        );
+        cliente.pintura = tiles::MADERA;
+        assert!(cliente.colocar(x, y, z));
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, _| {
+                h.nivel.get(x, y, z) == tiles::MADERA
+            }),
+            "colocar tras nivel nuevo no llego al anfitrion"
+        );
+
+        // Un cliente que entra tarde recibe ya el mundo nuevo del anfitrion,
+        // no el que habia al abrir la partida.
+        let destino = std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            host.red.as_ref().unwrap().puerto_local(),
+        ));
+        let mut tarde = app_red();
+        tarde.red = Some(red::Sesion::unir("Tarde", Some(destino)).expect("unir tarde"));
+        for _ in 0..20 {
+            tarde.red_paso(0.016);
+            if tarde.nivel.blocks == host.nivel.blocks {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(tarde.nivel.ancho, 256);
+        assert_eq!(tarde.nivel.blocks, host.nivel.blocks);
+        assert!(jugadores_cerca(&host, &tarde));
+    }
+
+    struct LevelTemporal {
+        dir: std::path::PathBuf,
+        path: std::path::PathBuf,
+    }
+
+    impl Drop for LevelTemporal {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn level_dat_temporal(nombre: &str) -> LevelTemporal {
+        let unico = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rustium-red-{nombre}-{}-{unico}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("level.dat");
+        LevelTemporal { dir, path }
+    }
+
+    /// Escribe un level.dat real con cabecera de 0.0.13a (gzip) y devuelve
+    /// lo que se lee de vuelta del archivo, que es lo que debe llegar por red.
+    fn guardar_level_dat(path: &std::path::Path) -> Nivel {
+        let mut n = Nivel::nuevo_vacio(7, 64, 64, 64);
+        n.formato = crate::legacy::level::Formato::Cabecera13a;
+        for x in 0..64 {
+            for y in 0..64 {
+                n.set(x, y, 0, tiles::BEDROCK);
+                for z in 1..=32 {
+                    let id = if z == 32 { tiles::CESPED } else { tiles::PIEDRA };
+                    n.set(x, y, z, id);
+                }
+            }
+        }
+        n.set(32, 32, 40, tiles::LADRILLO);
+        n.set(33, 32, 40, tiles::MADERA);
+        n.calc_light(0, 0, n.ancho, n.alto);
+        n.save_at(path).unwrap();
+        let mut leido = Nivel::nuevo_vacio(0, 1, 1, 1);
+        leido.load_at(path).expect("level.dat temporal legible");
+        assert_eq!((leido.ancho, leido.alto, leido.fondo), (64, 64, 64));
+        assert_eq!(leido.get(32, 32, 40), tiles::LADRILLO);
+        assert_eq!(leido.get(33, 32, 40), tiles::MADERA);
+        leido
+    }
+
+    #[test]
+    fn cargar_nivel_sin_red_sigue_igual() {
+        let tmp = level_dat_temporal("solo");
+        let esperado = guardar_level_dat(&tmp.path);
+        let mut app = App::new("0.30_01c", Modo::Clasico);
+        app.ruta_level_dat = tmp.path.clone();
+        app.inv_add(tiles::PIEDRA);
+        app.salud = 7;
+        app.puntuacion = 9;
+        app.pausa = true;
+        app.pausa_pagina = 0;
+        app.pausa_sel = 4;
+        app.accion_pausa();
+        assert_eq!(
+            (app.nivel.ancho, app.nivel.alto, app.nivel.fondo),
+            (64, 64, 64)
+        );
+        assert_eq!(app.nivel.blocks, esperado.blocks);
+        assert!(app.pausa, "el menu sigue abierto con el aviso, como antes");
+        assert_eq!(
+            app.aviso_pausa.as_deref(),
+            Some("Nivel cargado desde level.dat.")
+        );
+        // Mismo comportamiento de siempre: reiniciar_supervivencia deja al
+        // jugador 2 bloques por encima del spawn guardado.
+        assert_eq!(app.jugador.x, app.spawn.0);
+        assert_eq!(app.jugador.y, app.spawn.1);
+        assert!((app.jugador.z - (app.spawn.2 + 2.0)).abs() < 0.001);
+        assert!(!app.muerto);
+    }
+
+    #[test]
+    fn cliente_pide_cargar_level_dat_y_ambos_quedan_iguales() {
+        let tmp = level_dat_temporal("red");
+        let esperado = guardar_level_dat(&tmp.path);
+        let mut host = app_red();
+        let mut cliente = app_red();
+        host.ruta_level_dat = tmp.path.clone();
+        conectar_loopback(&mut host, &mut cliente);
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                (c.nivel.ancho, c.nivel.alto, c.nivel.fondo)
+                    == (h.nivel.ancho, h.nivel.alto, h.nivel.fondo)
+                    && c.nivel.blocks == h.nivel.blocks
+            }),
+            "el cliente no recibio el mundo inicial del anfitrion"
+        );
+        assert_ne!(host.nivel.ancho, 64);
+
+        // El cliente pulsa Load level.. en el menu de pausa: no lee su
+        // level.dat local, se lo pide al anfitrion.
+        cliente.pausa = true;
+        cliente.pausa_pagina = 0;
+        cliente.pausa_sel = 4;
+        cliente.accion_pausa();
+        assert!(cliente.pausa);
+        assert_eq!(cliente.nivel.ancho, host.nivel.ancho);
+        assert!(
+            cliente
+                .aviso_pausa
+                .as_deref()
+                .unwrap_or("")
+                .contains("cargando level.dat"),
+            "aviso del cliente: {:?}",
+            cliente.aviso_pausa
+        );
+
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                (h.nivel.ancho, h.nivel.alto, h.nivel.fondo) == (64, 64, 64)
+                    && (c.nivel.ancho, c.nivel.alto, c.nivel.fondo) == (64, 64, 64)
+                    && h.nivel.blocks == esperado.blocks
+                    && c.nivel.blocks == esperado.blocks
+            }),
+            "el level.dat del anfitrion no llego igual a los dos"
+        );
+        assert_eq!(host.nivel.blocks, esperado.blocks);
+        assert_eq!(cliente.nivel.blocks, esperado.blocks);
+        // El anfitrion queda en el spawn del level.dat cargado (con el +2 de
+        // reiniciar_supervivencia) y el cliente aparece junto a el, como al
+        // entrar por primera vez.
+        assert_eq!(host.jugador.x, host.spawn.0);
+        assert_eq!(host.jugador.y, host.spawn.1);
+        assert!((host.jugador.z - (host.spawn.2 + 2.0)).abs() < 0.001);
+        assert_eq!(
+            cliente.spawn,
+            (cliente.jugador.x, cliente.jugador.y, cliente.jugador.z)
+        );
+        assert!(jugadores_cerca(&host, &cliente));
+        assert!(!cliente.pausa, "el cliente vuelve al juego al recibir el mundo");
+    }
+
+    #[test]
+    fn red_aguanta_dos_cambios_tardios_y_reconexion() {
+        let mut host = app_red();
+        let mut cliente = app_red();
+        conectar_loopback(&mut host, &mut cliente);
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                (c.nivel.ancho, c.nivel.alto, c.nivel.fondo)
+                    == (h.nivel.ancho, h.nivel.alto, h.nivel.fondo)
+                    && c.nivel.blocks == h.nivel.blocks
+            }),
+            "el cliente no recibio el mundo inicial del anfitrion"
+        );
+        let bloques_iniciales = host.nivel.blocks.clone();
+        let puerto = host.red.as_ref().unwrap().puerto_local();
+        let destino = std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            puerto,
+        ));
+
+        // Primer cambio del anfitrion: Small (128).
+        host.pausa = true;
+        host.pausa_pagina = 2;
+        host.pausa_sel = 0;
+        host.accion_pausa();
+        assert_eq!(host.nivel.ancho, 128);
+        let bloques_128 = host.nivel.blocks.clone();
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                h.nivel.ancho == 128
+                    && c.nivel.ancho == 128
+                    && c.nivel.blocks == h.nivel.blocks
+                    && c.nivel.blocks == bloques_128
+            }),
+            "el primer nivel nuevo no llego al cliente"
+        );
+
+        // Un cliente que entra entre los dos cambios ve el 128, no el viejo.
+        let mut tardio = app_red();
+        tardio.red = Some(red::Sesion::unir("Tardio", Some(destino)).expect("unir tardio"));
+        assert!(
+            bombear_hasta(&mut host, &mut tardio, |h, t| {
+                t.nivel.ancho == 128
+                    && t.nivel.blocks == h.nivel.blocks
+                    && t.nivel.blocks == bloques_128
+                    && t.nivel.blocks != bloques_iniciales
+            }),
+            "el tardio no recibio el mundo actual (128)"
+        );
+        drop(tardio);
+
+        // Segundo cambio seguido: Normal (256), sin esperar al primero.
+        host.pausa = true;
+        host.pausa_pagina = 2;
+        host.pausa_sel = 1;
+        host.accion_pausa();
+        assert_eq!(host.nivel.ancho, 256);
+        let bloques_256 = host.nivel.blocks.clone();
+        assert_ne!(bloques_256, bloques_128);
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                h.nivel.ancho == 256
+                    && c.nivel.ancho == 256
+                    && c.nivel.blocks == h.nivel.blocks
+                    && c.nivel.blocks == bloques_256
+            }),
+            "el segundo nivel nuevo no llego al cliente"
+        );
+
+        // Un cliente nuevo tras el segundo cambio recibe el 256, no el 128 ni
+        // el mundo de la apertura.
+        let mut tardio2 = app_red();
+        tardio2.red =
+            Some(red::Sesion::unir("Tardio2", Some(destino)).expect("unir tardio2"));
+        assert!(
+            bombear_hasta(&mut host, &mut tardio2, |h, t| {
+                t.nivel.ancho == 256
+                    && t.nivel.blocks == h.nivel.blocks
+                    && t.nivel.blocks == bloques_256
+                    && t.nivel.blocks != bloques_128
+                    && t.nivel.blocks != bloques_iniciales
+            }),
+            "el tardio2 recibio un mundo viejo"
+        );
+        drop(tardio2);
+
+        // El cliente se cae (se suelta la sesion) y el anfitrion lo quita.
+        let id_viejo = cliente.red.as_ref().unwrap().id;
+        cliente.red = None;
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, _| {
+                !h.otros.iter().any(|o| o.j.id == id_viejo)
+            }),
+            "el anfitrion no solto al cliente caido"
+        );
+
+        // Reconecta con una sesion nueva: mundo actual, spawn junto al
+        // anfitrion y bloques en ambos sentidos.
+        cliente.red = Some(
+            red::Sesion::unir("Reconectado", Some(destino)).expect("reconectar"),
+        );
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                c.nivel.ancho == 256
+                    && c.nivel.blocks == h.nivel.blocks
+                    && c.nivel.blocks == bloques_256
+                    && jugadores_cerca(h, c)
+            }),
+            "el cliente reconectado no recibio el mundo actual"
+        );
+        let (x, y, z, inicial) = bloque_de_prueba(&host.nivel);
+        assert_eq!(cliente.nivel.get(x, y, z), inicial);
+        assert!(host.romper(x, y, z));
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |_, c| {
+                c.nivel.get(x, y, z) == tiles::AIRE
+            }),
+            "romper tras reconectar no llego al cliente"
+        );
+        cliente.pintura = tiles::MADERA;
+        assert!(cliente.colocar(x, y, z));
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, _| {
+                h.nivel.get(x, y, z) == tiles::MADERA
+            }),
+            "colocar tras reconectar no llego al anfitrion"
+        );
+    }
+
+    fn piel_solida(c: [u8; 3]) -> Piel {
+        let mut rgba = Vec::with_capacity(crate::legacy::pieles::PIEL_RED_BYTES);
+        for _ in 0..(64 * 32) {
+            rgba.extend_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+        (64, 32, rgba)
+    }
+
+    fn piel_red(p: &Piel) -> Vec<u8> {
+        crate::legacy::pieles::piel_a_red(p)
+    }
+
+    fn color_en_trozo(tira: &[u8], ancho: u32, trozo: u32) -> [u8; 4] {
+        let i = ((trozo * 64) * 4) as usize;
+        assert!(trozo * 64 < ancho);
+        [tira[i], tira[i + 1], tira[i + 2], tira[i + 3]]
+    }
+
+    #[test]
+    fn la_tira_pone_cada_piel_en_su_trozo() {
+        let base_len = nombres_piel("0.30_01c").len();
+        let base = PielBase {
+            fijas: (0..base_len)
+                .map(|i| piel_solida([i as u8, 0, 0]))
+                .collect(),
+            mobs_alt: None,
+        };
+        let propia = piel_solida([200, 10, 10]);
+        let remota = piel_solida([10, 200, 10]);
+        let mut slots = HashMap::new();
+        slots.insert(7u32, 0usize);
+        slots.insert(9u32, 2usize);
+        let mut remotas = HashMap::new();
+        remotas.insert(7u32, remota.clone());
+        let (ancho, tira) = App::tira_de_piel(&base, Some(&propia), &slots, &remotas);
+        assert_eq!(ancho, 64 * (base_len as u32 + 3));
+        // El jugador local ocupa el trozo 0; los mobs no se mueven.
+        assert_eq!(color_en_trozo(&tira, ancho, 0), [200, 10, 10, 255]);
+        assert_eq!(color_en_trozo(&tira, ancho, 1), [1, 0, 0, 255]);
+        assert_eq!(
+            color_en_trozo(&tira, ancho, base_len as u32),
+            [10, 200, 10, 255]
+        );
+        // Un hueco sin piel usa la skin por defecto del jugador, no la propia.
+        assert_eq!(
+            color_en_trozo(&tira, ancho, base_len as u32 + 1),
+            [0, 0, 0, 255]
+        );
+        assert_eq!(
+            color_en_trozo(&tira, ancho, base_len as u32 + 2),
+            [0, 0, 0, 255]
+        );
+        // Al cambiar la piel propia se recoloca solo el trozo 0.
+        let nueva = piel_solida([1, 2, 3]);
+        let (ancho2, tira2) = App::tira_de_piel(&base, Some(&nueva), &slots, &remotas);
+        assert_eq!(ancho2, ancho);
+        assert_eq!(color_en_trozo(&tira2, ancho2, 0), [1, 2, 3, 255]);
+        assert_eq!(color_en_trozo(&tira2, ancho2, 1), [1, 0, 0, 255]);
+    }
+
+    #[test]
+    fn las_skins_custom_se_intercambian_y_el_propio_jugador_la_actualiza() {
+        let mut host = app_red();
+        let mut cliente = app_red();
+        let piel_host = piel_solida([255, 0, 0]);
+        let piel_cliente = piel_solida([0, 255, 0]);
+        host.piel_propia = Some(piel_host.clone());
+        cliente.piel_propia = Some(piel_cliente.clone());
+        conectar_loopback(&mut host, &mut cliente);
+        let id_cli = cliente.red.as_ref().unwrap().id;
+        let base_len = nombres_piel("0.30_01c").len() as u32;
+
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                let ve_cliente = h
+                    .pieles_remotas
+                    .get(&id_cli)
+                    .map(piel_red)
+                    .as_deref()
+                    == Some(piel_red(&piel_cliente).as_slice());
+                let ve_host = c
+                    .pieles_remotas
+                    .get(&0)
+                    .map(piel_red)
+                    .as_deref()
+                    == Some(piel_red(&piel_host).as_slice());
+                ve_cliente
+                    && ve_host
+                    && h.otros.iter().any(|o| o.j.id == id_cli)
+                    && c.otros.iter().any(|o| o.j.id == 0)
+            }),
+            "las skins custom no llegaron a los dos lados"
+        );
+        // Cada uno conserva la suya propia en el trozo 0.
+        assert_eq!(piel_red(cliente.piel_propia.as_ref().unwrap()), piel_red(&piel_cliente));
+        assert_eq!(piel_red(host.piel_propia.as_ref().unwrap()), piel_red(&piel_host));
+
+        // Los remotos usan trozos propios detras de la tira base; nunca el 0
+        // (que es la piel del jugador local).
+        let host_remoto = cliente.otros.iter().find(|o| o.j.id == 0).unwrap();
+        let cli_remoto = host.otros.iter().find(|o| o.j.id == id_cli).unwrap();
+        let rel_host = *cliente.piel_slots.get(&0).unwrap() as u32;
+        let rel_cli = *host.piel_slots.get(&id_cli).unwrap() as u32;
+        assert_eq!(host_remoto.z.piel, ((base_len + rel_host) * 64) as f32);
+        assert_eq!(cli_remoto.z.piel, ((base_len + rel_cli) * 64) as f32);
+        assert!(host_remoto.z.piel >= (base_len * 64) as f32);
+        assert!(cli_remoto.z.piel >= (base_len * 64) as f32);
+
+        // El cliente cambia su skin: se ve en su propio jugador y en el host.
+        let piel_nueva = piel_solida([0, 0, 255]);
+        cliente.cambiar_piel_propia(Some(piel_nueva.clone()));
+        assert_eq!(piel_red(cliente.piel_propia.as_ref().unwrap()), piel_red(&piel_nueva));
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, _| {
+                h.pieles_remotas.get(&id_cli).map(piel_red).as_deref()
+                    == Some(piel_red(&piel_nueva).as_slice())
+            }),
+            "el cambio de piel del cliente no llego al anfitrion"
+        );
+        // El eco del anfitrion no pisa la piel nueva del propio cliente.
+        assert_eq!(piel_red(cliente.piel_propia.as_ref().unwrap()), piel_red(&piel_nueva));
+
+        // El host cambia su skin: llega al cliente.
+        let piel_host2 = piel_solida([255, 255, 0]);
+        host.cambiar_piel_propia(Some(piel_host2.clone()));
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |_, c| {
+                c.pieles_remotas.get(&0).map(piel_red).as_deref()
+                    == Some(piel_red(&piel_host2).as_slice())
+            }),
+            "el cambio de piel del anfitrion no llego al cliente"
+        );
+
+        // Volver a la skin por defecto quita la custom en el otro lado.
+        cliente.cambiar_piel_propia(None);
+        assert!(cliente.piel_propia.is_none());
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, _| {
+                !h.pieles_remotas.contains_key(&id_cli)
+            }),
+            "la piel por defecto del cliente no limpio la custom en el anfitrion"
+        );
+    }
+
+    #[test]
+    fn la_skin_del_que_mira_no_se_cuela_en_el_otro() {
+        let mut host = app_red();
+        let mut cliente = app_red();
+        let piel_host = piel_solida([90, 20, 200]);
+        host.piel_propia = Some(piel_host.clone());
+        // El cliente no tiene skin custom: debe ver la del host, y el host
+        // debe ver al cliente con la skin por defecto, no con la suya.
+        conectar_loopback(&mut host, &mut cliente);
+        let id_cli = cliente.red.as_ref().unwrap().id;
+        let base_len = nombres_piel("0.30_01c").len() as u32;
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                h.otros.iter().any(|o| o.j.id == id_cli)
+                    && c.otros.iter().any(|o| o.j.id == 0)
+                    && c.pieles_remotas.get(&0).map(piel_red).as_deref()
+                        == Some(piel_red(&piel_host).as_slice())
+            }),
+            "el cliente sin skin no recibio la del anfitrion"
+        );
+        assert!(
+            !host.pieles_remotas.contains_key(&id_cli),
+            "el cliente sin skin no debe mandar piel custom"
+        );
+        let cli_remoto = host.otros.iter().find(|o| o.j.id == id_cli).unwrap();
+        let host_remoto = cliente.otros.iter().find(|o| o.j.id == 0).unwrap();
+        assert!(cli_remoto.z.piel >= (base_len * 64) as f32);
+        assert!(host_remoto.z.piel >= (base_len * 64) as f32);
+    }
+
+    #[test]
+    fn un_cliente_tardio_recibe_las_skins_actuales() {
+        let mut host = app_red();
+        let mut cliente = app_red();
+        let piel_host = piel_solida([10, 20, 30]);
+        let piel_cli = piel_solida([40, 50, 60]);
+        let piel_tarde = piel_solida([70, 80, 90]);
+        host.piel_propia = Some(piel_host.clone());
+        cliente.piel_propia = Some(piel_cli.clone());
+        conectar_loopback(&mut host, &mut cliente);
+        let id_cli = cliente.red.as_ref().unwrap().id;
+        assert!(
+            bombear_hasta(&mut host, &mut cliente, |h, c| {
+                h.pieles_remotas
+                    .get(&id_cli)
+                    .map(piel_red)
+                    .as_deref()
+                    == Some(piel_red(&piel_cli).as_slice())
+                    && c.pieles_remotas
+                        .get(&0)
+                        .map(piel_red)
+                        .as_deref()
+                        == Some(piel_red(&piel_host).as_slice())
+            }),
+            "skins iniciales no sincronizadas"
+        );
+
+        let destino = std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            host.red.as_ref().unwrap().puerto_local(),
+        ));
+        let mut tarde = app_red();
+        tarde.piel_propia = Some(piel_tarde.clone());
+        tarde.red = Some(red::Sesion::unir("Tardio", Some(destino)).expect("unir tardio"));
+        let id_tarde = tarde.red.as_ref().unwrap().id;
+
+        let mut ok = false;
+        let inicio = std::time::Instant::now();
+        while inicio.elapsed() < std::time::Duration::from_secs(15) {
+            host.red_paso(0.016);
+            cliente.red_paso(0.016);
+            tarde.red_paso(0.016);
+            let tarde_ve_a_todos = tarde
+                .pieles_remotas
+                .get(&0)
+                .map(piel_red)
+                .as_deref()
+                == Some(piel_red(&piel_host).as_slice())
+                && tarde
+                    .pieles_remotas
+                    .get(&id_cli)
+                    .map(piel_red)
+                    .as_deref()
+                    == Some(piel_red(&piel_cli).as_slice());
+            let host_ve_tarde = host
+                .pieles_remotas
+                .get(&id_tarde)
+                .map(piel_red)
+                .as_deref()
+                == Some(piel_red(&piel_tarde).as_slice());
+            let cliente_ve_tarde = cliente
+                .pieles_remotas
+                .get(&id_tarde)
+                .map(piel_red)
+                .as_deref()
+                == Some(piel_red(&piel_tarde).as_slice());
+            if tarde_ve_a_todos && host_ve_tarde && cliente_ve_tarde {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(ok, "el tardio o los demas no recibieron todas las skins");
+        // El propio tardio conserva su skin.
+        assert_eq!(piel_red(tarde.piel_propia.as_ref().unwrap()), piel_red(&piel_tarde));
     }
 }
