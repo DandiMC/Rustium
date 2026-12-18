@@ -1035,6 +1035,8 @@ struct Options {
     red_ip: String,
     red_puerto: String,
     nombre: String,
+    /// Archivo .rustium abierto al iniciar (si lo hay), ya aplicado a la red.
+    rustium_archivo: Option<ArchivoRustium>,
 }
 
 impl RedOpts {
@@ -3915,6 +3917,122 @@ fn guardar_servers(srvs: &[ServidorGuardado]) {
     }
 }
 
+// ------------------------------------------------------ archivos .rustium
+
+/// Identificador unico del archivo del evento. Solo el .rustium que lo lleva
+/// activa la version especial; cualquier otro .rustium es un archivo normal.
+const EVENTO_RUSTIUM_ID: &str = "rustium-evento-030s-classic-7f3a9c";
+const EVENTO_NOMBRE: &str = "Evento 0.30s Classic";
+const EVENTO_ETIQUETA: &str = "Versión Exclusiva";
+const EVENTO_DURACION: std::time::Duration = std::time::Duration::from_secs(90 * 60);
+/// Segundos que dura la intro del evento.
+const INTRO_EVENTO: f32 = 3.1;
+const EXE_EVENTO: &str = "rustium_evento.exe";
+
+/// Modo evento activo en este momento (tema dorado y version exclusiva).
+static MODO_EVENTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn modo_evento() -> bool {
+    MODO_EVENTO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn poner_modo_evento(v: bool) {
+    MODO_EVENTO.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Contenido de un archivo .rustium: modo de servidor, IP/host y puerto.
+/// El nombre y la skin no viajan aqui: los pone el jugador en el launcher.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ArchivoRustium {
+    modo: String,
+    ip: String,
+    puerto: String,
+    evento: String,
+}
+
+impl ArchivoRustium {
+    fn es_evento(&self) -> bool {
+        self.evento == EVENTO_RUSTIUM_ID
+    }
+}
+
+fn modo_rustium(v: &str) -> String {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "host" | "anfitrion" | "anfitrión" | "crear" | "servidor" => "host".to_string(),
+        "join" | "unirse" | "cliente" | "conectar" | "entrar" => "join".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn limpiar_rustium(v: &str) -> String {
+    let v = v.trim().trim_end_matches(',').trim();
+    v.trim_matches('"').trim_matches('\'').trim().to_string()
+}
+
+fn par_rustium(r: &mut ArchivoRustium, clave: &str, valor: &str) {
+    let clave = limpiar_rustium(clave).to_ascii_lowercase();
+    let valor = limpiar_rustium(valor);
+    match clave.as_str() {
+        "modo" | "mode" | "red" => r.modo = modo_rustium(&valor),
+        "ip" | "host" | "servidor" | "direccion" | "dirección" | "address" => r.ip = valor,
+        "puerto" | "port" => r.puerto = valor,
+        "evento" | "event" | "evento_id" | "event_id" | "id" => r.evento = valor,
+        _ => {}
+    }
+}
+
+/// Lee un .rustium. Admite lineas `clave=valor` o JSON plano (`"clave": "valor"`),
+/// con `#` o `//` para comentarios. Si hay IP y no hay modo, se entiende `join`.
+fn parse_rustium(txt: &str) -> ArchivoRustium {
+    let mut r = ArchivoRustium::default();
+    for linea in txt.lines() {
+        let mut l = linea.trim().trim_start_matches('\u{feff}');
+        if l.is_empty() || l.starts_with('#') || l.starts_with("//") {
+            continue;
+        }
+        l = l.trim_end_matches(',').trim();
+        // Objeto JSON en una sola linea: `{"modo": "join", "ip": "..."}`.
+        if l.starts_with('{') && l.ends_with('}') {
+            let dentro = &l[1..l.len() - 1];
+            for par in dentro.split(',') {
+                if let Some((k, v)) = par.split_once(':') {
+                    par_rustium(&mut r, k, v);
+                }
+            }
+            continue;
+        }
+        l = l.trim_start_matches('{').trim();
+        l = l.trim_end_matches('}').trim();
+        let par = l.split_once('=').or_else(|| l.split_once(':'));
+        if let Some((k, v)) = par {
+            par_rustium(&mut r, k, v);
+        }
+    }
+    if r.modo.is_empty() && !r.ip.is_empty() {
+        r.modo = "join".to_string();
+    }
+    // `host:puerto` en el campo de la IP se separa si no hay puerto aparte.
+    if r.puerto.is_empty() && r.ip.contains(':') {
+        if let Ok(d) = parse_destino(&r.ip, "") {
+            r.ip = d.host;
+            r.puerto = d.puerto.to_string();
+        }
+    }
+    r
+}
+
+/// Lee un archivo `.rustium` del disco. Cualquier otra extension se ignora.
+fn leer_rustium(path: &Path) -> Option<ArchivoRustium> {
+    let es = path
+        .extension()
+        .map_or(false, |e| e.eq_ignore_ascii_case("rustium"));
+    if !es {
+        return None;
+    }
+    let txt = std::fs::read_to_string(path).ok()?;
+    Some(parse_rustium(&txt))
+}
+
 /// IP local de este PC para que otros entren como anfitrion. La conexion UDP
 /// no manda paquetes: solo pregunta al sistema que interfaz usaria.
 fn ip_local() -> String {
@@ -5328,8 +5446,10 @@ fn options() -> R<Options> {
         red_ip,
         red_puerto,
         nombre,
+        rustium_archivo: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut rustium_path: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -5359,6 +5479,14 @@ fn options() -> R<Options> {
             }
             "--help" | "-h" | "--ayuda" => opts.help = true,
             "--version" | "-V" => opts.version = true,
+            "--rustium" => {
+                i += 1;
+                let r = args.get(i).ok_or("--rustium needs a .rustium file")?;
+                rustium_path = Some(PathBuf::from(r));
+            }
+            other if other.to_ascii_lowercase().ends_with(".rustium") => {
+                rustium_path = Some(PathBuf::from(other));
+            }
             other => return Err(format!("unknown option: {other} (try --help)")),
         }
         i += 1;
@@ -5371,6 +5499,23 @@ fn options() -> R<Options> {
     if !args.iter().any(|a| a == "--game" || a == "--juego") {
         if let Some(g) = saved_game() {
             opts.game = g;
+        }
+    }
+    // Un .rustium aplica modo de servidor/IP/puerto; el nombre y la skin no se
+    // tocan (los pone el jugador). Solo el archivo con nuestro id es el evento.
+    if let Some(p) = rustium_path {
+        if let Some(a) = leer_rustium(&p) {
+            if !a.modo.is_empty() {
+                opts.red_modo = a.modo.clone();
+                if !a.ip.is_empty() {
+                    opts.red_ip = a.ip.clone();
+                }
+                if !a.puerto.is_empty() {
+                    opts.red_puerto = a.puerto.clone();
+                }
+                guardar_red(&opts.red_modo, &opts.red_ip, &opts.red_puerto, &opts.nombre);
+            }
+            opts.rustium_archivo = Some(a);
         }
     }
     Ok(opts)
@@ -5749,6 +5894,9 @@ fn start_game(
     // build it is running in Discord without knowing the launcher's types.
     cmd.env("RUSTIUM_LANG", lang.code());
     cmd.env("RUSTIUM_GAME_VERSION", game.id());
+    if modo_evento() && game == GameVersion::C0030S {
+        cmd.env("RD_EVENTO", "1");
+    }
     // Each build reads its own terrain.png from its own jar; only the original
     // rd-132211 port takes the atlas the picker detected by hand.
     if let (Some(r), GameVersion::Rd132211) = (atlas, game) {
@@ -6160,6 +6308,27 @@ fn measure_java() -> Option<u32> {
 }
 
 fn find_game(t: &Texts, game: GameVersion) -> R<PathBuf> {
+    // En modo evento, la build 0.30-s usa el ejecutable del evento si esta al
+    // lado del launcher; si no, cae a la build normal.
+    if modo_evento() && game == GameVersion::C0030S {
+        let mut ev: Vec<PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(d) = exe.parent() {
+                ev.push(d.join(EXE_EVENTO));
+                if let Some(root) = d.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+                    ev.push(root.join("target").join("x86_64-pc-windows-gnu").join("pequeno").join(EXE_EVENTO));
+                    ev.push(root.join("target").join("x86_64-pc-windows-gnu").join("release").join(EXE_EVENTO));
+                    ev.push(root.join("target").join("release").join(EXE_EVENTO));
+                }
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            ev.push(cwd.join(EXE_EVENTO));
+        }
+        if let Some(p) = ev.into_iter().find(|c| c.exists()) {
+            return Ok(p);
+        }
+    }
     let name = game.exe();
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -6676,6 +6845,47 @@ mod ui {
     const SOFT: Color32 = Color32::from_rgb(200, 188, 202);
     const MUTED: Color32 = Color32::from_rgb(158, 144, 162);
     const MAGENTA: Color32 = Color32::from_rgb(255, 61, 146);
+    /// Dorado del tema exclusivo del evento.
+    const ORO: Color32 = Color32::from_rgb(255, 198, 72);
+    fn acento() -> Color32 {
+        if modo_evento() {
+            ORO
+        } else {
+            MAGENTA
+        }
+    }
+    fn acento_a(a: u8) -> Color32 {
+        let c = acento();
+        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+    }
+    fn seleccionado() -> Color32 {
+        if modo_evento() {
+            Color32::from_rgb(64, 47, 19)
+        } else {
+            SELECTED
+        }
+    }
+    fn acento_hover() -> Color32 {
+        if modo_evento() {
+            Color32::from_rgb(255, 224, 138)
+        } else {
+            Color32::from_rgb(255, 96, 176)
+        }
+    }
+    fn acento_press() -> Color32 {
+        if modo_evento() {
+            Color32::from_rgb(206, 140, 30)
+        } else {
+            Color32::from_rgb(206, 34, 116)
+        }
+    }
+    fn acento_borde() -> Color32 {
+        if modo_evento() {
+            Color32::from_rgb(255, 232, 176)
+        } else {
+            Color32::from_rgb(255, 130, 190)
+        }
+    }
     /// Alto de la cabecera: la cuenta arriba a la izquierda y los idiomas a la
     /// derecha, como el launcher oficial.
     const TOP_H: f32 = 56.0;
@@ -7323,7 +7533,7 @@ mod ui {
             ui,
             r.left_top() + egui::vec2(r.width() * 0.02, r.height() * 0.55),
             620.0,
-            MAGENTA,
+            acento(),
         );
         glow(
             ui,
@@ -7357,11 +7567,11 @@ mod ui {
         );
         foot.colored_vertex(
             egui::pos2(r.left(), r.bottom()),
-            Color32::from_rgba_unmultiplied(255, 61, 146, 8),
+            acento_a(8),
         );
         foot.colored_vertex(
             egui::pos2(r.right(), r.bottom()),
-            Color32::from_rgba_unmultiplied(255, 61, 146, 8),
+            acento_a(8),
         );
         foot.add_triangle(0, 1, 2);
         foot.add_triangle(1, 3, 2);
@@ -7474,10 +7684,10 @@ mod ui {
             egui::Stroke::new(1.0_f32, Color32::from_rgb(76, 66, 82));
         visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(34, 30, 38);
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, MAGENTA);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, acento());
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
         visuals.widgets.active.bg_fill = Color32::from_rgb(40, 34, 44);
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, MAGENTA);
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, acento());
         visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, SOFT);
         visuals.selection.bg_fill = Color32::from_rgb(196, 40, 116);
         visuals.extreme_bg_color = Color32::from_rgb(14, 13, 16);
@@ -7500,7 +7710,7 @@ mod ui {
             Color32::from_rgba_unmultiplied(255, 255, 255, 10)
         };
         let hover = Color32::from_rgba_unmultiplied(255, 96, 176, 62);
-        let press = Color32::from_rgba_unmultiplied(255, 61, 146, 86);
+        let press = acento_a(86);
         let fill = mix(base, mix(hover, press, down), t);
         let stroke = mix(
             mix(
@@ -7509,10 +7719,10 @@ mod ui {
                 } else {
                     Color32::from_rgba_unmultiplied(255, 255, 255, 30)
                 },
-                Color32::from_rgba_unmultiplied(255, 61, 146, 150),
+                acento_a(150),
                 down * 0.5,
             ),
-            Color32::from_rgba_unmultiplied(255, 61, 146, 210),
+            acento_a(210),
             t,
         );
         let text_color = if enabled { mix(TEXT, Color32::WHITE, t) } else { MUTED };
@@ -7568,13 +7778,13 @@ mod ui {
                 rect,
                 radio,
                 Color32::TRANSPARENT,
-                egui::Stroke::new(1.5_f32, MAGENTA),
+                egui::Stroke::new(1.5_f32, acento()),
                 egui::StrokeKind::Inside,
             );
             return;
         }
         let stroke = if name.is_some() {
-            Color32::from_rgba_unmultiplied(255, 61, 146, 130)
+            acento_a(130)
         } else {
             EDGE
         };
@@ -7608,8 +7818,8 @@ mod ui {
         ui.painter().rect(
             halo,
             (halo.width() * 0.26).round(),
-            Color32::from_rgba_unmultiplied(255, 61, 146, 26),
-            egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 61, 146, 70)),
+            acento_a(26),
+            egui::Stroke::new(1.0_f32, acento_a(70)),
             egui::StrokeKind::Inside,
         );
         paint_avatar(ui.painter(), rect, name, foto);
@@ -7857,13 +8067,13 @@ mod ui {
         let h = ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
         let p = ui.painter();
         if active {
-            p.rect_filled(rect, 12, SELECTED);
+            p.rect_filled(rect, 12, seleccionado());
             p.rect_stroke(
                 rect,
                 12,
                 egui::Stroke::new(
                     1.0_f32,
-                    Color32::from_rgba_unmultiplied(255, 61, 146, 90),
+                    acento_a(90),
                 ),
                 egui::StrokeKind::Inside,
             );
@@ -7875,7 +8085,11 @@ mod ui {
             );
         }
         let ink = if active {
-            Color32::from_rgb(255, 150, 196)
+            if modo_evento() {
+                ORO
+            } else {
+                Color32::from_rgb(255, 150, 196)
+            }
         } else {
             mix(SOFT, Color32::WHITE, h * 0.5)
         };
@@ -7885,7 +8099,11 @@ mod ui {
         // En la pestana activa el nombre va casi blanco: el rosa del icono se
         // pierde sobre el relleno magenta.
         let name_color = if active {
-            Color32::from_rgb(255, 231, 241)
+            if modo_evento() {
+                Color32::from_rgb(255, 244, 220)
+            } else {
+                Color32::from_rgb(255, 231, 241)
+            }
         } else {
             mix(MUTED, TEXT, h)
         };
@@ -7994,6 +8212,23 @@ mod ui {
         cut.trim_end().to_string() + "…"
     }
 
+    /// Etiqueta dorada de la version exclusiva del evento.
+    fn etiqueta_exclusiva(ui: &mut egui::Ui) {
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(56, 42, 16))
+            .stroke(egui::Stroke::new(1.0_f32, ORO))
+            .corner_radius(7)
+            .inner_margin(egui::Margin::symmetric(9, 3))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(EVENTO_ETIQUETA)
+                        .size(9.5)
+                        .strong()
+                        .color(ORO),
+                );
+            });
+    }
+
     fn profile_selector(
         ui: &mut egui::Ui,
         name: &str,
@@ -8013,11 +8248,11 @@ mod ui {
             egui::Stroke::new(
                 1.0_f32,
                 if open {
-                    MAGENTA
+                    acento()
                 } else {
                     mix(
                         EDGE,
-                        Color32::from_rgba_unmultiplied(255, 61, 146, 110),
+                        acento_a(110),
                         h,
                     )
                 },
@@ -8042,11 +8277,11 @@ mod ui {
             egui::Align2::LEFT_CENTER,
             recorta(p, version, &ver_font, room),
             ver_font,
-            MUTED,
+            if modo_evento() { ORO } else { MUTED },
         );
         let cx = rect.right() - 16.0;
         let cy = rect.center().y;
-        let ink = egui::Stroke::new(1.7_f32, if open { MAGENTA } else { MUTED });
+        let ink = egui::Stroke::new(1.7_f32, if open { acento() } else { MUTED });
         p.line_segment(
             [egui::pos2(cx - 5.0, cy - 2.5), egui::pos2(cx, cy + 2.0)],
             ink,
@@ -8161,15 +8396,15 @@ mod ui {
             enabled && resp.is_pointer_button_down_on(),
             0.06,
         );
-        let idle = if enabled { MAGENTA } else { Color32::from_rgb(96, 58, 82) };
-        let fill = mix(mix(idle, Color32::from_rgb(255, 96, 176), h), Color32::from_rgb(206, 34, 116), d);
+        let idle = if enabled { acento() } else { Color32::from_rgb(96, 58, 82) };
+        let fill = mix(mix(idle, acento_hover(), h), acento_press(), d);
         let p = ui.painter();
         if h > 0.01 {
             // Soft halo that fades in under the pointer.
             p.rect(
                 rect.expand(3.0 * h),
                 17.0,
-                Color32::from_rgba_unmultiplied(255, 61, 146, (26.0 * h) as u8),
+                acento_a((26.0 * h) as u8),
                 egui::Stroke::NONE,
                 egui::StrokeKind::Outside,
             );
@@ -8180,7 +8415,7 @@ mod ui {
             fill,
             egui::Stroke::new(
                 1.0_f32,
-                mix(Color32::from_rgb(255, 130, 190), Color32::WHITE, h * 0.7),
+                mix(acento_borde(), Color32::WHITE, h * 0.7),
             ),
             egui::StrokeKind::Inside,
         );
@@ -8216,7 +8451,7 @@ mod ui {
             Color32::from_rgba_unmultiplied(255, 255, 255, 28),
             h,
         );
-        let fill = if active { MAGENTA } else { idle };
+        let fill = if active { acento() } else { idle };
         ui.painter().rect(
             rect,
             8.0,
@@ -8224,9 +8459,9 @@ mod ui {
             egui::Stroke::new(
                 1.0_f32,
                 if active {
-                    MAGENTA
+                    acento()
                 } else {
-                    mix(EDGE, Color32::from_rgba_unmultiplied(255, 61, 146, 130), h)
+                    mix(EDGE, acento_a(130), h)
                 },
             ),
             egui::StrokeKind::Inside,
@@ -8778,6 +9013,14 @@ mod ui {
         clics: Vec<(f32, egui::Pos2)>,
         clic_i: usize,
         clic_paso: u8,
+        /// Fin del modo evento (.rustium exclusivo): tema dorado y version especial.
+        evento_hasta: Option<std::time::Instant>,
+        /// Inicio de la intro del evento; None cuando ya termino o se salto.
+        evento_inicio: Option<std::time::Instant>,
+        /// Si ya se hizo el salto automatico a la pestana de servidores.
+        evento_salto_hecho: bool,
+        /// Momento de volver a Inicio despues de ensenar la pestana de servidores.
+        evento_vuelta: Option<std::time::Instant>,
     }
 
     impl Window {
@@ -8806,6 +9049,12 @@ mod ui {
                 "server" | "servidor" | "multiplayer" | "multijugador" => Tab::Server,
                 _ => Tab::Home,
             };
+            let evento_on = opts
+                .rustium_archivo
+                .as_ref()
+                .map_or(false, |a| a.es_evento());
+            // El evento abre directo en la pestana de servidores (debajo de la intro).
+            let tab = if evento_on { Tab::Server } else { tab };
             // Arnes: importar skins compartidas sin abrir el selector nativo.
             // Formato: ruta[|nombre[|classic|slim]]; varias con ';'.
             let mut skins = SkinStore::load();
@@ -9070,6 +9319,10 @@ mod ui {
                     .unwrap_or_default(),
                 clic_i: 0,
                 clic_paso: 0,
+                evento_hasta: evento_on.then(|| std::time::Instant::now() + EVENTO_DURACION),
+                evento_inicio: evento_on.then(std::time::Instant::now),
+                evento_salto_hecho: false,
+                evento_vuelta: None,
             }
         }
 
@@ -9820,7 +10073,7 @@ mod ui {
                         );
                         visuals.widgets.hovered.bg_fill = Color32::from_rgb(34, 30, 38);
                         visuals.widgets.hovered.bg_stroke =
-                            egui::Stroke::new(1.0_f32, MAGENTA);
+                            egui::Stroke::new(1.0_f32, acento());
                         visuals.widgets.active.bg_fill = Color32::from_rgb(40, 34, 44);
                         visuals.selection.bg_fill = Color32::from_rgb(196, 40, 116);
                         egui::ComboBox::from_id_salt("new_instance_version")
@@ -10066,10 +10319,10 @@ mod ui {
                     if let Some(pista) = self.egg_hint {
                         ui.add_space(10.0);
                         egui::Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(255, 61, 146, 28))
+                            .fill(acento_a(28))
                             .stroke(egui::Stroke::new(
                                 1.0_f32,
-                                Color32::from_rgba_unmultiplied(255, 61, 146, 90),
+                                acento_a(90),
                             ))
                             .corner_radius(10)
                             .inner_margin(egui::Margin::symmetric(14, 12))
@@ -10284,9 +10537,9 @@ mod ui {
                             };
                             let btn = egui::Button::new(disp(pt.save, 14.0).color(fg))
                                 .fill(if ready {
-                                    MAGENTA
+                                    acento()
                                 } else {
-                                    Color32::from_rgba_unmultiplied(255, 61, 146, 55)
+                                    acento_a(55)
                                 })
                                 .corner_radius(10)
                                 .min_size(egui::vec2(150.0, 44.0));
@@ -10683,23 +10936,299 @@ mod ui {
             }
         }
 
+        fn evento_activo(&self) -> bool {
+            self.evento_hasta
+                .map_or(false, |h| std::time::Instant::now() < h)
+        }
+
+        /// Aplica un .rustium abierto con el launcher ya en marcha (arrastrado a
+        /// la ventana). El nombre y la skin no se tocan.
+        fn aplicar_rustium(&mut self, a: ArchivoRustium) {
+            if !a.modo.is_empty() {
+                self.red_modo = a.modo.clone();
+                if !a.ip.is_empty() {
+                    self.red_ip = a.ip.clone();
+                }
+                if !a.puerto.is_empty() {
+                    self.red_puerto = a.puerto.clone();
+                }
+                guardar_red(&self.red_modo, &self.red_ip, &self.red_puerto, &self.red_nombre);
+            }
+            if a.es_evento() {
+                let ahora = std::time::Instant::now();
+                self.evento_hasta = Some(ahora + EVENTO_DURACION);
+                self.evento_inicio = Some(ahora);
+                self.evento_salto_hecho = false;
+                self.evento_vuelta = None;
+                self.saltado = None;
+                self.t0 = ahora;
+                self.go_tab(Tab::Server);
+                poner_modo_evento(true);
+            }
+        }
+
+        /// Gestiona archivos .rustium arrastrados, el final de los 90 minutos,
+        /// el salto automatico a servidores y la vuelta a Inicio.
+        fn procesar_rustium(&mut self, ctx: &egui::Context) {
+            let soltados = ctx.input(|i| i.raw.dropped_files.clone());
+            for f in soltados {
+                if let Some(p) = &f.path {
+                    if let Some(a) = leer_rustium(p) {
+                        self.aplicar_rustium(a);
+                    }
+                }
+            }
+            let ahora = std::time::Instant::now();
+            if let Some(h) = self.evento_hasta {
+                if ahora >= h {
+                    self.evento_hasta = None;
+                    self.evento_inicio = None;
+                    self.evento_vuelta = None;
+                    poner_modo_evento(false);
+                }
+            }
+            poner_modo_evento(self.evento_activo());
+            if !self.evento_activo() {
+                return;
+            }
+            if !self.revealed && self.evento_inicio.is_some() {
+                self.evento_inicio = Some(ahora);
+            }
+            let intro_lista = self
+                .evento_inicio
+                .map_or(true, |ini| ini.elapsed().as_secs_f32() >= INTRO_EVENTO);
+            if intro_lista && !self.evento_salto_hecho {
+                self.evento_inicio = None;
+                self.evento_salto_hecho = true;
+                self.go_tab(Tab::Server);
+                self.evento_vuelta = Some(ahora + std::time::Duration::from_secs(5));
+            }
+            if let Some(h) = self.evento_hasta {
+                let falta = h.saturating_duration_since(ahora);
+                ctx.request_repaint_after(falta.min(std::time::Duration::from_secs(1)));
+            }
+            if let Some(v) = self.evento_vuelta {
+                if ahora >= v {
+                    self.evento_vuelta = None;
+                    self.go_tab(Tab::Home);
+                } else {
+                    ctx.request_repaint_after(v.saturating_duration_since(ahora));
+                }
+            }
+            if self.evento_inicio.is_some() {
+                ctx.request_repaint();
+            }
+        }
+
+        /// Intro del evento: un circulo dorado que se rellena, forma la R del
+        /// logo de Rustium y muestra el aviso pro. Se puede saltar con clic o tecla.
+        fn intro_evento(&mut self, ctx: &egui::Context) {
+            let Some(ini) = self.evento_inicio else { return };
+            let t = ini.elapsed().as_secs_f32();
+            let total = INTRO_EVENTO;
+            let out = if t > total - 0.35 {
+                ((total - t) / 0.35).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let pantalla = ctx.screen_rect();
+            let ease = |x: f32| {
+                let x = x.clamp(0.0, 1.0);
+                x * x * (3.0 - 2.0 * x)
+            };
+            let area = egui::Area::new(egui::Id::new("intro_evento"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pantalla.min)
+                .show(ctx, |ui| {
+                    let (zona, resp) =
+                        ui.allocate_exact_size(pantalla.size(), egui::Sense::click());
+                    let p = ui.painter();
+                    let x = zona.center().x;
+                    let y = zona.center().y;
+                    // Velo oscuro con un leve tono calido.
+                    let velo = (ease(t / 0.35) * out * 244.0) as u8;
+                    p.rect_filled(zona, 0.0, Color32::from_rgba_unmultiplied(10, 8, 5, velo));
+                    let radio = zona.width().min(zona.height()) * 0.115;
+                    // Anillo de fondo tenue.
+                    let anillo = (ease(t / 0.25) * out * 70.0) as u8;
+                    p.circle_stroke(
+                        egui::pos2(x, y),
+                        radio,
+                        egui::Stroke::new(
+                            radio * 0.16,
+                            Color32::from_rgba_unmultiplied(255, 198, 72, anillo),
+                        ),
+                    );
+                    // El circulo se rellena: un arco recorre la vuelta completa.
+                    let prog = ease((t - 0.08) / 0.95);
+                    let grosor = radio * 0.16;
+                    if prog > 0.0 && prog < 1.0 {
+                        let n = (72.0 * prog).ceil().max(1.0) as usize;
+                        let mut pts = Vec::with_capacity(n + 1);
+                        for i in 0..=n {
+                            let f = i as f32 / n as f32;
+                            let ang = -std::f32::consts::FRAC_PI_2
+                                + prog * std::f32::consts::TAU * f;
+                            pts.push(egui::pos2(
+                                x + ang.cos() * radio,
+                                y + ang.sin() * radio,
+                            ));
+                        }
+                        p.add(egui::Shape::line(
+                            pts,
+                            egui::Stroke::new(
+                                grosor,
+                                Color32::from_rgba_unmultiplied(
+                                    255,
+                                    198,
+                                    72,
+                                    (255.0 * out) as u8,
+                                ),
+                            ),
+                        ));
+                    }
+                    // El disco dorado se forma al cerrar el arco.
+                    let relleno = ease((t - 0.72) / 0.55);
+                    if relleno > 0.0 {
+                        let r2 = radio * (0.82 + 0.18 * relleno);
+                        let centro = egui::pos2(x, y);
+                        let a = |k: f32| (k.clamp(0.0, 255.0)) as u8;
+                        p.circle_filled(
+                            centro,
+                            r2,
+                            Color32::from_rgba_unmultiplied(255, 198, 72, a(255.0 * out * relleno)),
+                        );
+                        p.circle_stroke(
+                            centro,
+                            r2 - 1.0,
+                            egui::Stroke::new(
+                                2.0,
+                                Color32::from_rgba_unmultiplied(
+                                    255,
+                                    232,
+                                    168,
+                                    a(200.0 * out * relleno),
+                                ),
+                            ),
+                        );
+                        p.circle_filled(
+                            egui::pos2(x - r2 * 0.28, y - r2 * 0.30),
+                            r2 * 0.32,
+                            Color32::from_rgba_unmultiplied(255, 238, 190, a(70.0 * out * relleno)),
+                        );
+                    }
+                    // La R del logo se forma dentro del circulo.
+                    let logo = ease((t - 1.02) / 0.45);
+                    if logo > 0.0 {
+                        let tam = radio * (0.95 + 0.08 * logo);
+                        let color = Color32::from_rgba_unmultiplied(
+                            34,
+                            20,
+                            6,
+                            (255.0 * out * logo) as u8,
+                        );
+                        p.text(
+                            egui::pos2(x, y + radio * 0.04),
+                            egui::Align2::CENTER_CENTER,
+                            "R",
+                            pixel(ctx, tam),
+                            color,
+                        );
+                    }
+                    // Halo que se abre al completarse el circulo.
+                    let halo = ease((t - 0.95) / 0.6) * out;
+                    if halo > 0.0 {
+                        p.circle_stroke(
+                            egui::pos2(x, y),
+                            radio * (1.05 + 0.14 * (1.0 - halo)),
+                            egui::Stroke::new(
+                                2.0,
+                                Color32::from_rgba_unmultiplied(255, 198, 72, (90.0 * halo) as u8),
+                            ),
+                        );
+                    }
+                    // Nombre de la marca, nombre del evento y aviso pro.
+                    let marca = ease((t - 1.35) / 0.5) * out;
+                    if marca > 0.0 {
+                        p.text(
+                            egui::pos2(x, y + radio * 2.05),
+                            egui::Align2::CENTER_CENTER,
+                            "RUSTIUM",
+                            pixel(ctx, (radio * 0.36).max(12.0)),
+                            Color32::from_rgba_unmultiplied(
+                                250,
+                                240,
+                                220,
+                                (255.0 * marca) as u8,
+                            ),
+                        );
+                    }
+                    let sub = ease((t - 1.65) / 0.5) * out;
+                    if sub > 0.0 {
+                        let color_txt =
+                            Color32::from_rgba_unmultiplied(255, 214, 130, (255.0 * sub) as u8);
+                        p.text(
+                            egui::pos2(x, y + radio * 2.85),
+                            egui::Align2::CENTER_CENTER,
+                            EVENTO_NOMBRE,
+                            egui::FontId::proportional((radio * 0.30).max(14.0)),
+                            color_txt,
+                        );
+                        let rect = egui::Rect::from_center_size(
+                            egui::pos2(x, y + radio * 3.55),
+                            egui::vec2(radio * 2.5, radio * 0.62),
+                        );
+                        p.rect(
+                            rect,
+                            9,
+                            Color32::from_rgba_unmultiplied(56, 42, 16, (230.0 * sub) as u8),
+                            egui::Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied(255, 198, 72, (220.0 * sub) as u8),
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        p.text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "AVISO PRO",
+                            egui::FontId::proportional((radio * 0.21).max(10.0)),
+                            color_txt,
+                        );
+                    }
+                    resp
+                });
+            let saltar = area.inner.clicked()
+                || ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. }))
+                });
+            if saltar || out <= 0.0 || t >= total || area.inner.clicked() {
+                self.evento_inicio = None;
+            }
+        }
+
         fn play(&mut self) {
             if self.busy {
                 return;
             }
-            if self.instances.is_empty() {
-                self.open_new_instance();
-                return;
-            }
-            // Sin nombre no se entra: se abre el dialogo para ponerlo.
-            if self
-                .instances
-                .get(self.sel)
-                .map(|i| i.name.trim().is_empty())
-                .unwrap_or(true)
-            {
-                self.show_instance = true;
-                return;
+            let evento = self.evento_activo();
+            if !evento {
+                if self.instances.is_empty() {
+                    self.open_new_instance();
+                    return;
+                }
+                // Sin nombre no se entra: se abre el dialogo para ponerlo.
+                if self
+                    .instances
+                    .get(self.sel)
+                    .map(|i| i.name.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    self.show_instance = true;
+                    return;
+                }
             }
             let t = texts(self.lang);
             let (tx, rx) = channel();
@@ -10726,7 +11255,16 @@ mod ui {
             } else {
                 nombre
             };
-            let inst = self.instances.get(self.sel).cloned();
+            // El evento arranca siempre la build 0.30-s (su ejecutable exclusivo
+            // si esta instalado) en su propio mundo; el resto, la instancia elegida.
+            if evento {
+                opts.game = GameVersion::C0030S;
+            }
+            let inst = if evento {
+                None
+            } else {
+                self.instances.get(self.sel).cloned()
+            };
             std::thread::spawn(move || {
                 let line = tx.clone();
                 set_report(Box::new(move |s: &str| {
@@ -11093,6 +11631,10 @@ mod ui {
                 }
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(format!("v{VERSION}")).size(9.5).color(MUTED));
+                if self.evento_activo() {
+                    ui.add_space(6.0);
+                    etiqueta_exclusiva(ui);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut elegido = self.lang;
                     for l in Lang::ALL.iter().rev() {
@@ -11162,6 +11704,7 @@ mod ui {
             let t = texts(self.lang);
             let u = ui_texts(self.lang);
             let pt = profile_texts(self.lang);
+            let evento = self.evento_activo();
             let (title, version) = self
                 .instances
                 .get(self.sel)
@@ -11172,6 +11715,12 @@ mod ui {
                     )
                 })
                 .unwrap_or_else(|| (u.instance_new.to_string(), String::new()));
+            // Con el evento activo la version elegida es la exclusiva 0.30s Classic.
+            let version = if evento {
+                EVENTO_NOMBRE.to_string()
+            } else {
+                version
+            };
             let mut toggle = false;
             let mut launch = false;
             let mut options = false;
@@ -11186,6 +11735,10 @@ mod ui {
                         toggle = true;
                     }
                 });
+                if evento {
+                    ui.add_space(12.0);
+                    etiqueta_exclusiva(ui);
+                }
                 ui.add_space(26.0);
                 if ui
                     .add(
@@ -12185,8 +12738,8 @@ mod ui {
             let u = ui_texts(self.lang);
             let Some(upd) = self.upd.clone() else { return };
             egui::Frame::NONE
-                .fill(Color32::from_rgba_unmultiplied(255, 61, 146, 26))
-                .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 61, 146, 90)))
+                .fill(acento_a(26))
+                .stroke(egui::Stroke::new(1.0_f32, acento_a(90)))
                 .corner_radius(16)
                 .inner_margin(egui::Margin::symmetric(18, 14))
                 .show(ui, |ui| {
@@ -12331,6 +12884,7 @@ mod ui {
                 self.start_bench();
             }
             self.pump();
+            self.procesar_rustium(ctx);
             // Ease the view in after a tab change instead of snapping.
             let dt = ctx.input(|i| i.stable_dt).min(0.1);
             if self.shown_tab != self.tab {
@@ -12695,7 +13249,7 @@ mod ui {
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
-                                                                disp(t.how, 14.5).color(MAGENTA),
+                                                                disp(t.how, 14.5).color(acento()),
                                                             )
                                                             .frame(false),
                                                         )
@@ -12925,7 +13479,7 @@ mod ui {
                                                 ui,
                                                 ui.available_width(),
                                                 frac,
-                                                MAGENTA,
+                                                acento(),
                                             );
                                         }
                                     });
@@ -13268,7 +13822,13 @@ mod ui {
             self.profile_modal(ctx);
             self.multi_panel(ctx);
             self.arnes_ventana(ctx);
-            self.splash(ctx);
+            if self.evento_activo() {
+                if self.evento_inicio.is_some() {
+                    self.intro_evento(ctx);
+                }
+            } else {
+                self.splash(ctx);
+            }
             // The window was created hidden; show it now that this frame (black
             // curtain and all) is on its way to the screen, and without the
             // window hanging off the monitor.
@@ -13854,7 +14414,7 @@ mod ui {
             p.circle_filled(
                 rect.left_top() + egui::vec2(w * 0.26, h * 0.22),
                 w * (0.36 - i as f32 * 0.09),
-                Color32::from_rgba_unmultiplied(MAGENTA.r(), MAGENTA.g(), MAGENTA.b(), *a),
+                Color32::from_rgba_unmultiplied(acento().r(), acento().g(), acento().b(), *a),
             );
         }
         let win = egui::Rect::from_center_size(
@@ -13862,12 +14422,12 @@ mod ui {
             egui::vec2(w * 0.60, h * 0.58),
         );
         p.rect_filled(win, 8.0, Color32::from_rgb(26, 14, 28));
-        for (i, c) in [MAGENTA, AMBER, GREEN].iter().enumerate() {
+        for (i, c) in [acento(), AMBER, GREEN].iter().enumerate() {
             p.circle_filled(win.left_top() + egui::vec2(11.0 + i as f32 * 9.5, 9.0), 2.6, *c);
         }
         let c = win.center() + egui::vec2(0.0, 8.0);
-        let g = p.layout_no_wrap("R".to_owned(), pixel(ui.ctx(), h * 0.28), MAGENTA);
-        p.galley(c - g.size() * 0.5, g, MAGENTA);
+        let g = p.layout_no_wrap("R".to_owned(), pixel(ui.ctx(), h * 0.28), acento());
+        p.galley(c - g.size() * 0.5, g, acento());
     }
 
     #[derive(Clone, Copy)]
@@ -13930,7 +14490,7 @@ mod ui {
             NewsKind::Play => GREEN,
             NewsKind::Fix => AMBER,
             NewsKind::Launcher => BLUE,
-            NewsKind::Story => MAGENTA,
+            NewsKind::Story => acento(),
         }
     }
 
@@ -14010,7 +14570,7 @@ mod ui {
                                             RichText::new(version)
                                                 .size(10.5)
                                                 .strong()
-                                                .color(MAGENTA),
+                                                .color(acento()),
                                         );
                                     });
                             }
@@ -14066,7 +14626,7 @@ mod ui {
                             let label = if *open { less } else { more };
                             if ui
                                 .add(
-                                    egui::Button::new(disp(label, 14.0).color(MAGENTA))
+                                    egui::Button::new(disp(label, 14.0).color(acento()))
                                         .frame(false),
                                 )
                                 .clicked()
@@ -14082,7 +14642,7 @@ mod ui {
                                             disp(action_label, 12.0)
                                                 .color(Color32::from_rgb(24, 10, 18)),
                                         )
-                                        .fill(MAGENTA)
+                                        .fill(acento())
                                         .corner_radius(6)
                                         .min_size(egui::vec2(0.0, 24.0)),
                                     )
@@ -14113,11 +14673,11 @@ mod ui {
         const ROW_PAD: i8 = 14;
         let outer_w = ui.available_width();
         let inner = egui::Frame::NONE
-            .fill(if selected { SELECTED } else { GLASS })
+            .fill(if selected { seleccionado() } else { GLASS })
             .stroke(egui::Stroke::new(
                 1.0_f32,
                 if selected {
-                    Color32::from_rgba_unmultiplied(255, 61, 146, 150)
+                    acento_a(150)
                 } else {
                     EDGE
                 },
@@ -14152,7 +14712,7 @@ mod ui {
                 egui::pos2(r.left() + 1.0, r.top() + 13.0),
                 egui::vec2(3.0, (r.height() - 26.0).max(4.0)),
             );
-            ui.painter().rect_filled(accent, 2.0, MAGENTA);
+            ui.painter().rect_filled(accent, 2.0, acento());
         }
         let resp = ui.interact(
             inner.response.rect,
@@ -14975,5 +15535,74 @@ Esta versión lleva el launcher a la página de instancias.\n\n\
         assert_eq!(leidos[0].nombre, "192.168.1.9:45731");
         assert_eq!(leidos[1].nombre, "Repetido");
         assert!(parse_servers("").is_empty());
+    }
+
+    #[test]
+    fn un_rustium_normal_aplica_servidor_sin_activar_el_evento() {
+        let a = parse_rustium(
+            "# Rustium\nmodo=unirse\nip=192.168.1.20\npuerto=45731\n",
+        );
+        assert_eq!(a.modo, "join");
+        assert_eq!(a.ip, "192.168.1.20");
+        assert_eq!(a.puerto, "45731");
+        assert!(!a.es_evento());
+
+        // Sin modo pero con IP: se entiende que es para unirse.
+        let a = parse_rustium("host=mi-servidor.net\n");
+        assert_eq!((a.modo.as_str(), a.ip.as_str(), a.puerto.as_str()), ("join", "mi-servidor.net", ""));
+        assert!(!a.es_evento());
+
+        // `host:puerto` en la IP se separa; JSON plano tambien vale.
+        let a = parse_rustium("{\"modo\": \"host\", \"ip\": \"10.0.0.7:46000\"}");
+        assert_eq!((a.modo.as_str(), a.ip.as_str(), a.puerto.as_str()), ("host", "10.0.0.7", "46000"));
+        assert!(!a.es_evento());
+
+        // Cualquier otro id o tipo no dispara el evento.
+        let a = parse_rustium("modo=join\nip=10.0.0.7\nevento=otro-evento\n");
+        assert!(!a.es_evento());
+        let a = parse_rustium("modo=join\ntipo=evento-030s\n");
+        assert!(!a.es_evento());
+        // Vacio: nada de red ni evento.
+        let a = parse_rustium("");
+        assert_eq!(a, ArchivoRustium::default());
+        assert!(!a.es_evento());
+    }
+
+    #[test]
+    fn solo_el_rustium_del_evento_activa_la_version_exclusiva() {
+        let evento = format!(
+            "# Evento\nmodo=join\nip=192.168.1.50\npuerto=45731\nevento={}\n",
+            EVENTO_RUSTIUM_ID
+        );
+        let a = parse_rustium(&evento);
+        assert!(a.es_evento());
+        assert_eq!(a.modo, "join");
+        assert_eq!(a.ip, "192.168.1.50");
+        // El identificador del evento no es una palabra generica.
+        assert!(EVENTO_RUSTIUM_ID.len() >= 16);
+        // Nombre de version y etiqueta que pide el evento.
+        assert_eq!(EVENTO_NOMBRE, "Evento 0.30s Classic");
+        assert_eq!(EVENTO_ETIQUETA, "Versión Exclusiva");
+        // El archivo del evento de prueba que se reparte lleva el id.
+        let muestra = format!(
+            "# Rustium - archivo del evento 0.30s Classic\nmodo=join\nip=192.168.1.50\npuerto=45731\nevento={}\n",
+            EVENTO_RUSTIUM_ID
+        );
+        let m = parse_rustium(&muestra);
+        assert!(m.es_evento());
+        assert_eq!(m.modo, "join");
+        assert!(!m.ip.is_empty());
+    }
+
+    #[test]
+    fn el_archivo_rustium_del_evento_no_toca_nombre_ni_skin() {
+        let txt = "modo=host\nservidor=10.0.0.7\npuerto=5000\nnombre=Ajeno\nskin=otra.png\n";
+        let a = parse_rustium(txt);
+        assert_eq!(a.modo, "host");
+        assert_eq!(a.ip, "10.0.0.7");
+        assert_eq!(a.puerto, "5000");
+        // Claves desconocidas (nombre/skin) se ignoran: las pone el jugador.
+        assert!(a.evento.is_empty());
+        assert!(!a.es_evento());
     }
 }

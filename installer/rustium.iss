@@ -125,6 +125,13 @@ Source: "..\assets\iconos_version\*.ico"; DestDir: "{app}\iconos_version"; Flags
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE"; Flags: ignoreversion
 Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 
+[Registry]
+; Asociacion de archivos .rustium: doble clic abre el launcher con ese archivo.
+Root: HKCU; Subkey: "Software\Classes\.rustium"; ValueType: string; ValueData: "Rustium.Servidor"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Rustium.Servidor"; ValueType: string; ValueData: "Archivo de servidor de Rustium"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Rustium.Servidor\DefaultIcon"; ValueType: string; ValueData: "{app}\rustium.ico,0"
+Root: HKCU; Subkey: "Software\Classes\Rustium.Servidor\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\rustium.ico"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
