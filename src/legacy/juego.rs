@@ -4030,16 +4030,20 @@ impl App {
         self.red_piel();
     }
 
-    fn arrancar_red(&mut self) {
+    /// Devuelve `Err` si habia que entrar o abrir la red y fallo: quien llama
+    /// cierra el juego con el mensaje, en vez de dejar una partida local que
+    /// parece conectada pero no lo esta.
+    fn arrancar_red(&mut self) -> Result<(), String> {
         if self.red_probado {
-            return;
+            return Ok(());
         }
         self.red_probado = true;
         let Ok(modo) = std::env::var("RD_RED") else {
-            return;
+            return Ok(());
         };
         let modo = modo.trim().to_ascii_lowercase();
         let nombre = nombre_jugador();
+        let es_join = matches!(modo.as_str(), "join" | "cliente");
         let sesion = match modo.as_str() {
             "host" | "anfitrion" => red::Sesion::anfitrion(
                 &nombre,
@@ -4055,10 +4059,7 @@ impl App {
                 ),
             ),
             "join" | "cliente" => red::Sesion::unir(&nombre, red::direccion_manual()),
-            _ => {
-                eprintln!("red: RD_RED={modo} no vale (host o join)");
-                return;
-            }
+            _ => return Err(format!("RD_RED={modo} no vale (usa host o join).")),
         };
         match sesion {
             Ok(s) => {
@@ -4067,8 +4068,24 @@ impl App {
                 self.piel_enviada = None;
                 self.red = Some(s);
                 self.red_piel();
+                Ok(())
             }
-            Err(e) => eprintln!("red: {e}"),
+            Err(e) => {
+                if es_join {
+                    let destino = std::env::var("RD_RED_IP")
+                        .ok()
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or_else(|| "la red local".to_string());
+                    Err(format!(
+                        "No se pudo conectar al servidor ({destino}).\n  Detalle: {e}\n  Comprueba la IP y el puerto, y que el anfitrion tenga la partida abierta."
+                    ))
+                } else {
+                    Err(format!(
+                        "No se pudo abrir el servidor en este PC.\n  Detalle: {e}\n  Si ya hay un anfitrion abierto, cierra primero este."
+                    ))
+                }
+            }
         }
     }
 
@@ -7664,7 +7681,15 @@ impl ApplicationHandler for App {
         }
         self.window = Some(window);
         self.reconstruir_todo();
-        self.arrancar_red();
+        if let Err(e) = self.arrancar_red() {
+            eprintln!();
+            eprintln!("============================================================");
+            eprintln!("  RUSTIUM - ERROR AL INICIAR LA PARTIDA");
+            eprintln!("============================================================");
+            eprintln!("  {e}");
+            eprintln!("============================================================");
+            std::process::exit(1);
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -9397,6 +9422,9 @@ impl App {
                     0.0
                 }
             });
+            if es_supervivencia(self.version) || es_tardia(self.version) {
+                r.animar_liquidos();
+            }
             r.render(
                 eye,
                 yaw,

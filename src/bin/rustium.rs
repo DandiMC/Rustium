@@ -1033,14 +1033,27 @@ struct Options {
     /// Red y nombre del jugador, guardados en config.txt o puestos en la UI.
     red_modo: String,
     red_ip: String,
+    red_puerto: String,
     nombre: String,
 }
 
 impl RedOpts {
     fn from_opts(opts: &Options) -> Self {
+        let modo = red_modo_valido(&opts.red_modo);
+        let ip = limpiar_valor_config(&opts.red_ip);
+        let puerto = limpiar_valor_config(&opts.red_puerto);
+        // Al unirse, IP y puerto viajan juntos como `host:puerto`.
+        let ip = if modo == "join" && !ip.is_empty() {
+            match parse_destino(&ip, &puerto) {
+                Ok(d) => d.direccion(),
+                Err(_) => ip,
+            }
+        } else {
+            ip
+        };
         RedOpts {
-            modo: red_modo_valido(&opts.red_modo),
-            ip: limpiar_valor_config(&opts.red_ip),
+            modo,
+            ip,
             nombre: limpiar_valor_config(&opts.nombre),
         }
     }
@@ -1590,6 +1603,18 @@ struct ServerTexts {
     join_hint: &'static str,
     ip_label: &'static str,
     ip_hint: &'static str,
+    port_label: &'static str,
+    port_hint: &'static str,
+    host_ip: &'static str,
+    host_note: &'static str,
+    save: &'static str,
+    saved_title: &'static str,
+    saved_empty: &'static str,
+    use_server: &'static str,
+    delete: &'static str,
+    saved_ok: &'static str,
+    bad_host: &'static str,
+    bad_port: &'static str,
     note: &'static str,
 }
 
@@ -1606,9 +1631,21 @@ fn server_texts(l: Lang) -> ServerTexts {
             host_hint: "Open this world so others on your network or by IP can join.",
             join: "Join server",
             join_hint: "Enter another player's world on your network or type their IP.",
-            ip_label: "SERVER IP",
-            ip_hint: "192.168.1.10 (empty = search local network)",
-            note: "Port TCP/UDP 45731. In game, press T to open chat.",
+            ip_label: "SERVER IP OR HOST",
+            ip_hint: "192.168.1.10 or my-server.net (empty = search local network)",
+            port_label: "PORT",
+            port_hint: "45731",
+            host_ip: "YOUR LOCAL IP",
+            host_note: "Others join with this address: {addr}",
+            save: "Save server",
+            saved_title: "SAVED SERVERS",
+            saved_empty: "No saved servers yet. Type an address and press Save server.",
+            use_server: "Use",
+            delete: "Delete",
+            saved_ok: "Server saved.",
+            bad_host: "Type an IP or a host name (no spaces).",
+            bad_port: "The port must be between 1 and 65535.",
+            note: "Default port TCP/UDP 45731. In game, press T to open chat.",
         },
         Lang::Es => ServerTexts {
             title: "Servidor",
@@ -1621,9 +1658,21 @@ fn server_texts(l: Lang) -> ServerTexts {
             host_hint: "Abre este mundo para que entren otros de tu red o por IP.",
             join: "Unirse a servidor",
             join_hint: "Entra al mundo de otro jugador de tu red o escribe su IP.",
-            ip_label: "IP DEL SERVIDOR",
-            ip_hint: "192.168.1.10 (vacio = buscar en la red local)",
-            note: "Puerto TCP/UDP 45731. Dentro de la partida, pulsa T para abrir el chat.",
+            ip_label: "IP O HOST DEL SERVIDOR",
+            ip_hint: "192.168.1.10 o mi-servidor.net (vacio = buscar en la red local)",
+            port_label: "PUERTO",
+            port_hint: "45731",
+            host_ip: "TU IP LOCAL",
+            host_note: "Los demas entran con esta direccion: {addr}",
+            save: "Guardar servidor",
+            saved_title: "SERVIDORES GUARDADOS",
+            saved_empty: "Aun no hay servidores guardados. Escribe una direccion y pulsa Guardar servidor.",
+            use_server: "Usar",
+            delete: "Borrar",
+            saved_ok: "Servidor guardado.",
+            bad_host: "Escribe una IP o un nombre de host (sin espacios).",
+            bad_port: "El puerto debe estar entre 1 y 65535.",
+            note: "Puerto por defecto TCP/UDP 45731. Dentro de la partida, pulsa T para abrir el chat.",
         },
         Lang::Pt => ServerTexts {
             title: "Servidor",
@@ -1636,9 +1685,21 @@ fn server_texts(l: Lang) -> ServerTexts {
             host_hint: "Abre este mundo para outros da tua rede ou por IP entrar.",
             join: "Entrar no servidor",
             join_hint: "Entra no mundo de outro jogador da tua rede ou escreve o IP.",
-            ip_label: "IP DO SERVIDOR",
-            ip_hint: "192.168.1.10 (vazio = procurar na rede local)",
-            note: "Porta TCP/UDP 45731. No jogo, carrega em T para abrir o chat.",
+            ip_label: "IP OU HOST DO SERVIDOR",
+            ip_hint: "192.168.1.10 ou o-meu-servidor.net (vazio = procurar na rede local)",
+            port_label: "PORTA",
+            port_hint: "45731",
+            host_ip: "O TEU IP LOCAL",
+            host_note: "Os outros entram com este endereco: {addr}",
+            save: "Guardar servidor",
+            saved_title: "SERVIDORES GUARDADOS",
+            saved_empty: "Ainda nao ha servidores guardados. Escreve um endereco e carrega em Guardar servidor.",
+            use_server: "Usar",
+            delete: "Apagar",
+            saved_ok: "Servidor guardado.",
+            bad_host: "Escreve um IP ou um nome de host (sem espacos).",
+            bad_port: "A porta deve estar entre 1 e 65535.",
+            note: "Porta por omissao TCP/UDP 45731. No jogo, carrega em T para abrir o chat.",
         },
         Lang::Fr => ServerTexts {
             title: "Serveur",
@@ -1651,9 +1712,21 @@ fn server_texts(l: Lang) -> ServerTexts {
             host_hint: "Ouvre ce monde aux autres joueurs de ton reseau ou par IP.",
             join: "Rejoindre un serveur",
             join_hint: "Entre dans le monde d'un autre joueur de ton reseau ou tape son IP.",
-            ip_label: "IP DU SERVEUR",
-            ip_hint: "192.168.1.10 (vide = chercher sur le reseau local)",
-            note: "Port TCP/UDP 45731. En jeu, appuie sur T pour ouvrir le chat.",
+            ip_label: "IP OU HOTE DU SERVEUR",
+            ip_hint: "192.168.1.10 ou mon-serveur.net (vide = chercher sur le reseau local)",
+            port_label: "PORT",
+            port_hint: "45731",
+            host_ip: "TON IP LOCALE",
+            host_note: "Les autres rejoignent avec cette adresse : {addr}",
+            save: "Enregistrer le serveur",
+            saved_title: "SERVEURS ENREGISTRES",
+            saved_empty: "Aucun serveur enregistre. Tape une adresse et clique sur Enregistrer le serveur.",
+            use_server: "Utiliser",
+            delete: "Supprimer",
+            saved_ok: "Serveur enregistre.",
+            bad_host: "Tape une IP ou un nom d'hote (sans espaces).",
+            bad_port: "Le port doit etre entre 1 et 65535.",
+            note: "Port par defaut TCP/UDP 45731. En jeu, appuie sur T pour ouvrir le chat.",
         },
         Lang::De => ServerTexts {
             title: "Server",
@@ -1666,9 +1739,21 @@ fn server_texts(l: Lang) -> ServerTexts {
             host_hint: "Offnet diese Welt fur andere in deinem Netzwerk oder per IP.",
             join: "Server beitreten",
             join_hint: "Betritt die Welt eines anderen Spielers im Netzwerk oder gib seine IP ein.",
-            ip_label: "SERVER-IP",
-            ip_hint: "192.168.1.10 (leer = im lokalen Netzwerk suchen)",
-            note: "Port TCP/UDP 45731. Im Spiel offnet T den Chat.",
+            ip_label: "SERVER-IP ODER HOST",
+            ip_hint: "192.168.1.10 oder mein-server.net (leer = im lokalen Netzwerk suchen)",
+            port_label: "PORT",
+            port_hint: "45731",
+            host_ip: "DEINE LOKALE IP",
+            host_note: "Andere treten mit dieser Adresse bei: {addr}",
+            save: "Server speichern",
+            saved_title: "GESPEICHERTE SERVER",
+            saved_empty: "Noch keine Server gespeichert. Gib eine Adresse ein und drucke Server speichern.",
+            use_server: "Benutzen",
+            delete: "Loschen",
+            saved_ok: "Server gespeichert.",
+            bad_host: "Gib eine IP oder einen Hostnamen ein (ohne Leerzeichen).",
+            bad_port: "Der Port muss zwischen 1 und 65535 liegen.",
+            note: "Standardport TCP/UDP 45731. Im Spiel offnet T den Chat.",
         },
     }
 }
@@ -3614,10 +3699,68 @@ fn limpiar_valor_config(v: &str) -> String {
         .to_string()
 }
 
-/// Lee `red=`, `red_ip=` y `red_nombre=` de config.txt.
-fn parse_red(txt: &str) -> (String, String, String) {
+/// Puerto TCP/UDP por defecto del multijugador (el mismo que `red.rs`).
+const PUERTO_RED: u16 = 45731;
+
+/// Destino de red escrito en la pestana Servidor: host o IP y puerto.
+#[derive(Clone, Debug, PartialEq)]
+struct DestinoRed {
+    host: String,
+    puerto: u16,
+}
+
+impl DestinoRed {
+    fn direccion(&self) -> String {
+        format!("{}:{}", self.host, self.puerto)
+    }
+}
+
+/// Lee la IP/host y el puerto de la pestana Servidor. Admite `host:puerto`
+/// en el campo de la IP si el puerto va vacio. Sin puerto se usa el del juego
+/// (45731). Devuelve `Err("host")` o `Err("puerto")` si el valor no vale.
+fn parse_destino(host: &str, puerto: &str) -> Result<DestinoRed, &'static str> {
+    let mut host = limpiar_valor_config(host);
+    let mut puerto = limpiar_valor_config(puerto);
+    if puerto.is_empty() {
+        let partir = host.rsplit_once(':').and_then(|(h, p)| {
+            if !h.is_empty() && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+                Some((h.trim().to_string(), p.to_string()))
+            } else {
+                None
+            }
+        });
+        if let Some((h, p)) = partir {
+            host = h;
+            puerto = p;
+        }
+    }
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('.')
+        || host.starts_with('-')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err("host");
+    }
+    let puerto = if puerto.is_empty() {
+        PUERTO_RED
+    } else {
+        puerto
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p >= 1)
+            .ok_or("puerto")?
+    };
+    Ok(DestinoRed { host, puerto })
+}
+
+/// Lee `red=`, `red_ip=`, `red_puerto=` y `red_nombre=` de config.txt.
+fn parse_red(txt: &str) -> (String, String, String, String) {
     let mut modo = String::new();
     let mut ip = String::new();
+    let mut puerto = String::new();
     let mut nombre = String::new();
     for linea in txt.lines() {
         let linea = linea.trim();
@@ -3625,14 +3768,30 @@ fn parse_red(txt: &str) -> (String, String, String) {
             modo = red_modo_valido(v);
         } else if let Some(v) = linea.strip_prefix("red_ip=") {
             ip = limpiar_valor_config(v);
+        } else if let Some(v) = linea.strip_prefix("red_puerto=") {
+            puerto = limpiar_valor_config(v);
         } else if let Some(v) = linea.strip_prefix("red_nombre=") {
             nombre = limpiar_valor_config(v);
         }
     }
-    (modo, ip, nombre)
+    // Config vieja con `red_ip=host:puerto`: se separa el puerto.
+    if puerto.is_empty() && ip.contains(':') {
+        let partir = ip.rsplit_once(':').and_then(|(h, p)| {
+            if !h.is_empty() && p.parse::<u16>().ok().is_some_and(|p| p >= 1) {
+                Some((h.trim().to_string(), p.to_string()))
+            } else {
+                None
+            }
+        });
+        if let Some((h, p)) = partir {
+            ip = h;
+            puerto = p;
+        }
+    }
+    (modo, ip, puerto, nombre)
 }
 
-fn saved_red() -> (String, String, String) {
+fn saved_red() -> (String, String, String, String) {
     config_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| parse_red(&t))
@@ -3640,32 +3799,138 @@ fn saved_red() -> (String, String, String) {
 }
 
 /// Nuevo contenido de config.txt con la configuracion de red, conservando
-/// todas las demas claves.
-fn red_a_texto(previo: &str, modo: &str, ip: &str, nombre: &str) -> String {
+/// todas las demas claves. Si IP y puerto forman un destino valido se guardan
+/// normalizados (`host` y `puerto` por separado).
+fn red_a_texto(previo: &str, modo: &str, ip: &str, puerto: &str, nombre: &str) -> String {
     let mut lineas: Vec<String> = previo.lines().map(str::to_string).collect();
     lineas.retain(|linea| {
         let clave = linea.trim_start().split('=').next().unwrap_or("");
-        clave != "red" && clave != "red_ip" && clave != "red_nombre"
+        clave != "red" && clave != "red_ip" && clave != "red_puerto" && clave != "red_nombre"
     });
     let modo = red_modo_valido(modo);
-    let ip = limpiar_valor_config(ip);
+    let (ip, puerto) = match parse_destino(ip, puerto) {
+        Ok(d) => (d.host, d.puerto.to_string()),
+        Err(_) => (limpiar_valor_config(ip), limpiar_valor_config(puerto)),
+    };
     let nombre = limpiar_valor_config(nombre);
     lineas.push(format!("red={modo}"));
     lineas.push(format!("red_ip={ip}"));
+    lineas.push(format!("red_puerto={puerto}"));
     lineas.push(format!("red_nombre={nombre}"));
     lineas.join("\n") + "\n"
 }
 
-fn guardar_red(modo: &str, ip: &str, nombre: &str) {
+fn guardar_red(modo: &str, ip: &str, puerto: &str, nombre: &str) {
     let Some(p) = config_path() else { return };
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let previo = std::fs::read_to_string(&p).unwrap_or_default();
-    let texto = red_a_texto(&previo, modo, ip, nombre);
+    let texto = red_a_texto(&previo, modo, ip, puerto, nombre);
     if texto != previo {
         escribir_atomico(&p, &texto);
     }
+}
+
+/// Un servidor guardado en `servers.txt`.
+#[derive(Clone, Debug, PartialEq)]
+struct ServidorGuardado {
+    nombre: String,
+    host: String,
+    puerto: u16,
+}
+
+fn servers_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("servers.txt"))
+}
+
+/// Lee `servers.txt`: una linea `nombre|host|puerto` por servidor. Las lineas
+/// rotas se saltan y los destinos repetidos se quedan una sola vez.
+fn parse_servers(txt: &str) -> Vec<ServidorGuardado> {
+    let mut out: Vec<ServidorGuardado> = Vec::new();
+    for linea in txt.lines() {
+        let mut it = linea.splitn(3, '|');
+        let (Some(nombre), Some(host), Some(puerto)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        let Ok(d) = parse_destino(host, puerto) else {
+            continue;
+        };
+        if out
+            .iter()
+            .any(|s| s.host.eq_ignore_ascii_case(&d.host) && s.puerto == d.puerto)
+        {
+            continue;
+        }
+        let nombre = limpiar_valor_config(nombre);
+        let nombre = if nombre.is_empty() {
+            d.direccion()
+        } else {
+            nombre
+        };
+        out.push(ServidorGuardado {
+            nombre,
+            host: d.host,
+            puerto: d.puerto,
+        });
+    }
+    out
+}
+
+fn servers_a_texto(srvs: &[ServidorGuardado]) -> String {
+    let mut out = String::new();
+    for s in srvs {
+        let nombre: String = s
+            .nombre
+            .chars()
+            .map(|c| {
+                if c == '|' || c == '\n' || c == '\r' {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        out.push_str(format!("{}|{}|{}\n", nombre.trim(), s.host, s.puerto).as_str());
+    }
+    out
+}
+
+fn cargar_servers() -> Vec<ServidorGuardado> {
+    servers_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| parse_servers(&t))
+        .unwrap_or_default()
+}
+
+fn guardar_servers(srvs: &[ServidorGuardado]) {
+    let Some(p) = servers_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let texto = servers_a_texto(srvs);
+    let previo = std::fs::read_to_string(&p).unwrap_or_default();
+    if texto != previo {
+        escribir_atomico(&p, &texto);
+    }
+}
+
+/// IP local de este PC para que otros entren como anfitrion. La conexion UDP
+/// no manda paquetes: solo pregunta al sistema que interfaz usaria.
+fn ip_local() -> String {
+    let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+        return "127.0.0.1".to_string();
+    };
+    for destino in ["8.8.8.8:80", "192.168.1.1:80", "10.0.0.1:80"] {
+        if sock.connect(destino).is_ok() {
+            if let Ok(a) = sock.local_addr() {
+                if !a.ip().is_loopback() && !a.ip().is_unspecified() {
+                    return a.ip().to_string();
+                }
+            }
+        }
+    }
+    "127.0.0.1".to_string()
 }
 
 /// Language, the chosen build and the chosen instance share one tiny file, so
@@ -5049,7 +5314,7 @@ fn run_with(opts: &Options, inst: Option<&Instance>) -> R<()> {
 // ---------------------------------------------------------------- arguments
 
 fn options() -> R<Options> {
-    let (red_modo, red_ip, nombre) = saved_red();
+    let (red_modo, red_ip, red_puerto, nombre) = saved_red();
     let mut opts = Options {
         dir_minecraft: minecraft_dir()?,
         atlas: None,
@@ -5061,6 +5326,7 @@ fn options() -> R<Options> {
         console: false,
         red_modo,
         red_ip,
+        red_puerto,
         nombre,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -8416,7 +8682,14 @@ mod ui {
         /// Configuracion visible de servidor (pestana Servidor).
         red_modo: String,
         red_ip: String,
+        red_puerto: String,
         red_nombre: String,
+        /// Servidores guardados (servers.txt), borrador y aviso del ultimo guardado.
+        servidores: Vec<ServidorGuardado>,
+        srv_nombre: String,
+        srv_msg: Option<(String, bool)>,
+        /// IP local del PC para enseñarla al crear servidor.
+        ip_local: String,
         /// Clics seguidos en el logo, para la ruta secreta.
         logo_clics: u8,
         /// Momento del último clic que contó para abrir el panel.
@@ -8518,6 +8791,7 @@ mod ui {
             let (egg_clics, egg_pista, egg_ultima) = cargar_egg();
             let red_modo_inicial = red_modo_valido(&opts.red_modo);
             let red_ip_inicial = limpiar_valor_config(&opts.red_ip);
+            let red_puerto_inicial = limpiar_valor_config(&opts.red_puerto);
             let red_nombre_inicial = limpiar_valor_config(&opts.nombre);
             let show = match which.as_str() {
                 "how" | "instalar" => Some(t.how_text),
@@ -8713,7 +8987,12 @@ mod ui {
                 show_multi: which == "multi",
                 red_modo: red_modo_inicial,
                 red_ip: red_ip_inicial,
+                red_puerto: red_puerto_inicial,
                 red_nombre: red_nombre_inicial,
+                servidores: cargar_servers(),
+                srv_nombre: String::new(),
+                srv_msg: None,
+                ip_local: ip_local(),
                 logo_clics: 0,
                 logo_ultimo: None,
                 egg_clics,
@@ -10436,6 +10715,7 @@ mod ui {
             // guardado al arrancar (que ya coincide, salvo el perfil cargado).
             opts.red_modo = red_modo_valido(&self.red_modo);
             opts.red_ip = limpiar_valor_config(&self.red_ip);
+            opts.red_puerto = limpiar_valor_config(&self.red_puerto);
             let nombre = limpiar_valor_config(&self.red_nombre);
             opts.nombre = if nombre.is_empty() {
                 self.profile
@@ -11459,7 +11739,9 @@ mod ui {
         }
 
         /// Pestana Servidor: modo de juego (un jugador / crear / unirse),
-        /// nombre e IP. Se guarda en config.txt y se pasa al juego al pulsar Play.
+        /// nombre, IP o host y puerto. Se guarda en config.txt, los servidores
+        /// en servers.txt, y al pulsar Play el juego lo recibe sin que el
+        /// jugador tenga que tocar variables de entorno.
         fn server_tab(&mut self, ui: &mut egui::Ui) {
             let t = server_texts(self.lang);
             ui.label(RichText::new(t.intro).size(12.5).color(SOFT));
@@ -11519,28 +11801,171 @@ mod ui {
                 ui.add_space(8.0);
             }
 
+            if self.red_modo == "host" {
+                card(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(t.host_ip).size(10.0).color(MUTED).strong());
+                    ui.add_space(4.0);
+                    let addr = format!("{}:{}", self.ip_local, PUERTO_RED);
+                    ui.label(RichText::new(&addr).size(15.0).strong().color(TEXT));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(t.host_note.replace("{addr}", &addr))
+                            .size(10.5)
+                            .color(MUTED),
+                    );
+                });
+                ui.add_space(8.0);
+            }
+
             if self.red_modo == "join" {
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(t.ip_label).size(10.0).color(MUTED).strong());
-                    ui.add_space(4.0);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.red_ip)
-                            .char_limit(64)
-                            .hint_text(t.ip_hint)
-                            .desired_width(320.0),
-                    );
-                    if resp.changed() {
-                        cambio = true;
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(t.ip_label).size(10.0).color(MUTED).strong());
+                            ui.add_space(4.0);
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.red_ip)
+                                    .char_limit(64)
+                                    .hint_text(t.ip_hint)
+                                    .desired_width(300.0),
+                            );
+                            if resp.changed() {
+                                cambio = true;
+                            }
+                        });
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(t.port_label).size(10.0).color(MUTED).strong());
+                            ui.add_space(4.0);
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.red_puerto)
+                                    .char_limit(5)
+                                    .hint_text(t.port_hint)
+                                    .desired_width(70.0),
+                            );
+                            if resp.changed() {
+                                cambio = true;
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.srv_nombre)
+                                .char_limit(28)
+                                .hint_text(t.name_label)
+                                .desired_width(190.0),
+                        );
+                        ui.add_space(6.0);
+                        if plain_button(ui, t.save, 200.0, true).clicked() {
+                            match parse_destino(&self.red_ip, &self.red_puerto) {
+                                Ok(d) => {
+                                    let nombre = limpiar_valor_config(&self.srv_nombre);
+                                    let nombre = if nombre.is_empty() {
+                                        d.direccion()
+                                    } else {
+                                        nombre
+                                    };
+                                    self.servidores.retain(|s| {
+                                        !(s.host.eq_ignore_ascii_case(&d.host)
+                                            && s.puerto == d.puerto)
+                                    });
+                                    self.servidores.insert(
+                                        0,
+                                        ServidorGuardado {
+                                            nombre,
+                                            host: d.host.clone(),
+                                            puerto: d.puerto,
+                                        },
+                                    );
+                                    self.servidores.truncate(40);
+                                    guardar_servers(&self.servidores);
+                                    self.red_ip = d.host;
+                                    self.red_puerto = d.puerto.to_string();
+                                    self.srv_nombre.clear();
+                                    self.srv_msg = Some((t.saved_ok.to_string(), false));
+                                    cambio = true;
+                                }
+                                Err(e) => {
+                                    let texto = if e == "puerto" {
+                                        t.bad_port
+                                    } else {
+                                        t.bad_host
+                                    };
+                                    self.srv_msg = Some((texto.to_string(), true));
+                                }
+                            }
+                        }
+                    });
+                    if let Some((msg, mal)) = &self.srv_msg {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(msg)
+                                .size(10.5)
+                                .color(if *mal { AMBER } else { MUTED }),
+                        );
                     }
                 });
+                ui.add_space(10.0);
+
+                ui.label(RichText::new(t.saved_title).size(10.0).color(MUTED).strong());
+                ui.add_space(4.0);
+                if self.servidores.is_empty() {
+                    ui.label(RichText::new(t.saved_empty).size(11.0).color(MUTED));
+                } else {
+                    let mut usar: Option<usize> = None;
+                    let mut borrar: Option<usize> = None;
+                    for (i, srv) in self.servidores.iter().enumerate() {
+                        card(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(&srv.nombre).size(12.5).strong().color(TEXT),
+                                    );
+                                    let addr = format!("{}:{}", srv.host, srv.puerto);
+                                    ui.label(RichText::new(addr).size(10.5).color(MUTED));
+                                });
+                                if plain_button(ui, t.use_server, 90.0, true).clicked() {
+                                    usar = Some(i);
+                                }
+                                if plain_button(ui, t.delete, 100.0, false).clicked() {
+                                    borrar = Some(i);
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+                    if let Some(i) = usar {
+                        if let Some(srv) = self.servidores.get(i) {
+                            self.red_modo = "join".to_string();
+                            self.red_ip = srv.host.clone();
+                            self.red_puerto = srv.puerto.to_string();
+                            self.srv_msg = None;
+                            guardar_red(
+                                &self.red_modo,
+                                &self.red_ip,
+                                &self.red_puerto,
+                                &self.red_nombre,
+                            );
+                        }
+                    }
+                    if let Some(i) = borrar {
+                        if i < self.servidores.len() {
+                            self.servidores.remove(i);
+                            guardar_servers(&self.servidores);
+                        }
+                    }
+                }
                 ui.add_space(8.0);
             }
 
             ui.label(RichText::new(t.note).size(10.5).color(MUTED));
 
             if cambio {
-                guardar_red(&self.red_modo, &self.red_ip, &self.red_nombre);
+                guardar_red(&self.red_modo, &self.red_ip, &self.red_puerto, &self.red_nombre);
             }
         }
 
@@ -14458,30 +14883,97 @@ Esta versión lleva el launcher a la página de instancias.\n\n\
 
     #[test]
     fn la_config_de_red_se_lee_normaliza_y_conserva_el_resto() {
-        let previo = "lang=es\ngame=0.30-s\nred=ANFITRION\nred_ip=  192.168.1.20  \nred_nombre=Dani\nwin=800x600\n";
-        let (modo, ip, nombre) = parse_red(previo);
+        let previo = "lang=es\ngame=0.30-s\nred=ANFITRION\nred_ip=  192.168.1.20  \nred_puerto=45731\nred_nombre=Dani\nwin=800x600\n";
+        let (modo, ip, puerto, nombre) = parse_red(previo);
         assert_eq!(modo, "host");
         assert_eq!(ip, "192.168.1.20");
+        assert_eq!(puerto, "45731");
         assert_eq!(nombre, "Dani");
 
+        // Una config vieja con `red_ip=host:puerto` separa el puerto.
+        let (modo, ip, puerto, _) = parse_red("red=join\nred_ip=10.0.0.5:46000\n");
+        assert_eq!((modo.as_str(), ip.as_str(), puerto.as_str()), ("join", "10.0.0.5", "46000"));
+
         // Valores raros se normalizan a un jugador; el resto de claves intacto.
-        let nuevo = red_a_texto(previo, "cliente", "10.0.0.5\r\n", "  Ana\t");
+        let nuevo = red_a_texto(previo, "cliente", "10.0.0.5\r\n", "5000", "  Ana\t");
         assert!(nuevo.contains("lang=es\n"));
         assert!(nuevo.contains("game=0.30-s\n"));
         assert!(nuevo.contains("win=800x600\n"));
         assert_eq!(nuevo.matches("red=").count(), 1);
         assert!(nuevo.contains("red=join\n"));
         assert!(nuevo.contains("red_ip=10.0.0.5\n"));
+        assert!(nuevo.contains("red_puerto=5000\n"));
         assert!(nuevo.contains("red_nombre=Ana\n"));
-        let (modo, ip, nombre) = parse_red(&nuevo);
-        assert_eq!((modo.as_str(), ip.as_str(), nombre.as_str()), ("join", "10.0.0.5", "Ana"));
+        let (modo, ip, puerto, nombre) = parse_red(&nuevo);
+        assert_eq!(
+            (modo.as_str(), ip.as_str(), puerto.as_str(), nombre.as_str()),
+            ("join", "10.0.0.5", "5000", "Ana")
+        );
+
+        // Sin puerto escrito se guarda el del juego.
+        let juego = red_a_texto("", "join", "mi-servidor.net", "", "");
+        assert!(juego.contains("red_ip=mi-servidor.net\n"));
+        assert!(juego.contains("red_puerto=45731\n"));
 
         // Un modo desconocido y campos vacios quedan limpios.
-        let solo = red_a_texto(&nuevo, "otro", "  ", "");
+        let solo = red_a_texto(&nuevo, "otro", "  ", "", "");
         assert!(solo.contains("red=\n"));
         assert!(solo.contains("red_ip=\n"));
+        assert!(solo.contains("red_puerto=\n"));
         assert!(solo.contains("red_nombre=\n"));
-        let (modo, ip, nombre) = parse_red(&solo);
-        assert!(modo.is_empty() && ip.is_empty() && nombre.is_empty());
+        let (modo, ip, puerto, nombre) = parse_red(&solo);
+        assert!(modo.is_empty() && ip.is_empty() && puerto.is_empty() && nombre.is_empty());
+    }
+
+    #[test]
+    fn el_destino_admite_host_puerto_y_puerto_suelto() {
+        let d = parse_destino("192.168.1.20", "5000").unwrap();
+        assert_eq!((d.host.as_str(), d.puerto), ("192.168.1.20", 5000));
+        assert_eq!(d.direccion(), "192.168.1.20:5000");
+        // Puerto vacio: se usa el del juego.
+        let d = parse_destino("mi-servidor.net", "").unwrap();
+        assert_eq!((d.host.as_str(), d.puerto), ("mi-servidor.net", PUERTO_RED));
+        // `host:puerto` escrito en el campo de la IP.
+        let d = parse_destino("10.0.0.7:46000", "  ").unwrap();
+        assert_eq!((d.host.as_str(), d.puerto), ("10.0.0.7", 46000));
+        assert_eq!(parse_destino("", "45731"), Err("host"));
+        assert_eq!(parse_destino("mal host", "45731"), Err("host"));
+        assert_eq!(parse_destino("10.0.0.7", "0"), Err("puerto"));
+        assert_eq!(parse_destino("10.0.0.7", "70000"), Err("puerto"));
+        assert_eq!(parse_destino("10.0.0.7", "abc"), Err("puerto"));
+    }
+
+    #[test]
+    fn los_servidores_guardados_se_escriben_y_se_leen() {
+        let lista = vec![
+            ServidorGuardado {
+                nombre: "Casa de Dani".to_string(),
+                host: "192.168.1.20".to_string(),
+                puerto: 45731,
+            },
+            ServidorGuardado {
+                nombre: "Online|mal".to_string(),
+                host: "mi-servidor.net".to_string(),
+                puerto: 46000,
+            },
+        ];
+        let texto = servers_a_texto(&lista);
+        assert_eq!(
+            texto,
+            "Casa de Dani|192.168.1.20|45731\nOnline mal|mi-servidor.net|46000\n"
+        );
+        let leidos = parse_servers(&texto);
+        assert_eq!(leidos.len(), 2);
+        assert_eq!(leidos[0], lista[0]);
+        assert_eq!(leidos[1].nombre, "Online mal");
+        assert_eq!((leidos[1].host.as_str(), leidos[1].puerto), ("mi-servidor.net", 46000));
+
+        // Lineas rotas se saltan; repetidos se quedan una vez; sin nombre usa la direccion.
+        let raro = "rota\n|192.168.1.9|45731\n\n|mal host|45731\nRepetido|192.168.1.20|45731\nOtra|192.168.1.20|45731\n";
+        let leidos = parse_servers(raro);
+        assert_eq!(leidos.len(), 2);
+        assert_eq!(leidos[0].nombre, "192.168.1.9:45731");
+        assert_eq!(leidos[1].nombre, "Repetido");
+        assert!(parse_servers("").is_empty());
     }
 }

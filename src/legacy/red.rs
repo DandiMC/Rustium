@@ -348,6 +348,10 @@ impl Sesion {
                                         e.pieles.insert(par.id, rgba.clone());
                                     }
                                 }
+                                remsg(format!(
+                                    "anfitrion: piel de {} = {} bytes",
+                                    par.id, tam
+                                ));
                                 difundir_piel(&pares, par.id, &rgba);
                                 let _ = tx.send(Evento::Piel { id: par.id, rgba });
                                 continue;
@@ -1136,20 +1140,26 @@ pub fn comprimir(bloques: &[u8]) -> Vec<u8> {
 }
 
 /// Direccion pedida a mano (`RD_RED_IP=192.168.1.40` o `ip:puerto`).
+/// Direccion pedida a mano (`RD_RED_IP=192.168.1.40`, `ip:puerto` o
+/// `host:puerto`).
 pub fn direccion_manual() -> Option<SocketAddr> {
+    use std::net::ToSocketAddrs;
     let v = std::env::var("RD_RED_IP").ok()?;
     let v = v.trim();
     if v.is_empty() {
         return None;
     }
-    if let Ok(d) = v.parse::<SocketAddr>() {
-        return Some(d);
+    // `ip:puerto` o `host:puerto`: el puerto va escrito y se resuelve tal cual.
+    if let Ok(mut it) = v.to_socket_addrs() {
+        if let Some(d) = it.next() {
+            return Some(d);
+        }
     }
+    // IP suelta: el puerto del juego.
     if let Ok(ip) = v.parse::<IpAddr>() {
         return Some(SocketAddr::new(ip, PUERTO));
     }
-    // `host:puerto`: se resuelve con el DNS del sistema.
-    use std::net::ToSocketAddrs;
+    // `host` sin puerto: se resuelve con el DNS del sistema y el puerto del juego.
     (v, PUERTO).to_socket_addrs().ok()?.next()
 }
 

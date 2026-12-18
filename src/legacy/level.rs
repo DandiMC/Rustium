@@ -12,6 +12,7 @@ use super::noisemap;
 use super::perlin;
 use super::tiles;
 use crate::world::BlockBox;
+use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
@@ -63,9 +64,14 @@ pub struct Nivel {
     // cambios que hace el tick (crecimiento de hierba, arbustos).
     pub dirty: Vec<(i32, i32)>,
     // Bloques de agua/lava pendientes de extenderse. Solo se llena cuando el
-    // jugador coloca un liquido, no con el oceano generado, para que el mundo
-    // no se inunde entero nada mas empezar.
+    // jugador coloca un liquido o cuando un cambio de bloque despierta a un
+    // vecino liquido (como Level.updateNeighborsAt del jar). No se llena con
+    // el oceano generado, para que el mundo no se inunde entero nada mas
+    // empezar.
     pub liquidos: Vec<(i32, i32, i32)>,
+    /// Indice de deduplicacion de `liquidos` para no encolar la misma celda
+    /// mil veces por tick.
+    pub liquidos_vistos: HashSet<(i32, i32, i32)>,
     /// 0.0.15a: la lava espera un tick de cada dos antes de extenderse.
     pub lava_lenta: bool,
     /// 0.0.22a_05 bajo la lava a un tick de cada tres. Las builds anteriores
@@ -103,6 +109,7 @@ impl Nivel {
             unprocessed: 0,
             dirty: Vec::new(),
             liquidos: Vec::new(),
+            liquidos_vistos: HashSet::new(),
             lava_lenta: false,
             lava_cada: 2,
             plantas_no_decauen: false,
@@ -159,6 +166,7 @@ impl Nivel {
         // devuelve true fuera del mundo): el jugador ya no se cae por el borde.
         n.muro_invisible = true;
         n.liquidos.clear();
+        n.liquidos_vistos.clear();
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
         n
@@ -231,6 +239,7 @@ impl Nivel {
         n.plantas_no_decauen = true;
         super::gen025::generar(&mut n, seed);
         n.liquidos.clear();
+        n.liquidos_vistos.clear();
         n.muro_invisible = true;
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
@@ -258,6 +267,7 @@ impl Nivel {
         n.plantas_no_decauen = true;
         super::gen025::generar(&mut n, seed);
         n.liquidos.clear();
+        n.liquidos_vistos.clear();
         n.muro_invisible = true;
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
@@ -283,6 +293,7 @@ impl Nivel {
         }
         n.muro_invisible = true;
         n.liquidos.clear();
+        n.liquidos_vistos.clear();
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
         n
@@ -295,6 +306,7 @@ impl Nivel {
         n.lava_lenta = lava_lenta;
         n.generar_clasico_014_con(seed, copa, grava_sumergida);
         n.liquidos.clear();
+        n.liquidos_vistos.clear();
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
         n
@@ -311,6 +323,7 @@ impl Nivel {
         }
         n.muro_invisible = true;
         n.liquidos.clear();
+        n.liquidos_vistos.clear();
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
         n
@@ -327,6 +340,7 @@ impl Nivel {
         // El oceano y los lagos generados son estaticos; solo los liquidos que
         // coloca el jugador entran en la cola de flujo.
         n.liquidos.clear();
+        n.liquidos_vistos.clear();
         n.calc_light(0, 0, n.ancho, n.alto);
         n.volcar_si_toca();
         n
@@ -1001,6 +1015,15 @@ impl Nivel {
         self.blocks[self.idx(x as usize, y as usize, z as usize)]
     }
 
+    fn encolar_liquido(&mut self, x: i32, y: i32, z: i32) {
+        if self.liquidos.len() >= 8192 {
+            return;
+        }
+        if self.liquidos_vistos.insert((x, y, z)) {
+            self.liquidos.push((x, y, z));
+        }
+    }
+
     pub fn set(&mut self, x: i32, y: i32, z: i32, id: u8) -> bool {
         if x < 0
             || y < 0
@@ -1018,8 +1041,24 @@ impl Nivel {
         let antes = self.blocks[i];
         self.blocks[i] = id;
         self.dirty.push((x, y));
-        if tiles::es_liquido(id) && self.liquidos.len() < 8192 {
-            self.liquidos.push((x, y, z));
+        if tiles::es_liquido(id) {
+            self.encolar_liquido(x, y, z);
+        }
+        if antes != id {
+            // Level.setTile -> updateNeighborsAt: al abrir un hueco o cambiar
+            // un bloque, los liquidos vecinos se despiertan y vuelven a fluir.
+            for (dx, dy, dz) in [
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
+            ] {
+                if tiles::es_liquido(self.get(x + dx, y + dy, z + dz)) {
+                    self.encolar_liquido(x + dx, y + dy, z + dz);
+                }
+            }
         }
         // g.b del jar: si el liquido recien puesto toca el contrario, el que
         // se acaba de poner se convierte en piedra (no el vecino).
@@ -1351,12 +1390,18 @@ impl Nivel {
             hechos += 1;
         }
         if i > 0 {
-            self.liquidos.drain(0..i.min(self.liquidos.len()));
+            let n = i.min(self.liquidos.len());
+            for clave in self.liquidos.drain(0..n) {
+                self.liquidos_vistos.remove(&clave);
+            }
         }
-        self.liquidos.extend(diferidos);
+        for pos in diferidos {
+            self.encolar_liquido(pos.0, pos.1, pos.2);
+        }
         // Si el jugador vacia un oceano entero, no dejamos una cola sin fin.
         if self.liquidos.len() > 8192 {
             self.liquidos.truncate(8192);
+            self.liquidos_vistos = self.liquidos.iter().copied().collect();
         }
     }
 }
@@ -1579,6 +1624,27 @@ mod tests_012 {
             .filter(|(x, y)| n.get(*x, *y, 11) == tiles::AGUA)
             .count();
         assert!(agua >= 2, "el agua no se extendio: {agua}");
+    }
+
+    #[test]
+    fn el_agua_vecina_se_despierta_al_romper_un_bloque() {
+        let mut n = Nivel::nuevo_vacio(1, WIDTH, HEIGHT, DEPTH);
+        for x in 8..14 {
+            for y in 8..14 {
+                n.set(x, y, 10, tiles::PIEDRA);
+            }
+        }
+        n.set(11, 10, 11, tiles::AGUA);
+        n.set(12, 10, 11, tiles::PIEDRA);
+        n.liquidos.clear();
+        n.liquidos_vistos.clear();
+        // Romper la pared de al lado debe encolar el agua y hacerla entrar.
+        n.set(12, 10, 11, tiles::AIRE);
+        assert!(!n.liquidos.is_empty(), "romper al lado no despierta el agua");
+        for _ in 0..4 {
+            n.fluir_liquidos(8);
+        }
+        assert_eq!(n.get(12, 10, 11), tiles::AGUA);
     }
 
     #[test]

@@ -830,6 +830,13 @@ impl Launcher {
                 std::env::remove_var("RD_RED_IP");
             }
         }
+        // La skin activa de la carpeta `skins` de la app viaja al juego igual
+        // que en escritorio. Sin skin guardada se limpia RD_SKIN para que el
+        // motor use la textura determinista por id.
+        match ruta_skin_propia() {
+            Some(ruta) => std::env::set_var("RD_SKIN", ruta),
+            None => std::env::remove_var("RD_SKIN"),
+        }
         let app = crate::legacy::Juego::preparar(build.id);
         self.estado = Estado::Juego(Box::new(app));
         if let Estado::Juego(app) = &mut self.estado {
@@ -2659,6 +2666,109 @@ fn leer_clave(clave: &str) -> Option<String> {
         .find_map(|l| l.strip_prefix(&prefijo).map(|v| v.trim().to_string()))
 }
 
+/// Campo de texto de un JSON plano como `skins.json` (`"active": "x.png"`).
+fn skin_json_field(text: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\"");
+    let i = text.find(&pat)?;
+    let rest = &text[i + pat.len()..];
+    let rest = &rest[rest.find(':')? + 1..];
+    let rest = rest.trim_start();
+    if rest.starts_with("null") {
+        return None;
+    }
+    let rest = &rest[rest.find('"')? + 1..];
+    let mut out = String::new();
+    let mut esc = false;
+    for c in rest.chars() {
+        if esc {
+            out.push(match c {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                c => c,
+            });
+            esc = false;
+        } else if c == '\\' {
+            esc = true;
+        } else if c == '"' {
+            return Some(out);
+        } else {
+            out.push(c);
+        }
+    }
+    None
+}
+
+/// PNG de una skin dentro de `dir`. Solo se acepta un nombre de archivo sin
+/// separadores para que una entrada rara de `skins.json` no salga de la carpeta.
+fn skin_png_en(dir: &std::path::Path, nombre: &str) -> Option<PathBuf> {
+    let nombre = nombre.trim();
+    let ruta = std::path::Path::new(nombre);
+    if nombre.is_empty()
+        || ruta.components().count() != 1
+        || ruta.file_name().and_then(|s| s.to_str()) != Some(nombre)
+    {
+        return None;
+    }
+    let p = dir.join(nombre);
+    (p.is_file()
+        && p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("png"))
+            .unwrap_or(false))
+    .then_some(p)
+}
+
+/// Busca la skin activa en la carpeta `skins` de la app movil: primero
+/// `skins.json` (`active`, o la primera entrada valida), despues el primer PNG
+/// por orden alfabetico. Devuelve `None` si no hay ninguna.
+fn skin_activa_en_carpeta(dir: &std::path::Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    if let Ok(texto) = std::fs::read_to_string(dir.join("skins.json")) {
+        if let Some(activo) = skin_json_field(&texto, "active") {
+            if let Some(p) = skin_png_en(dir, &activo) {
+                return Some(p);
+            }
+        }
+        for linea in texto.lines() {
+            if !linea.contains("\"file\"") {
+                continue;
+            }
+            if let Some(archivo) = skin_json_field(linea, "file") {
+                if let Some(p) = skin_png_en(dir, &archivo) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    let mut pngs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("png"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    pngs.sort();
+    pngs.into_iter().next()
+}
+
+/// Ruta de la skin propia del telefono. Sin `RD_ANDROID_FILES` (pruebas de
+/// escritorio) se respeta un `RD_SKIN` explicito si apunta a un PNG real.
+fn ruta_skin_propia() -> Option<PathBuf> {
+    if let Ok(files) = std::env::var("RD_ANDROID_FILES") {
+        return skin_activa_en_carpeta(&PathBuf::from(files).join("skins"));
+    }
+    std::env::var_os("RD_SKIN")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+}
+
 /// Degradado del fondo y un halo magenta, como la ventana del PC.
 fn fondo(ctx: &egui::Context) {
     let rect = ctx.screen_rect();
@@ -3083,5 +3193,58 @@ mod tests {
         assert!(coincide("c0.0.23a", "23A"));
         assert!(coincide("0.25_SURVIVAL_TEST", "survival"));
         assert!(!coincide("c0.0.23a", "rd-"));
+    }
+
+    fn carpeta_temporal(nombre: &str) -> PathBuf {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rustium-skin-{nombre}-{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn la_skin_activa_sale_de_skins_json_y_cae_al_png() {
+        let dir = carpeta_temporal("activa");
+        std::fs::write(dir.join("primera.png"), b"png").unwrap();
+        std::fs::write(dir.join("elegida.png"), b"png").unwrap();
+        std::fs::write(
+            dir.join("skins.json"),
+            "{\n  \"active\": \"elegida.png\",\n  \"skins\": [\n    {\"name\": \"Otra\", \"file\": \"primera.png\", \"model\": \"classic\"}\n  ]\n}\n",
+        )
+        .unwrap();
+        assert_eq!(skin_activa_en_carpeta(&dir), Some(dir.join("elegida.png")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skin_sin_activo_usa_la_primera_listada_o_el_png() {
+        let dir = carpeta_temporal("respaldo");
+        std::fs::write(dir.join("b.png"), b"png").unwrap();
+        std::fs::write(
+            dir.join("skins.json"),
+            "{\n  \"active\": \"no-existe.png\",\n  \"skins\": [\n    {\"name\": \"B\", \"file\": \"b.png\", \"model\": \"classic\"}\n  ]\n}\n",
+        )
+        .unwrap();
+        assert_eq!(skin_activa_en_carpeta(&dir), Some(dir.join("b.png")));
+        std::fs::remove_file(dir.join("skins.json")).unwrap();
+        std::fs::write(dir.join("a.png"), b"png").unwrap();
+        assert_eq!(skin_activa_en_carpeta(&dir), Some(dir.join("a.png")));
+        std::fs::write(
+            dir.join("skins.json"),
+            "{\n  \"active\": \"../b.png\",\n  \"skins\": []\n}\n",
+        )
+        .unwrap();
+        assert_eq!(skin_activa_en_carpeta(&dir), Some(dir.join("a.png")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sin_carpeta_de_skins_no_hay_skin_propia() {
+        let dir = carpeta_temporal("vacia");
+        assert_eq!(skin_activa_en_carpeta(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

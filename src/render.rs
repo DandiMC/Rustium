@@ -3112,6 +3112,201 @@ pub struct NombreHud {
     pub amarillo: bool,
 }
 
+fn hsv_a_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let h6 = (h.fract() + 1.0).fract() * 6.0;
+    let i = h6.floor() as i32;
+    let f = h6 - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    match i % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    }
+}
+
+/// Estado del TextureFX de agua de 0.24-0.30-s
+/// (com.mojang.minecraft.b.a.b, tile de agua `a.l.ab`): los cuatro campos
+/// `d/e/f/g` de 256 floats (rejilla 16x16), el contador `h` y los 1024 bytes
+/// RGBA que se suben al tile del atlas.
+struct TexturaAguaFx {
+    d: [f32; 256],
+    f: [f32; 256],
+    g: [f32; 256],
+    rgba: [u8; 1024],
+    h: u32,
+    semilla: u32,
+}
+
+impl TexturaAguaFx {
+    fn new() -> Self {
+        let mut fx = Self {
+            d: [0.0; 256],
+            f: [0.0; 256],
+            g: [0.0; 256],
+            rgba: [0; 1024],
+            h: 0,
+            semilla: 0x9E37_79B9,
+        };
+        // TextureManager.a(TextureFX) llama a a() una vez al registrarlo.
+        fx.paso();
+        fx
+    }
+
+    fn azar(&mut self) -> f32 {
+        let mut x = self.semilla;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.semilla = x;
+        (x as f64 / 4_294_967_296.0) as f32
+    }
+
+    /// b.a.b.a(): tres muestras horizontales por celda (suma/3.3 + f*0.8),
+    /// `f += g*0.05`, `g -= 0.1` y reinicio aleatorio de `g` con p=0.05.
+    fn paso(&mut self) {
+        self.h = self.h.wrapping_add(1);
+        let mut nuevo = [0.0f32; 256];
+        for i in 0..16usize {
+            for j in 0..16usize {
+                let mut suma = 0.0f32;
+                for k in (i as i32 - 1)..=(i as i32 + 1) {
+                    let ix = ((k & 15) + (((j as i32) & 15) << 4)) as usize;
+                    suma += self.d[ix];
+                }
+                let idx = i + (j << 4);
+                nuevo[idx] = suma / 3.3 + self.f[idx] * 0.8;
+            }
+        }
+        for i in 0..16usize {
+            for j in 0..16usize {
+                let idx = i + (j << 4);
+                self.f[idx] += self.g[idx] * 0.05;
+                if self.f[idx] < 0.0 {
+                    self.f[idx] = 0.0;
+                }
+                self.g[idx] -= 0.1;
+                if self.azar() < 0.05 {
+                    self.g[idx] = 0.5;
+                }
+            }
+        }
+        self.d = nuevo;
+        for n in 0..256 {
+            let mut a = self.d[n];
+            if a > 1.0 {
+                a = 1.0;
+            }
+            if a < 0.0 {
+                a = 0.0;
+            }
+            let sq = a * a;
+            let r = (32.0 + sq * 32.0) as i32;
+            let g = (50.0 + sq * 64.0) as i32;
+            let b = 255;
+            let alfa = (146.0 + sq * 50.0) as i32;
+            let o = n * 4;
+            self.rgba[o] = r as u8;
+            self.rgba[o + 1] = g as u8;
+            self.rgba[o + 2] = b as u8;
+            self.rgba[o + 3] = alfa as u8;
+        }
+    }
+}
+
+/// Estado del TextureFX de lava de 0.24-0.30-s
+/// (com.mojang.minecraft.b.a.a, tile de lava `a.n.ab`): rejilla 3x3 con
+/// desplazamiento senoidal y colores naranjas (r=155+100a, g=255a^2,
+/// b=128a^4, alfa 255).
+struct TexturaLavaFx {
+    d: [f32; 256],
+    f: [f32; 256],
+    g: [f32; 256],
+    rgba: [u8; 1024],
+    semilla: u32,
+}
+
+impl TexturaLavaFx {
+    fn new() -> Self {
+        let mut fx = Self {
+            d: [0.0; 256],
+            f: [0.0; 256],
+            g: [0.0; 256],
+            rgba: [0; 1024],
+            semilla: 0x85EB_CA6B,
+        };
+        fx.paso();
+        fx
+    }
+
+    fn azar(&mut self) -> f32 {
+        let mut x = self.semilla;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.semilla = x;
+        (x as f64 / 4_294_967_296.0) as f32
+    }
+
+    /// b.a.a.a(): rejilla 3x3 con offsets de seno, `f += g*0.01`,
+    /// `g -= 0.06` y reinicio aleatorio de `g` con p=0.005.
+    fn paso(&mut self) {
+        let mut nuevo = [0.0f32; 256];
+        let tau = std::f32::consts::TAU;
+        for i in 0..16usize {
+            for j in 0..16usize {
+                let off4 = ((j as f32 * tau / 16.0).sin() * 1.2) as i32;
+                let off5 = ((i as f32 * tau / 16.0).sin() * 1.2) as i32;
+                let mut suma = 0.0f32;
+                for k in (i as i32 - 1)..=(i as i32 + 1) {
+                    for l in (j as i32 - 1)..=(j as i32 + 1) {
+                        let ix = (((k + off4) & 15) + (((l + off5) & 15) << 4)) as usize;
+                        suma += self.d[ix];
+                    }
+                }
+                let idx = i + (j << 4);
+                let mezcla = (self.f[(i & 15) + ((j & 15) << 4)]
+                    + self.f[((i + 1) & 15) + ((j & 15) << 4)]
+                    + self.f[((i + 1) & 15) + (((j + 1) & 15) << 4)]
+                    + self.f[(i & 15) + (((j + 1) & 15) << 4)])
+                    / 4.0
+                    * 0.8;
+                nuevo[idx] = suma / 10.0 + mezcla;
+                self.f[idx] += self.g[idx] * 0.01;
+                if self.f[idx] < 0.0 {
+                    self.f[idx] = 0.0;
+                }
+                self.g[idx] -= 0.06;
+                if self.azar() < 0.005 {
+                    self.g[idx] = 1.5;
+                }
+            }
+        }
+        self.d = nuevo;
+        for n in 0..256 {
+            let mut a = self.d[n] * 2.0;
+            if a > 1.0 {
+                a = 1.0;
+            }
+            if a < 0.0 {
+                a = 0.0;
+            }
+            let r = (a * 100.0 + 155.0) as i32;
+            let g = (a * a * 255.0) as i32;
+            let b = (a * a * a * a * 128.0) as i32;
+            let o = n * 4;
+            self.rgba[o] = r as u8;
+            self.rgba[o + 1] = g as u8;
+            self.rgba[o + 2] = b as u8;
+            self.rgba[o + 3] = 255;
+        }
+    }
+}
+
 pub struct Renderer {
     pub window: Arc<Window>,
     pub surface: wgpu::Surface<'static>,
@@ -3351,6 +3546,10 @@ pub struct Renderer {
     pub hud_tex_vbuf: wgpu::Buffer,
     pub hud_gui_n: u32,
     pub hud_icons_n: u32,
+    /// Atlas vivo: permite animar los tiles de agua y lava en 0.24-0.30-s.
+    pub atlas: wgpu::Texture,
+    agua_fx: TexturaAguaFx,
+    lava_fx: TexturaLavaFx,
     /// lastHealth del jugador: los corazones blancos de la vida perdida.
     pub hud_salud_previa: i32,
     /// invulnerableTime del jugador, que hace parpadear los corazones.
@@ -5317,6 +5516,7 @@ impl Renderer {
             text4_bind_group,
             text4_vbuf,
             text_verts4: 0,
+            atlas,
             hud_menu_lineas: Vec::new(),
             textm_uniform,
             textm_bind_group,
@@ -5410,6 +5610,8 @@ impl Renderer {
             hud_tex_vbuf,
             hud_gui_n: 0,
             hud_icons_n: 0,
+            agua_fx: TexturaAguaFx::new(),
+            lava_fx: TexturaLavaFx::new(),
             hud_salud_previa: 20,
             hud_invulnerable: 0,
             hud_tick: 0,
@@ -5780,6 +5982,45 @@ impl Renderer {
                 pass.draw(0..self.text_verts4 as u32, 0..1);
             }
         }
+    }
+
+    /// Avanza un paso los TextureFX de agua y lava y sube sus tiles al atlas
+    /// (equivalente a l.e(): FX.a() + glTexSubImage2D por frame).
+    pub fn animar_liquidos(&mut self) {
+        let agua = crate::legacy::tiles::textura(crate::legacy::tiles::AGUA, 1);
+        self.agua_fx.paso();
+        self.escribir_tile_fx(agua, &self.agua_fx.rgba);
+        let lava = crate::legacy::tiles::textura(crate::legacy::tiles::LAVA, 1);
+        self.lava_fx.paso();
+        self.escribir_tile_fx(lava, &self.lava_fx.rgba);
+    }
+
+    fn escribir_tile_fx(&self, tile: u32, px: &[u8; 1024]) {
+        let ox = (tile % 16) * 16;
+        let oy = (tile / 16) * 16;
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.atlas,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: ox,
+                    y: oy,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            px,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(16 * 4),
+                rows_per_image: Some(16),
+            },
+            wgpu::Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -9110,5 +9351,47 @@ mod tests {
                 assert!(t.1 - t.2 >= 0.0 && t.1 + t.2 <= 1080.0, "k={k}");
             }
         }
+    }
+
+    #[test]
+    fn los_texture_fx_de_agua_y_lava_animan_su_tile() {
+        // Agua (b.a.b): azules con alfa variable (146..196) y contador h.
+        let mut agua = TexturaAguaFx::new();
+        assert_eq!(agua.h, 1, "new() consume un paso");
+        let a0 = agua.rgba;
+        assert!(a0.chunks_exact(4).all(|p| p[3] >= 146 && p[2] == 255));
+        assert!(
+            a0.chunks_exact(4).all(|p| p[0] <= 64 && p[1] <= 114),
+            "el agua debe ser azul, no naranja"
+        );
+        let mut cambio_agua = false;
+        for _ in 0..10 {
+            agua.paso();
+            if agua.rgba != a0 {
+                cambio_agua = true;
+                break;
+            }
+        }
+        assert!(cambio_agua, "el agua debe cambiar por frame");
+        assert!(agua.h >= 2);
+
+        // Lava (b.a.a): naranjas opacos (r=155+100a, g=255a^2, b=128a^4).
+        let mut lava = TexturaLavaFx::new();
+        let l0 = lava.rgba;
+        assert!(l0.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(l0.chunks_exact(4).any(|p| p[0] == 155 && p[1] == 0));
+        assert!(
+            l0.chunks_exact(4).all(|p| p[0] >= 155 && p[1] >= p[2]),
+            "la lava debe ser naranja, no azul"
+        );
+        let mut cambio_lava = false;
+        for _ in 0..40 {
+            lava.paso();
+            if lava.rgba != l0 {
+                cambio_lava = true;
+                break;
+            }
+        }
+        assert!(cambio_lava, "la lava debe cambiar por frame");
     }
 }
