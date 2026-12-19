@@ -44,6 +44,9 @@ name = "android.permission.INTERNET"
 theme = "@android:style/Theme.Material.NoActionBar.Fullscreen"
 icon = "@mipmap/ic_launcher"
 label = "Rustium"
+# La app lleva classes.dex (RustiumActivity.java del selector de jar) ademas
+# de la libreria nativa. Android solo carga el dex si hasCode=true.
+has_code = true
 
 # El menu de arranque es un launcher de telefono: en vertical se lee como una
 # lista normal (ficha arriba, builds debajo). El juego, en cambio, no puede ir

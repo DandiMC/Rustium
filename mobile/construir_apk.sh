@@ -54,4 +54,14 @@ PY
 "$JAVA" -jar "$BT/lib/apksigner.jar" sign --ks "$KS" --ks-pass "pass:$KSPASS" --key-pass "pass:$KSPASS" \
     --out "$OUT" "$WORK/rustium-aligned.apk"
 "$JAVA" -jar "$BT/lib/apksigner.jar" verify "$OUT"
+
+# Android ignora classes.dex si el manifiesto sale con android:hasCode=false
+# (cargo-apk lo pone asi por defecto). Comprobar el APK final siempre.
+MANIFEST="$("$BT/aapt.exe" dump xmltree "$OUT" AndroidManifest.xml)"
+if ! printf '%s\n' "$MANIFEST" | grep -qE 'android:hasCode\(0x0101000c\)=\(type 0x12\)0xffffffff'; then
+    echo "ERROR: el AndroidManifest.xml de $OUT no tiene android:hasCode=true" >&2
+    printf '%s\n' "$MANIFEST" | grep -i hasCode >&2 || true
+    exit 1
+fi
+echo "Manifiesto OK: android:hasCode=true"
 echo "APK lista: $OUT"
