@@ -1,9 +1,9 @@
-//! Entrada de Android de Rustium.
+//! Punto de entrada de Android de Rustium.
 //!
 //! Android no ejecuta un `main()`: carga `librustium.so` y llama a
 //! `android_main` con el `AndroidApp` de la actividad. Con ese dato se arma el
-//! bucle de winit y se le pasa el mismo `app::run` que usa el juego de
-//! escritorio, asi que motor, mundo y reglas son identicos.
+//! bucle de winit y se le pasa el menu de arranque (`launcher::run`), que
+//! elige la build y despues arranca su motor en el mismo bucle.
 
 #[cfg(target_os = "android")]
 #[path = "android_main.rs"]

@@ -59,6 +59,8 @@ pub struct Nivel {
     pub random: perlin::JavaRandom,
     // acumulador de Level.tick
     pub unprocessed: i32,
+    // generador LCG de Level.tick (`this.c` del jar): c = c * 3 + 1013904223.
+    pub tick_rand: i32,
     // Columnas (x, fondo) tocadas desde la ultima reconstruccion. Level avisaba
     // a LevelRenderer por cada setTile; el port necesita lo mismo para los
     // cambios que hace el tick (crecimiento de hierba, arbustos).
@@ -68,7 +70,7 @@ pub struct Nivel {
     // vecino liquido (como Level.updateNeighborsAt del jar). No se llena con
     // el oceano generado, para que el mundo no se inunde entero nada mas
     // empezar.
-    pub liquidos: Vec<(i32, i32, i32)>,
+    pub liquidos: Vec<(i32, i32, i32, u8)>,
     /// Indice de deduplicacion de `liquidos` para no encolar la misma celda
     /// mil veces por tick.
     pub liquidos_vistos: HashSet<(i32, i32, i32)>,
@@ -107,6 +109,9 @@ impl Nivel {
             light: vec![0; ancho * alto],
             random: perlin::JavaRandom::new(seed),
             unprocessed: 0,
+            tick_rand: (seed as i32)
+                .wrapping_mul(1664525)
+                .wrapping_add(1013904223),
             dirty: Vec::new(),
             liquidos: Vec::new(),
             liquidos_vistos: HashSet::new(),
@@ -494,22 +499,33 @@ impl Nivel {
         }
     }
 
-    /// 0.0.19a: la esponja chupa el agua de un cubo de 5x5x5 y desaparece. Si
-    /// no habia agua se queda colocada hasta que el tick la seque.
+    /// 0.0.19a: Tile.c de la esponja al colocarla. Chupa el agua del cubo de
+    /// 5x5x5 (+/-2) sin tocar la esponja: la esponja se queda puesta. El jar
+    /// limpia las celdas con setTileNoNeighborChange, sin despertar vecinos.
     pub fn absorber_esponja(&mut self, x: i32, y: i32, z: i32) -> usize {
         let mut absorbidos = 0usize;
         for dx in -2..=2 {
             for dy in -2..=2 {
                 for dz in -2..=2 {
-                    if self.get(x + dx, y + dy, z + dz) == tiles::AGUA {
-                        self.set(x + dx, y + dy, z + dz, tiles::AIRE);
+                    let (ax, ay, az) = (x + dx, y + dy, z + dz);
+                    if self.get(ax, ay, az) == tiles::AGUA {
+                        if ax < 0
+                            || ay < 0
+                            || az < 0
+                            || ax as usize >= self.ancho
+                            || ay as usize >= self.alto
+                            || az as usize >= self.fondo
+                        {
+                            continue;
+                        }
+                        let i = self.idx(ax as usize, ay as usize, az as usize);
+                        self.blocks[i] = tiles::AIRE;
+                        self.dirty.push((ax, ay));
+                        self.calc_light(ax as usize, ay as usize, 1, 1);
                         absorbidos += 1;
                     }
                 }
             }
-        }
-        if absorbidos > 0 {
-            self.set(x, y, z, tiles::AIRE);
         }
         absorbidos
     }
@@ -1020,7 +1036,10 @@ impl Nivel {
             return;
         }
         if self.liquidos_vistos.insert((x, y, z)) {
-            self.liquidos.push((x, y, z));
+            // Tile.e() del jar: el agua se procesa con retardo 0 y la lava
+            // con 5 pasadas de cola (cada pasada es cada 5 ticks de nivel).
+            let retardo = if self.get(x, y, z) == tiles::LAVA { 5 } else { 0 };
+            self.liquidos.push((x, y, z, retardo));
         }
     }
 
@@ -1041,6 +1060,11 @@ impl Nivel {
         let antes = self.blocks[i];
         self.blocks[i] = id;
         self.dirty.push((x, y));
+        // Tile.c de la esponja: al colocarla absorbe el agua del cubo +/-2 y
+        // se queda puesta (el jar llama a c() dentro de setTile).
+        if id == tiles::ESPONJA && antes != tiles::ESPONJA {
+            self.absorber_esponja(x, y, z);
+        }
         if tiles::es_liquido(id) {
             self.encolar_liquido(x, y, z);
         }
@@ -1057,6 +1081,20 @@ impl Nivel {
             ] {
                 if tiles::es_liquido(self.get(x + dx, y + dy, z + dz)) {
                     self.encolar_liquido(x + dx, y + dy, z + dz);
+                }
+            }
+            // Tile.d de la esponja: al quitarla despierta todos los liquidos
+            // del cubo +/-2, no solo los seis vecinos de la cara.
+            if antes == tiles::ESPONJA {
+                for dx in -2..=2 {
+                    for dy in -2..=2 {
+                        for dz in -2..=2 {
+                            let (bx, by, bz) = (x + dx, y + dy, z + dz);
+                            if tiles::es_liquido(self.get(bx, by, bz)) {
+                                self.encolar_liquido(bx, by, bz);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1322,34 +1360,80 @@ impl crate::world::Mundo for Nivel {
 // ------------------------------------------------ tick de los tiles (Level.tick)
 
 impl Nivel {
-    // Level.tick: acumula todos los bloques del mundo y procesa un tile al azar
-    // por cada 400 acumulados (con 256x256x64 son ~10.000 por tick).
+    // Level.tick: primero la cola de liquidos (solo cada 5 ticks, con el
+    // retardo de cada entrada), despues un bloque al azar por cada 200
+    // acumulados con el LCG del jar: c = c * 3 + 1013904223.
     pub fn tick(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks % 5 == 0 {
+            self.fluir_liquidos(64);
+        }
         self.unprocessed += (self.ancho * self.alto * self.fondo) as i32;
-        let mut ticks = self.unprocessed / 400;
-        self.unprocessed -= ticks * 400;
+        let mut ticks = self.unprocessed / 200;
+        self.unprocessed -= ticks * 200;
+        // Level.tick del jar: shift y mascara de cada eje (potencias de dos).
+        let mut sh_ancho = 1i32;
+        while (1i32 << sh_ancho) < self.ancho as i32 {
+            sh_ancho += 1;
+        }
+        let mut sh_alto = 1i32;
+        while (1i32 << sh_alto) < self.alto as i32 {
+            sh_alto += 1;
+        }
+        let mask_alto = self.alto as i32 - 1;
+        let mask_ancho = self.ancho as i32 - 1;
+        let mask_fondo = self.fondo as i32 - 1;
         while ticks > 0 {
-            let x = self.random.next_int(self.ancho as i32);
-            let z = self.random.next_int(self.fondo as i32);
-            let y = self.random.next_int(self.alto as i32);
-            let id = self.get(x, y, z);
-            tiles::tick(self, id, x, y, z);
+            self.tick_rand = self.tick_rand.wrapping_mul(3).wrapping_add(1013904223);
+            let n10 = self.tick_rand >> 2;
+            let y = (n10 >> sh_ancho) & mask_alto;
+            let x = n10 & mask_ancho;
+            let z = (n10 >> (sh_ancho + sh_alto)) & mask_fondo;
+            if x >= 0
+                && y >= 0
+                && z >= 0
+                && (x as usize) < self.ancho
+                && (y as usize) < self.alto
+                && (z as usize) < self.fondo
+            {
+                let id = self.get(x, y, z);
+                tiles::tick(self, id, x, y, z);
+            }
             ticks -= 1;
         }
-        self.fluir_liquidos(64);
     }
 
-    /// Riega/expande hasta 64 bloques pendientes por tick. El agua y la lava
-    /// caen primero y, si no pueden, buscan un hueco al lado. Cuando se
-    /// encuentran, el agua convierte la lava en piedra, como en 0.0.12a.
+    /// `g` del liquido de 0.0.19a: el agua no fluye a una celda con una
+    /// esponja a menos de 2 bloques (cubo +/-2).
+    fn hay_esponja_cerca(&self, x: i32, y: i32, z: i32) -> bool {
+        for dx in -2..=2 {
+            for dy in -2..=2 {
+                for dz in -2..=2 {
+                    if self.get(x + dx, y + dy, z + dz) == tiles::ESPONJA {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Cola de liquidos de Level.tick: se procesa cada 5 ticks y solo las
+    /// entradas que ya estaban al empezar la pasada (los vecinos nuevos van a
+    /// la siguiente). El retardo de cada entrada baja una unidad por pasada:
+    /// agua 0 (una capa cada 5 ticks) y lava 5 (una capa cada 30 ticks).
+    /// `max` queda solo como tope de seguridad.
     fn fluir_liquidos(&mut self, max: usize) {
-        let mut hechos = 0usize;
-        let mut i = 0usize;
-        let mut diferidos = Vec::new();
-        while i < self.liquidos.len() && hechos < max {
-            let (x, y, z) = self.liquidos[i];
-            i += 1;
+        let n = self.liquidos.len().min(max);
+        let lote: Vec<(i32, i32, i32, u8)> = self.liquidos.drain(0..n).collect();
+        for (x, y, z, retardo) in lote {
+            self.liquidos_vistos.remove(&(x, y, z));
+            if retardo > 0 {
+                if self.liquidos.len() < 8192 && self.liquidos_vistos.insert((x, y, z)) {
+                    self.liquidos.push((x, y, z, retardo - 1));
+                }
+                continue;
+            }
             let id = self.get(x, y, z);
             if !tiles::es_liquido(id) {
                 continue;
@@ -1359,49 +1443,48 @@ impl Nivel {
                 self.convertir_liquido_en_piedra(x, y, z);
                 continue;
             }
-            // 0.0.15a: la lava se expande a la mitad de velocidad. Se guarda
-            // para el tick siguiente en vez de perder el frente de flujo.
-            if id == tiles::LAVA && self.lava_lenta && self.ticks % self.lava_cada.max(1) == 0 {
-                diferidos.push((x, y, z));
-                continue;
-            }
-            // El agua cae de golpe hasta el primer apoyo; la lava solo baja
-            // un bloque por tick. Despues el agua riega las cuatro caras
-            // laterales (g.a del jar), no una sola.
+            // Cae mientras tenga aire debajo. El agua se corta si la celda
+            // esta a menos de 2 bloques de una esponja; la lava no.
             let mut base_z = z;
-            if id == tiles::AGUA {
-                let mut zz = z - 1;
-                while zz >= 0 && self.get(x, y, zz) == tiles::AIRE {
-                    self.set(x, y, zz, tiles::AGUA);
-                    zz -= 1;
+            let mut bajo = z - 1;
+            loop {
+                if bajo < 0 || self.get(x, y, bajo) != tiles::AIRE {
+                    break;
                 }
-                base_z = zz + 1;
-            } else if self.get(x, y, z - 1) == tiles::AIRE {
-                self.set(x, y, z - 1, tiles::LAVA);
-                hechos += 1;
-                continue;
+                if id == tiles::AGUA && self.hay_esponja_cerca(x, y, bajo) {
+                    break;
+                }
+                if !self.set(x, y, bajo, id) {
+                    break;
+                }
+                base_z = bajo;
+                if bajo == 0 {
+                    break;
+                }
+                bajo -= 1;
             }
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let (nx, ny) = (x + dx, y + dy);
-                if self.get(nx, ny, base_z) == tiles::AIRE {
-                    self.set(nx, ny, base_z, id);
+            // El agua riega las cuatro caras laterales aunque haya caido; la
+            // lava solo si no ha caido en esta pasada (g.a del jar).
+            if id == tiles::AGUA || base_z == z {
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if self.get(nx, ny, base_z) == tiles::AIRE {
+                        if id == tiles::AGUA && self.hay_esponja_cerca(nx, ny, base_z) {
+                            continue;
+                        }
+                        self.set(nx, ny, base_z, id);
+                    }
                 }
             }
-            hechos += 1;
-        }
-        if i > 0 {
-            let n = i.min(self.liquidos.len());
-            for clave in self.liquidos.drain(0..n) {
-                self.liquidos_vistos.remove(&clave);
-            }
-        }
-        for pos in diferidos {
-            self.encolar_liquido(pos.0, pos.1, pos.2);
         }
         // Si el jugador vacia un oceano entero, no dejamos una cola sin fin.
         if self.liquidos.len() > 8192 {
             self.liquidos.truncate(8192);
-            self.liquidos_vistos = self.liquidos.iter().copied().collect();
+            self.liquidos_vistos = self
+                .liquidos
+                .iter()
+                .map(|&(x, y, z, _)| (x, y, z))
+                .collect();
         }
     }
 }
@@ -1690,10 +1773,106 @@ mod tests_012 {
             }
         }
         n.set(7, 7, 7, tiles::ESPONJA);
-        let absorbidos = n.absorber_esponja(7, 7, 7);
-        assert!(absorbidos > 0);
-        assert_eq!(n.get(7, 7, 7), tiles::AIRE);
+        assert_eq!(n.get(7, 7, 7), tiles::ESPONJA, "la esponja se queda puesta");
         assert_eq!(n.get(5, 5, 5), tiles::AIRE);
+        assert_eq!(n.get(9, 9, 9), tiles::AIRE);
+    }
+
+    #[test]
+    fn los_liquidos_solo_avanzan_cada_cinco_ticks_de_nivel() {
+        let mut n = Nivel::nuevo_vacio(1, 32, 32, 32);
+        for x in 8..13 {
+            for y in 8..13 {
+                n.set(x, y, 10, tiles::PIEDRA);
+            }
+        }
+        n.set(10, 10, 11, tiles::AGUA);
+        for _ in 0..4 {
+            n.tick();
+        }
+        let vecinos = [(9, 10), (11, 10), (10, 9), (10, 11)]
+            .iter()
+            .filter(|(x, y)| n.get(*x, *y, 11) == tiles::AGUA)
+            .count();
+        assert_eq!(vecinos, 0, "el agua no debe regarse antes del quinto tick");
+        n.tick();
+        let vecinos = [(9, 10), (11, 10), (10, 9), (10, 11)]
+            .iter()
+            .filter(|(x, y)| n.get(*x, *y, 11) == tiles::AGUA)
+            .count();
+        assert!(vecinos > 0, "al quinto tick la cola de Level.tick avanza");
+    }
+
+    #[test]
+    fn la_lava_espera_cinco_pasadas_de_cola() {
+        let mut n = Nivel::nuevo_vacio(1, 32, 32, 32);
+        for x in 8..13 {
+            for y in 8..13 {
+                n.set(x, y, 10, tiles::PIEDRA);
+            }
+        }
+        n.set(10, 10, 11, tiles::LAVA);
+        for _ in 0..5 {
+            n.fluir_liquidos(64);
+        }
+        assert!(
+            (8..13).all(|x| (8..13).all(|y| (x, y) == (10, 10)
+                || n.get(x, y, 11) != tiles::LAVA)),
+            "la lava no debe extenderse en las primeras 5 pasadas (25 ticks)"
+        );
+        n.fluir_liquidos(64);
+        let vecinos = [(9, 10), (11, 10), (10, 9), (10, 11)]
+            .iter()
+            .filter(|(x, y)| n.get(*x, *y, 11) == tiles::LAVA)
+            .count();
+        assert!(vecinos > 0, "a la sexta pasada (30 ticks) la lava avanza");
+    }
+
+    #[test]
+    fn el_agua_no_entra_a_menos_de_dos_bloques_de_una_esponja() {
+        let mut n = Nivel::nuevo_vacio(1, 32, 32, 32);
+        for x in 0..20 {
+            for y in 8..13 {
+                n.set(x, y, 10, tiles::PIEDRA);
+            }
+        }
+        n.set(1, 10, 11, tiles::AGUA);
+        n.set(9, 10, 11, tiles::ESPONJA);
+        for _ in 0..8 {
+            n.fluir_liquidos(64);
+        }
+        // El agua avanza hasta (6,10,11); (7,10,11) esta a 2 bloques de la
+        // esponja en (9,10,11) y el jar g() corta el flujo ahi.
+        assert_eq!(n.get(6, 10, 11), tiles::AGUA);
+        assert_eq!(n.get(7, 10, 11), tiles::AIRE, "la esponja corta el agua a 2 bloques");
+    }
+
+    #[test]
+    fn quitar_la_esponja_despierta_los_liquidos_de_alrededor() {
+        let mut n = Nivel::nuevo_vacio(1, 32, 32, 32);
+        n.set(8, 10, 11, tiles::ESPONJA);
+        n.set(10, 10, 11, tiles::AGUA);
+        n.liquidos.clear();
+        n.liquidos_vistos.clear();
+        n.set(8, 10, 11, tiles::AIRE);
+        assert!(
+            !n.liquidos.is_empty(),
+            "quitar la esponja despierta el agua a menos de 2 bloques"
+        );
+    }
+
+    #[test]
+    fn el_tick_aleatorio_usa_el_lcg_del_jar_y_una_de_cada_200_partes() {
+        let mut n = Nivel::nuevo_vacio(1, 8, 8, 8);
+        n.tick_rand = 12345;
+        // 8*8*8 = 512 bloques: 512/200 = 2 elecciones aleatorias por tick.
+        let mut esperado = 12345i32;
+        for _ in 0..2 {
+            esperado = esperado.wrapping_mul(3).wrapping_add(1013904223);
+        }
+        n.tick();
+        assert_eq!(n.tick_rand, esperado, "LCG c = c*3 + 1013904223");
+        assert_eq!(n.unprocessed, 512 - 400, "unprocessed/200, no /400");
     }
 
     #[test]

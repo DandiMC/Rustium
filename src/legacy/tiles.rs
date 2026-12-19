@@ -126,6 +126,29 @@ pub fn es_liquido(id: u8) -> bool {
     id == AGUA || id == LAVA
 }
 
+/// Level.explode del jar solo rompe tiles con `Tile.i()` (ap) verdadero.
+/// Los registrados con `ap = false` son piedra, ladrillo, bedrock, las tres
+/// menas, oro, hierro, las dos losas, ladrillos, adoquin musgoso y obsidiana.
+pub fn rompible_por_explosion(id: u8) -> bool {
+    !matches!(
+        id,
+        AIRE
+            | PIEDRA
+            | LADRILLO
+            | BEDROCK
+            | MENA_ORO
+            | MENA_HIERRO
+            | MENA_CARBON
+            | ORO
+            | HIERRO
+            | LOSA
+            | LOSA_MITAD
+            | LADRILLOS
+            | ADOQUIN_MUSGO
+            | OBSIDIANA
+    )
+}
+
 /// Textura (indice de tile del atlas) de una cara concreta del bloque.
 /// Caras como en el original: 0 = abajo, 1 = arriba, 2 = -y, 3 = +y, 4 = -x, 5 = +x.
 /// (En nuestro motor: 0 = abajo, 1 = arriba, 2/3 = los dos lados del eje y,
@@ -472,13 +495,96 @@ pub fn factor_cara(cara: usize) -> f32 {
     }
 }
 
+/// `Level.maybeGrowTree` del jar: comprueba que el arbol quepa (tronco de 4 a
+/// 6 bloques), cambia el cesped de abajo por tierra y coloca la copa de hojas
+/// y el tronco. Coordenadas del port: x, y horizontal, z vertical.
+fn maybe_grow_tree(nivel: &mut crate::legacy::level::Nivel, x: i32, y: i32, z: i32) -> bool {
+    let h = nivel.random.next_int(3) + 4;
+    let mut ok = true;
+    let mut zv = z;
+    while zv <= z + 1 + h && ok {
+        let rad = if zv == z {
+            0
+        } else if zv >= z + 1 + h - 2 {
+            2
+        } else {
+            1
+        };
+        let mut dx = -rad;
+        while dx <= rad && ok {
+            let mut dy = -rad;
+            while dy <= rad && ok {
+                let (px, py) = (x + dx, y + dy);
+                if px >= 0
+                    && py >= 0
+                    && zv >= 0
+                    && (px as usize) < nivel.ancho
+                    && (py as usize) < nivel.alto
+                    && (zv as usize) < nivel.fondo
+                {
+                    if nivel.get(px, py, zv) != AIRE {
+                        ok = false;
+                    }
+                } else {
+                    ok = false;
+                }
+                dy += 1;
+            }
+            dx += 1;
+        }
+        zv += 1;
+    }
+    if !ok {
+        return false;
+    }
+    if nivel.get(x, y, z - 1) != CESPED || z >= nivel.fondo as i32 - h - 1 {
+        return false;
+    }
+    nivel.set(x, y, z - 1, TIERRA);
+    let mut zv = z - 3 + h;
+    while zv <= z + h {
+        let rel = zv - (z + h);
+        let rad = 1 - rel / 2;
+        let mut dx = -rad;
+        while dx <= rad {
+            let ox = dx;
+            let mut dy = -rad;
+            while dy <= rad {
+                let oy = dy;
+                let mut poner = true;
+                if ox.abs() == rad
+                    && oy.abs() == rad
+                    && (nivel.random.next_int(2) == 0 || rel == 0)
+                {
+                    poner = false;
+                }
+                if poner {
+                    nivel.set(x + ox, y + oy, zv, HOJAS);
+                }
+                dy += 1;
+            }
+            dx += 1;
+        }
+        zv += 1;
+    }
+    for k in 0..h {
+        nivel.set(x, y, z + k, TRONCO);
+    }
+    true
+}
+
 // Tile.tick de la familia B: solo el cesped y el arbusto lo implementan.
 // `random` es el del nivel (java.util.Random) y el orden de las llamadas importa.
 pub fn tick(nivel: &mut crate::legacy::level::Nivel, id: u8, x: i32, y: i32, z: i32) {
     match id {
         CESPED => {
+            // Tile.q: solo 1 de cada 4 ticks aleatorios hace algo.
+            if nivel.random.next_int(4) != 0 {
+                return;
+            }
             if !nivel.is_lit(x, y, z) {
                 nivel.set(x, y, z, TIERRA);
+                return;
             } else {
                 for _ in 0..4 {
                     let rx = nivel.random.next_int(3) - 1;
@@ -498,14 +604,18 @@ pub fn tick(nivel: &mut crate::legacy::level::Nivel, id: u8, x: i32, y: i32, z: 
             let abajo = nivel.get(x, y, z - 1);
             if !nivel.is_lit(x, y, z) || (abajo != TIERRA && abajo != CESPED) {
                 nivel.set(x, y, z, AIRE);
+                return;
             }
-        }
-        // 0.0.19a: la esponja se seca y desaparece al cabo de un rato.
-        ESPONJA => {
-            if nivel.random.next_int(4000) == 0 {
+            // Tile.n: con luz y sobre tierra/hierba, 1 de cada 5 intentos
+            // llama a maybeGrowTree; si no cabe, el arbusto se queda.
+            if nivel.random.next_int(5) == 0 {
                 nivel.set(x, y, z, AIRE);
+                if !maybe_grow_tree(nivel, x, y, z) {
+                    nivel.set(x, y, z, ARBUSTO);
+                }
             }
         }
+        // La esponja no tiene tick aleatorio en el jar: se queda puesta.
         // 0.0.20a: las flores solo se marchitan a oscuras y pueden quedarse
         // flotando si se rompe el bloque de abajo, como en el original.
         DENTELEON | ROSA => {
@@ -513,13 +623,22 @@ pub fn tick(nivel: &mut crate::legacy::level::Nivel, id: u8, x: i32, y: i32, z: 
                 nivel.set(x, y, z, AIRE);
             }
         }
-        // Las setas, hasta 0.0.24, exigen tierra o hierba. Desde 0.0.24
-        // exigen piedra, adoquin o grava y dejan de marchitarse a oscuras.
+        // 0.0.20a-0.0.23a: las setas exigen tierra o hierba y se marchitan a
+        // oscuras. Desde 0.0.24 (Tile.t del jar): se quitan con luz o si el
+        // bloque de abajo no es piedra, grava o adoquin (LADRILLO).
         CHAMPINON_MARRON | CHAMPINON_ROJO => {
             let abajo = nivel.get(x, y, z - 1);
-            let soporte = nivel.soporte_seta(abajo);
-            if !soporte || (!nivel.plantas_no_decauen && !nivel.is_lit(x, y, z)) {
-                nivel.set(x, y, z, AIRE);
+            if nivel.plantas_no_decauen {
+                if nivel.is_lit(x, y, z)
+                    || !matches!(abajo, PIEDRA | GRAVA | LADRILLO)
+                {
+                    nivel.set(x, y, z, AIRE);
+                }
+            } else {
+                let soporte = nivel.soporte_seta(abajo);
+                if !soporte || !nivel.is_lit(x, y, z) {
+                    nivel.set(x, y, z, AIRE);
+                }
             }
         }
         _ => {}
@@ -724,15 +843,52 @@ mod tests {
         tick(&mut n, CHAMPINON_MARRON, 3, 3, 4);
         assert_eq!(n.get(3, 3, 4), CHAMPINON_MARRON, "en tierra si");
 
-        // 0.0.24: piedra, adoquin o grava.
+        // 0.0.24+: piedra, adoquin o grava y a oscuras; con luz se quita.
         n.plantas_no_decauen = true;
+        n.set(3, 3, 3, TIERRA);
+        n.set(3, 3, 4, CHAMPINON_MARRON);
+        n.light[3 + 3 * 8] = 8;
         tick(&mut n, CHAMPINON_MARRON, 3, 3, 4);
         assert_eq!(n.get(3, 3, 4), AIRE, "0.0.24 la quiere en piedra");
 
         n.set(3, 3, 3, PIEDRA);
         n.set(3, 3, 4, CHAMPINON_MARRON);
+        n.light[3 + 3 * 8] = 8;
         tick(&mut n, CHAMPINON_MARRON, 3, 3, 4);
-        assert_eq!(n.get(3, 3, 4), CHAMPINON_MARRON, "0.0.24 la admite en piedra");
+        assert_eq!(n.get(3, 3, 4), CHAMPINON_MARRON, "0.0.24 la admite en piedra a oscuras");
+
+        // Tile.t del jar 0.30-s: con luz (isLit) se quita aunque el apoyo sea valido.
+        n.light[3 + 3 * 8] = 0;
+        tick(&mut n, CHAMPINON_MARRON, 3, 3, 4);
+        assert_eq!(n.get(3, 3, 4), AIRE, "con luz la seta se quita");
+
+        // Grava y adoquin tambien son apoyos validos (la grava necesita
+        // suelo debajo para no caer por asentar()).
+        n.set(3, 3, 2, PIEDRA);
+        for apoyo in [GRAVA, LADRILLO] {
+            n.set(3, 3, 3, apoyo);
+            n.set(3, 3, 4, CHAMPINON_ROJO);
+            n.light[3 + 3 * 8] = 8;
+            tick(&mut n, CHAMPINON_ROJO, 3, 3, 4);
+            assert_eq!(n.get(3, 3, 4), CHAMPINON_ROJO);
+        }
+    }
+
+    #[test]
+    fn el_arbusto_crece_con_maybe_grow_tree_del_jar() {
+        let mut n = Nivel::nuevo_vacio(3, 16, 16, 32);
+        for x in 2..14 {
+            for y in 2..14 {
+                n.set(x, y, 10, CESPED);
+            }
+        }
+        // Aire libre encima; maybe_grow_tree exige que todo el hueco sea aire.
+        assert!(maybe_grow_tree(&mut n, 8, 8, 11));
+        assert_eq!(n.get(8, 8, 10), TIERRA, "el cesped bajo el arbol pasa a tierra");
+        let tronco = (11..=18).filter(|&z| n.get(8, 8, z) == TRONCO).count();
+        assert!(tronco >= 4 && tronco <= 6, "tronco de {tronco} bloques");
+        let hojas = n.blocks.iter().filter(|&&id| id == HOJAS).count();
+        assert!(hojas > 0, "el arbol debe tener copa de hojas");
     }
 
     #[test]

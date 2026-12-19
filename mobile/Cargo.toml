@@ -1,7 +1,12 @@
+# Port experimental: no forma parte del proyecto publicado (esta fuera de git).
+# Se compila aparte, desde esta carpeta.
+[workspace]
+
 [package]
 name = "rustium-mobile"
-# `cargo apk` exige el campo, pero esto no es una version de Rustium.
-version = "0.0.0"
+# La version que muestra el sistema en Ajustes > Apps. Va en la misma linea
+# que el paquete raiz (Cargo.toml) para que PC y movil compartan version.
+version = "0.5.2"
 edition = "2021"
 publish = false
 
@@ -15,7 +20,7 @@ crate-type = ["cdylib"]
 # El juego completo, tal cual: mismo bucle, mismo motor, un solo mundo por
 # version. Este crate solo aporta el punto de entrada y la pantalla tactil.
 # Sin el launcher: eframe/rfd/ureq no compilan en Android y no hacen falta.
-rubydung-rs = { path = "..", default-features = false }
+rubydung-rs = { path = "..", default-features = false, features = ["movil"] }
 winit = { version = "0.30", features = ["android-native-activity"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -26,12 +31,35 @@ log = "0.4"
 package = "com.dandimc.rustium"
 apk_name = "rustium"
 build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+# Iconos de res/mipmap-*: el logo de Rustium en las cinco densidades.
+resources = "res"
+
+# Contador de jugadores: el menu consulta el Supabase del proyecto.
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
 
 # Tema sin barra de titulo y a pantalla completa: si no, con target 35 la barra
 # de estado se dibuja encima del cielo. Lo aplica el sistema en su hilo de UI.
 [package.metadata.android.application]
 theme = "@android:style/Theme.Material.NoActionBar.Fullscreen"
+icon = "@mipmap/ic_launcher"
+label = "Rustium"
+
+# El menu de arranque es un launcher de telefono: en vertical se lee como una
+# lista normal (ficha arriba, builds debajo). El juego, en cambio, no puede ir
+# en vertical: el jar dibuja la GUI siempre 240 unidades de alto y con ancho
+# ancho_pantalla*240/alto_pantalla (i.java, l.java), y los botones miden 200x20
+# (e/e.java) -en un lienzo vertical la GUI queda en 108x240 y no cabe nada-.
+# Por eso la Activity acepta las dos orientaciones y es `launcher::arrancar`
+# quien pide horizontal al entrar al juego, por JNI.
+[package.metadata.android.application.activity]
+orientation = "fullUser"
 
 [package.metadata.android.sdk]
 min_sdk_version = 26
-target_sdk_version = 35
+# Android 15 (API 35) fuerza edge-to-edge: el sistema pinta la barra de estado
+# y la de gestos encima de la app aunque el tema sea Fullscreen, y en horizontal
+# se comia la version de la esquina y el borde de la barra rapida. Con 34 el
+# Fullscreen sigue siendo fullscreen de verdad. Subir a 35 pide manejar los
+# insets a mano, y winit 0.30 no expone el area segura en Android.
+target_sdk_version = 34

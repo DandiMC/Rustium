@@ -46,6 +46,12 @@ impl Tnt {
     /// desvio horizontal va en `yd` (antes estaba cambiado y la TNT salia
     /// siempre despedida hacia +y).
     pub fn new(x: f32, y: f32, z: f32) -> Self {
+        Self::new_con_mecha(x, y, z, MECHA)
+    }
+
+    /// `PrimedTnt` con mecha configurable (0.30-s usa nextInt(10)+5 en la
+    /// reaccion en cadena de la explosion).
+    pub fn new_con_mecha(x: f32, y: f32, z: f32, mecha: i32) -> Self {
         let mut t = Tnt {
             xo: 0.0,
             yo: 0.0,
@@ -65,7 +71,7 @@ impl Tnt {
                 z1: 0.0,
             },
             on_ground: false,
-            life: MECHA,
+            life: mecha.max(1),
             borrado: false,
         };
         t.set_pos(x, y, z);
@@ -74,6 +80,11 @@ impl Tnt {
         t.yd = -(f4 * std::f32::consts::PI / 180.0).cos() * 0.02;
         t.zd = 0.2;
         t
+    }
+
+    /// Caja actual para raycast y colision.
+    pub fn caja(&self) -> &BlockBox {
+        &self.bb
     }
 
     fn set_pos(&mut self, x: f32, y: f32, z: f32) {

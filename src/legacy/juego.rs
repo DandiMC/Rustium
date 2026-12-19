@@ -1341,6 +1341,19 @@ impl Jugador {
         if tiles::es_liquido(id) { Some(id) } else { None }
     }
 
+    /// Liquido a la altura de los ojos: la niebla del jar solo envuelve la
+    /// camara cuando esta dentro del liquido, no por tener los pies mojados.
+    fn liquido_en_ojos(&self, nivel: &Nivel) -> Option<u8> {
+        let x = self.x.floor() as i32;
+        let y = self.y.floor() as i32;
+        // Entity.isUnderWater del jar: getTile(x, (int)(y + 0.12), z) sobre
+        // la altura de los ojos. El agua se dibuja a 0.9 de alto; con el ojo
+        // en el ultimo 10% del bloque la camara ya esta fuera del agua.
+        let z = (self.z + 0.12).floor() as i32;
+        let id = nivel.get(x, y, z);
+        if tiles::es_liquido(id) { Some(id) } else { None }
+    }
+
     /// Entity.isInWater/isInLava: `containsLiquid` sobre la caja encogida 0.4
     /// por arriba y por abajo, no sobre el tile de los pies. Con el tile suelto
     /// el borde de una orilla contaba como agua y el jugador se quedaba pegado
@@ -1450,8 +1463,15 @@ impl Jugador {
                 // Mob.travel: nadando contra una orilla, si hay hueco 0.6 mas
                 // arriba se sube 0.3. Sin esto el jugador se queda pegado al
                 // borde del agua y acaba metido en el bloque.
+                // Mob.travel: usa la velocidad ya con friccion y la posicion
+                // nueva (self.z) frente a la anterior (z_antes).
                 if self.colision_horizontal
-                    && self.es_libre(xd, yd, zd + 0.6 - self.z + z_antes, nivel)
+                    && self.es_libre(
+                        self.xd,
+                        self.yd,
+                        self.zd + 0.6 - self.z + z_antes,
+                        nivel,
+                    )
                 {
                     self.zd = 0.3;
                 }
@@ -4639,6 +4659,7 @@ impl App {
             return false;
         }
         !self.zombis.iter().any(|z| toca(&z.e.bb))
+            && !self.otros.iter().any(|o| toca(&o.z.e.bb))
     }
 
     // Minecraft.isFree: no se pinta encima de un bloque que ocupe el jugador o
@@ -4665,6 +4686,7 @@ impl App {
             return false;
         }
         !self.zombis.iter().any(|z| toca(&z.e.bb))
+            && !self.otros.iter().any(|o| toca(&o.z.e.bb))
     }
 
     /// Level.clip entre dos puntos: los bloques solidos cortan la linea de
@@ -4926,6 +4948,11 @@ impl App {
             self.caida = 0.0;
             return;
         }
+        if self.jugador.en_liquido(&self.nivel).0 {
+            // Mob.tick: en agua fallDistance vuelve a cero.
+            self.caida = 0.0;
+            return;
+        }
         if self.jugador.on_ground {
             if self.caida > 3.0 {
                 // Mob.causeFallDamage: (int)Math.ceil(fallDistance - 3). Con
@@ -4955,6 +4982,8 @@ impl App {
         }
         let bx = self.jugador.x.floor() as i32;
         let by = self.jugador.y.floor() as i32;
+        // Entity.isUnderWater mira getTile(x, (int)(y + 0.12), z) con la y del
+        // jar, que es la altura de los ojos (en el port, jugador.z).
         let bz = (self.jugador.z + 0.12).floor() as i32;
         if self.nivel.get(bx, by, bz) == tiles::AGUA {
             if self.aire > 0 {
@@ -4967,7 +4996,7 @@ impl App {
         }
         // Mob.tick: `if (this.isInLava()) this.hurt(null, 10)`, sin esperar a
         // que se agote el aire. Vale para el jugador igual que para los mobs.
-        if self.jugador.liquido(&self.nivel) == Some(tiles::LAVA) {
+        if self.jugador.en_liquido(&self.nivel).1 {
             self.dano_jugador(10);
         }
     }
@@ -5615,6 +5644,54 @@ impl App {
         mejor.map(|(i, _)| i)
     }
 
+    /// TNT encendida mas cercana que corta el rayo de la mirada.
+    fn tnt_apuntada(&self, a: f32) -> Option<usize> {
+        let cam = self.jugador.camara(a);
+        let yaw = self.jugador.y_rot.to_radians();
+        let pitch = self.jugador.x_rot.to_radians();
+        let (sy, cy) = yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        let dir = [sy * cp, -cy * cp, sp];
+        let alcance = 4.0f32;
+        let fin = [
+            cam[0] + dir[0] * alcance,
+            cam[1] + dir[1] * alcance,
+            cam[2] + dir[2] * alcance,
+        ];
+        let mut mejor: Option<(usize, f32)> = None;
+        for (i, t) in self.tnts.iter().enumerate() {
+            if t.borrado {
+                continue;
+            }
+            if let Some(d) = clip_a_caja(cam, fin, t.caja()) {
+                if mejor.map_or(true, |(_, m)| d < m) {
+                    mejor = Some((i, d));
+                }
+            }
+        }
+        mejor.map(|(i, _)| i)
+    }
+
+    /// 0.30-s: golpear una TNT encendida la desactiva y suelta un item de TNT
+    /// (PrimedTnt.hurt cuando la golpea un Player).
+    fn tnt_recoger_apuntada(&mut self, a: f32) -> bool {
+        let Some(i) = self.tnt_apuntada(a) else {
+            return false;
+        };
+        if i >= self.tnts.len() {
+            return false;
+        }
+        let t = self.tnts.remove(i);
+        self.items.push(Item::nuevo(
+            t.x,
+            t.y,
+            t.z,
+            tiles::TNT,
+            tiles::textura_particula(tiles::TNT),
+        ));
+        true
+    }
+
     fn golpear_mob(&mut self, i: usize) {
         if i >= self.zombis.len() {
             return;
@@ -5865,6 +5942,61 @@ impl App {
         }
     }
 
+    /// `Tile.a(Level,x,y,z,prob)` de 0.30-s: por cada unidad de `f()` se tira
+    /// una probabilidad `prob` y, si sale, suelta `g()` en un punto al azar del
+    /// bloque. El tronco suelta 3-5 tablones, las hojas 1 arbusto al 10 %, la
+    /// TNT nada y el resto su propio id (el cesped, tierra). Lo comparten
+    /// romper a mano (prob 1.0) y la explosion (prob 0.3).
+    fn soltar_drop(&mut self, id: u8, x: i32, y: i32, z: i32, prob: f32) {
+        // El agua y la lava nunca sueltan item al romperse/absorberse.
+        if matches!(id, tiles::AGUA | tiles::LAVA) {
+            return;
+        }
+        let drop = match id {
+            // 0.24/0.25: la piedra suelta piedra. 0.27+/0.30-s: adoquin.
+            tiles::PIEDRA if es_027_o_030_s(self.version) => tiles::LADRILLO,
+            tiles::CESPED => tiles::TIERRA,
+            tiles::TRONCO => tiles::MADERA,
+            tiles::HOJAS => tiles::ARBUSTO,
+            tiles::LOSA if es_027_o_030_s(self.version) => tiles::LOSA_MITAD,
+            tiles::MENA_ORO if es_030_s(self.version) => tiles::ORO,
+            tiles::MENA_HIERRO if es_030_s(self.version) => tiles::HIERRO,
+            tiles::MENA_CARBON if es_030_s(self.version) => tiles::LOSA_MITAD,
+            _ => id,
+        };
+        let cuantos = match id {
+            tiles::TRONCO => self.nivel.random.next_int(3) as u8 + 3,
+            tiles::HOJAS => {
+                let uno = if es_024(self.version) { 6 } else { 10 };
+                if self.nivel.random.next_int(uno) == 0 {
+                    1
+                } else {
+                    0
+                }
+            }
+            tiles::TNT => 0,
+            tiles::LIBROS if es_027_o_030_s(self.version) => 0,
+            tiles::MENA_ORO | tiles::MENA_HIERRO | tiles::MENA_CARBON
+                if es_030_s(self.version) =>
+            {
+                self.nivel.random.next_int(3) as u8 + 1
+            }
+            _ => 1,
+        };
+        for _ in 0..cuantos {
+            if randf() > prob {
+                continue;
+            }
+            let (ix, iy, iz) = (
+                x as f32 + randf() * 0.7 + 0.15,
+                y as f32 + randf() * 0.7 + 0.15,
+                z as f32 + randf() * 0.7 + 0.15,
+            );
+            let tex = tiles::textura_particula(drop);
+            self.items.push(Item::nuevo(ix, iy, iz, drop, tex));
+        }
+    }
+
     fn explotar(&mut self, x: f32, y: f32, z: f32) {
         let r = 4.0f32;
         let (x0, x1) = ((x - r - 1.0) as i32, (x + r + 1.0) as i32);
@@ -5873,6 +6005,17 @@ impl App {
         for bx in x0..x1 {
             for by in (y0..y1).rev() {
                 for bz in z0..z1 {
+                    // Level.explode descarta las celdas fuera del mundo antes
+                    // de mirar el tile (getTile fuera de rango devuelve aire).
+                    if bx < 0
+                        || by < 0
+                        || bz < 0
+                        || bx as usize >= self.nivel.ancho
+                        || by as usize >= self.nivel.alto
+                        || bz as usize >= self.nivel.fondo
+                    {
+                        continue;
+                    }
                     let dx = bx as f32 + 0.5 - x;
                     let dy = by as f32 + 0.5 - y;
                     let dz = bz as f32 + 0.5 - z;
@@ -5880,41 +6023,40 @@ impl App {
                         continue;
                     }
                     let id = self.nivel.get(bx, by, bz);
-                    if id == tiles::AIRE || id == tiles::BEDROCK {
+                    if !tiles::rompible_por_explosion(id) {
                         continue;
                     }
-                    // 0.27: Level.explode llama a Tile.f de cada bloque roto y
-                    // la TNT encendida crea otra PrimedTnt (reaccion en cadena).
+                    // 0.27/0.30-s: Level.explode llama a Tile.f de cada bloque
+                    // roto y la TNT crea otra PrimedTnt. En 0.30-s la mecha es
+                    // nextInt(10)+5; en creativo no se encadena.
                     if id == tiles::TNT {
                         if self.nivel.set(bx, by, bz, tiles::AIRE) {
                             self.red_bloque((bx, by, bz), tiles::AIRE);
                         }
-                        self.tnts.push(Tnt::new(
-                            bx as f32 + 0.5,
-                            by as f32 + 0.5,
-                            bz as f32 + 0.5,
-                        ));
+                        if !es_tardia(self.version) {
+                            let mecha = if es_030_s(self.version) {
+                                self.nivel.random.next_int(10) + 5
+                            } else {
+                                crate::legacy::tnt::MECHA
+                            };
+                            self.tnts.push(Tnt::new_con_mecha(
+                                bx as f32 + 0.5,
+                                by as f32 + 0.5,
+                                bz as f32 + 0.5,
+                                mecha,
+                            ));
+                        }
                         continue;
                     }
-                    // Level.explode: `Tile.a(this, x, y, z, 0.3f)`, es decir un
-                    // 30 % de probabilidad y el mismo punto al azar del bloque.
+                    // Level.explode: `Tile.a(this, x, y, z, 0.3f)` y despues
+                    // setTile(0). El drop sigue g()/f() (tablones, arbustos...)
+                    // y en creativo Tile.a no suelta nada.
                     let quitado = self.nivel.set(bx, by, bz, tiles::AIRE);
                     if quitado {
                         self.red_bloque((bx, by, bz), tiles::AIRE);
-                    }
-                    if quitado && randf() < 0.3 {
-                        let (fx, fy, fz) = (
-                            randf() * 0.7 + 0.15,
-                            randf() * 0.7 + 0.15,
-                            randf() * 0.7 + 0.15,
-                        );
-                        self.items.push(Item::nuevo(
-                            bx as f32 + fx,
-                            by as f32 + fy,
-                            bz as f32 + fz,
-                            id,
-                            tiles::textura_particula(id),
-                        ));
+                        if !es_tardia(self.version) {
+                            self.soltar_drop(id, bx, by, bz, 0.3);
+                        }
                     }
                 }
             }
@@ -5935,24 +6077,8 @@ impl App {
                     .hurt(((1.0 - dm / r) * 15.0 + 1.0) as i32, Some((x, y)));
             }
         }
-        for _ in 0..500 {
-            let gx = rand_gauss() * r / 4.0;
-            let gy = rand_gauss() * r / 4.0;
-            let gz = rand_gauss() * r / 4.0;
-            let l = (gx * gx + gy * gy + gz * gz).sqrt();
-            if l < 1e-4 {
-                continue;
-            }
-            self.particulas.push(Particula::new(
-                x + gx,
-                y + gy,
-                z + gz,
-                gx / l / l,
-                gy / l / l,
-                gz / l / l,
-                tiles::textura_particula(tiles::PIEDRA),
-            ));
-        }
+        // El jar no crea particulas en Level.explode: las 100 de la TNT salen
+        // en PrimedTnt.tick y las 500 de hojas en el creeper.
     }
 
     /// Inventory.removeResource: resta una unidad de la casilla del bloque y
@@ -5997,25 +6123,35 @@ impl App {
         }
         if id == tiles::ESPONJA {
             let mut antes = Vec::with_capacity(125);
+            let mut agua = 0usize;
             for dx in -2..=2 {
                 for dy in -2..=2 {
                     for dz in -2..=2 {
                         let (bx, by, bz) = (x + dx, y + dy, z + dz);
-                        antes.push((bx, by, bz, self.nivel.get(bx, by, bz)));
+                        let id0 = self.nivel.get(bx, by, bz);
+                        if id0 == tiles::AGUA && (dx, dy, dz) != (0, 0, 0) {
+                            agua += 1;
+                        }
+                        antes.push((bx, by, bz, id0));
                     }
                 }
             }
-            let n = self.nivel.absorber_esponja(x, y, z);
-            if n > 0 {
-                for (bx, by, bz, id0) in antes {
-                    let id1 = self.nivel.get(bx, by, bz);
-                    if id1 != id0 {
-                        self.red_bloque((bx, by, bz), id1);
-                    }
-                }
-                self.chat(format!("La esponja absorbe {n} bloques de agua."));
-                return true;
+            // Nivel.set llama al absorber de la esponja al colocarla: chupa el
+            // agua del cubo 5x5x5 y la esponja se queda puesta.
+            if !self.nivel.set(x, y, z, id) {
+                return false;
             }
+            for (bx, by, bz, id0) in antes {
+                let id1 = self.nivel.get(bx, by, bz);
+                if id1 != id0 {
+                    self.red_bloque((bx, by, bz), id1);
+                }
+            }
+            self.red_bloque((x, y, z), id);
+            if agua > 0 {
+                self.chat(format!("La esponja absorbe {agua} bloques de agua."));
+            }
+            return true;
         }
         // 0.27: una losa de media altura sobre otra se convierte en la losa
         // doble (p.a de p.class), tanto al apuntar al aire de encima como a la
@@ -6159,7 +6295,9 @@ impl App {
             ));
             return true;
         }
-        if es_020a(self.version) && id == tiles::BEDROCK {
+        if (es_020a(self.version) || es_supervivencia(self.version) || es_tardia(self.version))
+            && id == tiles::BEDROCK
+        {
             self.chat("El bedrock es irrompible desde 0.0.20a.".to_string());
             return false;
         }
@@ -6189,47 +6327,8 @@ impl App {
                 }
             }
             if es_supervivencia(self.version) && id != tiles::AIRE {
-                // Tile.g() de 0.25 manda el id que suelta: el cesped tierra y
-                // el resto su propio id (el tronco ya no aparece porque suelta
-                // tablones por f()). Tile.f() es cuantos: uno por defecto, tres
-                // el tronco y NINGUNO las hojas, asi que estas no sueltan nada.
-                let drop = match id {
-                    tiles::CESPED => tiles::TIERRA,
-                    tiles::TRONCO => tiles::MADERA,
-                    tiles::HOJAS => tiles::ARBUSTO,
-                    _ => id,
-                };
-                // d.f() del jar: el tronco da nextInt(3)+3 (3-5 tablones).
-                // e.f() de las hojas: 1 unidad con 1/6 en 0.24 y 1/10 desde
-                // 0.25, y la unidad es un arbusto (e.g() = a.m.X).
-                let cuantos = match id {
-                    tiles::TRONCO => self.nivel.random.next_int(3) as u8 + 3,
-                    tiles::HOJAS => {
-                        let uno = if es_024(self.version) { 6 } else { 10 };
-                        if self.nivel.random.next_int(uno) == 0 {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    _ => 1,
-                };
-                for _ in 0..cuantos {
-                    // a(Level,x,y,z,1.0f): un Item por unidad, cada uno en un
-                    // punto propio del bloque (rand*0.7 + 0.15).
-                    let (ix, iy, iz) = (
-                        x as f32 + randf() * 0.7 + 0.15,
-                        y as f32 + randf() * 0.7 + 0.15,
-                        z as f32 + randf() * 0.7 + 0.15,
-                    );
-                    self.items.push(Item::nuevo(
-                        ix,
-                        iy,
-                        iz,
-                        drop,
-                        tiles::textura_particula(drop),
-                    ));
-                }
+                // a(Level,x,y,z,1.0f): mismas reglas g()/f() que la explosion.
+                self.soltar_drop(id, x, y, z, 1.0);
             }
             true
         } else {
@@ -7102,6 +7201,13 @@ impl App {
             }
             self.reconstruir_cambios();
         } else if self.modo == Modo::Clasico && es_supervivencia(self.version) {
+            if es_030_s(self.version)
+                && button == MouseButton::Left
+                && self.tnt_recoger_apuntada(a)
+            {
+                self.reconstruir_cambios();
+                return;
+            }
             match button {
                 MouseButton::Left => {
                     if let Some(i) = self.mob_apuntado() {
@@ -9167,7 +9273,7 @@ impl App {
                     1.0,
                     1.0,
                 ];
-                let liquido = self.jugador.liquido(&self.nivel);
+                let liquido = self.jugador.liquido_en_ojos(&self.nivel);
                 if liquido == Some(tiles::AGUA) {
                     color = [0.02, 0.02, 0.2, 1.0];
                 } else if liquido == Some(tiles::LAVA) {
@@ -9191,7 +9297,7 @@ impl App {
                     r.fog_end_principal = fin;
                 }
             } else if es_13a(self.version) || es_014 || es_012a(self.version) {
-                match self.jugador.liquido(&self.nivel) {
+                match self.jugador.liquido_en_ojos(&self.nivel) {
                     Some(tiles::AGUA) => {
                         // 0.0.16a_02 cambio la niebla submarina de blanca a
                         // indigo; las builds anteriores conservan el azul oscuro.
@@ -9275,7 +9381,7 @@ impl App {
                 r.far = dist;
                 // FAR conserva la niebla normal de la build; los otros tres
                 // pasos la acercan al corte.
-                if self.vista & 3 != 0 && self.jugador.liquido(&self.nivel).is_none() {
+                if self.vista & 3 != 0 && self.jugador.liquido_en_ojos(&self.nivel).is_none() {
                     r.fog_color_principal = [r.cielo[0], r.cielo[1], r.cielo[2], 1.0];
                     r.fog_exp_principal = 0.0;
                     r.fog_linear_principal = 1.0;
@@ -9998,16 +10104,22 @@ mod tests {
         let mut app = App::new("0.24_SURVIVAL_TEST", Modo::Clasico);
         app.sonido = false;
         app.zombis.clear();
-        let (x, y) = (128, 128);
+        let (x, y) = ((app.nivel.ancho / 2) as i32, (app.nivel.alto / 2) as i32);
         let suelo = altura_superficie(&app.nivel, x as f32, y as f32) as i32;
         let zc = suelo as f32 + 1.0;
-        app.nivel.set(x + 2, y, suelo + 1, tiles::PIEDRA);
+        let zb = (suelo + 1).clamp(1, app.nivel.fondo as i32 - 2);
+        // La piedra tiene ap=false en el registro del jar: no la rompe.
+        // La tierra si es rompible por Level.explode.
+        app.nivel.set(x + 2, y, zb, tiles::TIERRA);
+        app.nivel.set(x + 1, y, zb, tiles::PIEDRA);
+        assert_eq!(app.nivel.get(x + 2, y, zb), tiles::TIERRA);
         let mut creeper = Zombie::new_tipo(&app.nivel, x as f32 + 0.5, y as f32 + 0.5, zc, TipoMob::Creeper);
         creeper.e.set_pos(x as f32 + 0.5, y as f32 + 0.5, zc);
         app.zombis.push(creeper);
         // Mob.tick llama a beforeRemove a los 20 ticks; ahi Creeper$a explota.
         app.before_remove(0);
-        assert_eq!(app.nivel.get(x + 2, y, suelo + 1), tiles::AIRE);
+        assert_eq!(app.nivel.get(x + 2, y, zb), tiles::AIRE);
+        assert_eq!(app.nivel.get(x + 1, y, zb), tiles::PIEDRA, "la piedra no se rompe");
     }
 
     #[test]
@@ -12903,4 +13015,303 @@ mod tests_red {
         // El propio tardio conserva su skin.
         assert_eq!(piel_red(tarde.piel_propia.as_ref().unwrap()), piel_red(&piel_tarde));
     }
+
+    #[test]
+    fn caer_al_agua_frena_la_caida_y_no_hace_dano() {
+        // Mob.tick: en agua fallDistance vuelve a cero y no hay dano de caida.
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let (x, y) = (10, 10);
+        for z in 39..43 {
+            app.nivel.set(x, y, z, tiles::AGUA);
+        }
+        app.jugador.set_pos(x as f32 + 0.5, y as f32 + 0.5, 41.62);
+        assert!(app.jugador.en_liquido(&app.nivel).0);
+        app.caida = 12.0;
+        app.jugador.on_ground = false;
+        app.jugador.zd = -1.5;
+        app.actualizar_caida();
+        assert_eq!(app.caida, 0.0, "Mob.tick: en agua fallDistance vuelve a cero");
+        assert_eq!(app.salud, 20, "el agua no debe aplicar dano de caida");
+    }
+
+    #[test]
+    fn la_niebla_usa_el_bloque_de_los_ojos_y_no_el_de_los_pies() {
+        let mut app = App::new("0.25_SURVIVAL_TEST", Modo::Clasico);
+        let (x, y) = (10, 10);
+        for z in 39..43 {
+            app.nivel.set(x, y, z, tiles::AIRE);
+        }
+        // Pies en agua (bloque 40), ojos en aire (bloque 41): cabeza fuera.
+        app.nivel.set(x, y, 40, tiles::AGUA);
+        app.jugador.set_pos(x as f32 + 0.5, y as f32 + 0.5, 41.62);
+        assert!(app.jugador.en_liquido(&app.nivel).0, "sigue mojado");
+        assert_eq!(
+            app.jugador.liquido_en_ojos(&app.nivel),
+            None,
+            "con la cabeza fuera no debe taparse la pantalla"
+        );
+        // Ojos dentro del agua: si hay niebla.
+        app.nivel.set(x, y, 41, tiles::AGUA);
+        assert_eq!(app.jugador.liquido_en_ojos(&app.nivel), Some(tiles::AGUA));
+        // El agua se dibuja a 0.9 de alto: con el ojo en el ultimo 10% del
+        // bloque (41.95) la camara ya esta fuera, aunque (int)z sea 41.
+        app.jugador.set_pos(x as f32 + 0.5, y as f32 + 0.5, 41.95);
+        assert_eq!(
+            app.jugador.liquido_en_ojos(&app.nivel),
+            None,
+            "isUnderWater del jar mira (int)(z + 0.12)"
+        );
+        // Justo por debajo de 41.88 sigue habiendo agua en los ojos.
+        app.jugador.set_pos(x as f32 + 0.5, y as f32 + 0.5, 41.80);
+        assert_eq!(app.jugador.liquido_en_ojos(&app.nivel), Some(tiles::AGUA));
+        // Lava en los ojos: niebla de lava (sin agua tocando que la vuelva piedra).
+        app.nivel.set(x, y, 40, tiles::AIRE);
+        app.nivel.set(x, y, 41, tiles::LAVA);
+        app.jugador.set_pos(x as f32 + 0.5, y as f32 + 0.5, 41.62);
+        assert_eq!(app.jugador.liquido_en_ojos(&app.nivel), Some(tiles::LAVA));
+    }
+
+    #[test]
+    fn agua_menas_y_troncos_siguen_las_reglas_de_030s() {
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.items.clear();
+        app.soltar_drop(tiles::AGUA, 4, 4, 60, 1.0);
+        app.soltar_drop(tiles::LAVA, 4, 4, 60, 1.0);
+        assert!(app.items.is_empty(), "agua y lava no dropean item");
+        for (mena, esperado) in [
+            (tiles::MENA_ORO, tiles::ORO),
+            (tiles::MENA_HIERRO, tiles::HIERRO),
+            (tiles::MENA_CARBON, tiles::LOSA_MITAD),
+        ] {
+            app.items.clear();
+            app.soltar_drop(mena, 4, 4, 60, 1.0);
+            assert!(!app.items.is_empty() && app.items.len() <= 3);
+            assert!(app.items.iter().all(|it| it.recurso == esperado));
+        }
+        app.items.clear();
+        app.soltar_drop(tiles::TRONCO, 4, 4, 60, 1.0);
+        assert!(app.items.len() >= 3 && app.items.len() <= 5);
+        assert!(app.items.iter().all(|it| it.recurso == tiles::MADERA));
+        app.items.clear();
+        app.soltar_drop(tiles::TNT, 4, 4, 60, 1.0);
+        assert!(app.items.is_empty(), "la TNT no dropea bloque");
+        for (bloque, esperado) in [
+            (tiles::PIEDRA, tiles::LADRILLO),
+            (tiles::CESPED, tiles::TIERRA),
+            (tiles::LOSA, tiles::LOSA_MITAD),
+        ] {
+            app.items.clear();
+            app.soltar_drop(bloque, 4, 4, 60, 1.0);
+            assert_eq!(app.items.len(), 1, "drop de {bloque}");
+            assert_eq!(app.items[0].recurso, esperado);
+        }
+        app.items.clear();
+        app.soltar_drop(tiles::LIBROS, 4, 4, 60, 1.0);
+        assert!(app.items.is_empty(), "la libreria no dropea bloque");
+    }
+
+    #[test]
+    fn la_tnt_encadenada_de_030s_usa_mecha_corta_y_el_creativo_no_encadena() {
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.items.clear();
+        app.zombis.clear();
+        let (cx, cy, cz) = (100, 100, 60);
+        for x in 92..110 {
+            for y in 92..110 {
+                for z in 52..=64 {
+                    app.nivel.set(x, y, z, tiles::AIRE);
+                }
+            }
+        }
+        app.nivel.set(cx + 2, cy, cz, tiles::TNT);
+        app.tnts.clear();
+        app.particulas.clear();
+        app.explotar(cx as f32 + 0.5, cy as f32 + 0.5, cz as f32 + 0.5);
+        assert_eq!(app.nivel.get(cx + 2, cy, cz), tiles::AIRE);
+        assert_eq!(app.tnts.len(), 1, "la TNT rota enciende otra PrimedTnt");
+        let vida = app.tnts[0].life;
+        assert!(vida >= 5 && vida <= 14, "mecha nextInt(10)+5, no 40: {vida}");
+        assert!(app.particulas.is_empty(), "explotar ya no suelta 500 particulas");
+
+        let mut cre = App::new("0.30-c", Modo::Clasico);
+        cre.items.clear();
+        cre.zombis.clear();
+        for x in 92..110 {
+            for y in 92..110 {
+                for z in 52..=64 {
+                    cre.nivel.set(x, y, z, tiles::AIRE);
+                }
+            }
+        }
+        cre.nivel.set(cx + 2, cy, cz, tiles::TNT);
+        cre.tnts.clear();
+        cre.explotar(cx as f32 + 0.5, cy as f32 + 0.5, cz as f32 + 0.5);
+        assert!(cre.tnts.is_empty(), "en creativo la TNT no encadena");
+    }
+
+    #[test]
+    fn tnt_encendida_se_desactiva_y_suelta_item_al_golpearla() {
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.zombis.clear();
+        app.jugador.y_rot = 0.0;
+        app.jugador.x_rot = 0.0;
+        let cam = app.jugador.camara(1.0);
+        let (tx, ty, tz) = (cam[0], cam[1] - 2.0, cam[2]);
+        app.tnts.push(Tnt::new_con_mecha(tx, ty, tz, 20));
+        app.items.clear();
+        assert_eq!(app.tnt_apuntada(1.0), Some(0));
+        app.raton_pulsado(MouseButton::Left);
+        assert!(app.tnts.is_empty(), "la TNT encendida se desactiva");
+        assert_eq!(app.items.len(), 1);
+        assert_eq!(app.items[0].recurso, tiles::TNT);
+    }
+
+    #[test]
+    fn la_explosion_respeta_los_tiles_no_rompibles_y_no_suelta_troncos_ni_agua() {
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.items.clear();
+        app.zombis.clear();
+        for x in 92..110 {
+            for y in 92..110 {
+                for z in 52..=64 {
+                    app.nivel.set(x, y, z, tiles::AIRE);
+                }
+            }
+        }
+        let cx = 100;
+        let cy = 100;
+        let cz = 60;
+        app.nivel.set(cx, cy, cz, tiles::PIEDRA);
+        app.nivel.set(cx + 1, cy, cz, tiles::TRONCO);
+        app.nivel.set(cx + 2, cy, cz, tiles::AGUA);
+        app.nivel.set(cx - 1, cy, cz, tiles::MENA_ORO);
+        app.nivel.set(cx, cy + 1, cz, tiles::ORO);
+        app.nivel.set(cx, cy - 1, cz, tiles::LOSA_MITAD);
+        app.nivel.set(cx, cy, cz + 1, tiles::OBSIDIANA);
+        app.nivel.set(cx, cy, cz - 1, tiles::BEDROCK);
+        app.explotar(cx as f32 + 0.5, cy as f32 + 0.5, cz as f32 + 0.5);
+        assert_eq!(app.nivel.get(cx, cy, cz), tiles::PIEDRA, "la piedra no se rompe");
+        assert_eq!(app.nivel.get(cx - 1, cy, cz), tiles::MENA_ORO);
+        assert_eq!(app.nivel.get(cx, cy + 1, cz), tiles::ORO);
+        assert_eq!(app.nivel.get(cx, cy - 1, cz), tiles::LOSA_MITAD);
+        assert_eq!(app.nivel.get(cx, cy, cz + 1), tiles::OBSIDIANA);
+        assert_eq!(app.nivel.get(cx, cy, cz - 1), tiles::BEDROCK);
+        assert_eq!(app.nivel.get(cx + 1, cy, cz), tiles::AIRE, "el tronco si se rompe");
+        assert_eq!(app.nivel.get(cx + 2, cy, cz), tiles::AIRE, "el agua se rompe sin drop");
+        assert!(
+            app.items.iter().all(|it| it.recurso != tiles::TRONCO),
+            "el tronco suelta tablones, nunca troncos"
+        );
+        assert!(
+            app.items.iter().all(|it| it.recurso != tiles::AGUA && it.recurso != tiles::LAVA),
+            "el agua no suelta item"
+        );
+        assert!(
+            app.items.iter().all(|it| it.recurso == tiles::MADERA),
+            "solo el tronco roto debe soltar algo: {:?}",
+            app.items.iter().map(|it| it.recurso).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn no_se_coloca_un_bloque_en_la_cabeza_de_otro_jugador() {
+        // Xray: la validacion local tambien mira las cajas de los demas
+        // jugadores; no se puede poner un bloque dentro de su cuerpo/cabeza.
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.pintura = tiles::PIEDRA;
+        app.jugador.set_pos(5.5, 5.5, 45.62);
+        for z in 39..43 {
+            for x in 9..12 {
+                for y in 9..12 {
+                    app.nivel.set(x, y, z, tiles::AIRE);
+                }
+            }
+        }
+        let base = PoseRed {
+            x: 10.5,
+            y: 10.5,
+            z: 40.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let mut z = crate::entity::Zombie::new(&app.nivel, 0.0, 0.0, 0.0);
+        z.piel = 0.0;
+        z.salud = 20;
+        let mut o = OtroJugador {
+            j: red::Jugador {
+                id: 1,
+                nombre: "Dani".to_string(),
+                x: base.x,
+                y: base.y,
+                z: base.z + 1.62,
+                yaw: base.yaw,
+                pitch: -base.pitch,
+            },
+            z,
+            objetivo: PoseRed::default(),
+            cola: VecDeque::new(),
+            visto: false,
+            dolor_t: 0.0,
+            muerte_t: 0.0,
+        };
+        colocar_otro(&mut o, base);
+        app.otros.push(o);
+        assert!(!app.colocacion_valida(10, 10, 40), "caja de los pies");
+        assert!(
+            !app.colocacion_valida(10, 10, 41),
+            "caja de la cabeza: el bloque nuevo la corta"
+        );
+        assert!(!app.casilla_libre(10, 10, 41), "casilla_libre tambien");
+        // Un bloque dos casillas por encima de la cabeza si vale.
+        app.nivel.set(10, 10, 42, tiles::AIRE);
+        assert!(app.colocacion_valida(10, 10, 42));
+    }
+
+    #[test]
+    fn el_jugador_de_030_s_sube_del_agua_por_la_orilla() {
+        // 0.30-s usa la rama de 0.13a con salto en liquido activo y el empuje
+        // de Mob.travel al chocar con la orilla.
+        let app = App::new("0.30-s", Modo::Clasico);
+        assert!(app.jugador.salto_en_liquido);
+        let mut nivel = Nivel::new(12345);
+        for x in 90..120 {
+            for y in 90..120 {
+                for z in 0..nivel.fondo {
+                    let id = if z <= 40 { tiles::PIEDRA } else { tiles::AIRE };
+                    nivel.set(x as i32, y as i32, z as i32, id);
+                }
+            }
+        }
+        for x in 90..120 {
+            for y in 90..101 {
+                for z in 41..=44 {
+                    nivel.set(x, y, z, tiles::PIEDRA);
+                }
+            }
+        }
+        for x in 90..120 {
+            for y in 101..120 {
+                for z in 41..=44 {
+                    nivel.set(x, y, z, tiles::AGUA);
+                }
+            }
+        }
+        let mut j = Jugador::new(256, 256, 64);
+        j.escalon = true;
+        j.salto_en_liquido = app.jugador.salto_en_liquido;
+        j.set_pos(105.5, 108.5, 43.0);
+        j.y_rot = 0.0;
+        let mut peor = f32::INFINITY;
+        for _ in 0..200 {
+            j.tick_con(&nivel, 1.0, 0.0, true, true, false, true);
+            peor = peor.min(j.bb.z0);
+            if j.y < 100.0 {
+                break;
+            }
+        }
+        assert!(peor >= 40.99, "se hundio hasta pie={peor:.3}");
+        assert!(j.y < 101.0, "no subio a la orilla: y={:.2}", j.y);
+        assert!(j.bb.z0 >= 43.9, "no salio del agua: pie={:.2}", j.bb.z0);
+    }
+
 }
