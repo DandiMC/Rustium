@@ -2640,6 +2640,32 @@ mod hud_rd_tests {
         assert!((y0 - 2.998).abs() < 0.001 && (y1 - 4.022).abs() < 0.001);
         assert!((z0 - 3.998).abs() < 0.001 && (z1 - 5.022).abs() < 0.001);
     }
+
+    // Barra de 0.30-s: la planta (arbusto id 6, flores y setas 36..=39) tiene
+    // que quedar centrada igual que un cubo y dentro de su casilla de 20.
+    #[test]
+    fn la_planta_de_la_barra_030_s_queda_centrada_como_un_cubo() {
+        let (w, h) = (854u32, 480u32);
+        let sw = w as f32 * 240.0 / h as f32;
+        let ty = 240.0 - 16.0;
+        let tx = sw / 2.0 - 90.0 + 2.0 * 20.0;
+        let cubo = hud_icono_barra_025(3, w, h, tx, ty, None, 1.0);
+        for id in [6u8, 36, 37, 38, 39] {
+            let planta = hud_icono_barra_025(id, w, h, tx, ty, None, 1.0);
+            let (cx0, cx1, cy0, cy1) = caja(&cubo, sw, 240.0);
+            let (px0, px1, py0, py1) = caja(&planta, sw, 240.0);
+            let ccx = (cx0 + cx1) * 0.5;
+            let ccy = (cy0 + cy1) * 0.5;
+            let pcx = (px0 + px1) * 0.5;
+            let pcy = (py0 + py1) * 0.5;
+            assert!((pcx - ccx).abs() < 2.0, "id {id}: centro x {pcx} vs {ccx}");
+            assert!((pcy - ccy).abs() < 2.0, "id {id}: centro y {pcy} vs {ccy}");
+            // La planta no se sale de la casilla de 20 de ancho.
+            assert!(px0 >= tx - 0.5, "id {id}: borde izq {px0} < casilla {tx}");
+            assert!(px1 <= tx + 20.5, "id {id}: borde der {px1} > casilla {}", tx + 20.0);
+            assert!(py1 <= ty + 13.0, "id {id}: borde inferior {py1} pisa los corazones");
+        }
+    }
 }
 
 fn hud_cubo_vertices_en(
@@ -2867,28 +2893,79 @@ fn hud_icono_barra_025(
     pop: Option<(f32, f32, f32)>,
     k: f32,
 ) -> Vec<Vertex> {
-    if id == 6 || matches!(id, 36..=39) {
-        // El arbusto y las plantas no son cubos: se dibujan como dos planos
-        // cruzados, con la misma escala 10 de la matriz del jar (no 0.625).
-        // Se generan a escala 1 y luego se escalan sus vertices alrededor del
-        // centro inferior, igual que el resto de iconos de la barra.
-        let sw = width as f32 * 240.0 / height.max(1) as f32;
-        let mut vs = hud_cubo_vertices_en(id, width, height, tx, ty, 1.0, pop);
-        if (k - 1.0).abs() > 0.0001 {
-            for v in &mut vs {
-                let gx = (v.pos[0] + 1.0) * 0.5 * sw;
-                let gy = (1.0 - v.pos[1]) * 0.5 * 240.0;
-                let gx2 = sw * 0.5 + (gx - sw * 0.5) * k;
-                let gy2 = 240.0 + (gy - 240.0) * k;
-                v.pos[0] = 2.0 * gx2 / sw - 1.0;
-                v.pos[1] = 1.0 - 2.0 * gy2 / 240.0;
-            }
-        }
-        return vs;
-    }
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     let sh = 240.0f32;
     let duv = 0.0624375f32;
+    let (s45, c45) = 45.0f32.to_radians().sin_cos();
+    let (s30, c30) = (-30.0f32).to_radians().sin_cos();
+    // La MISMA cadena de matrices para cubos y plantas: scale(-1,-1,-1),
+    // translate(-1.5, 0.5, 0.5), rot 45 Y, rot -30 X, translate(1, 0.5, 0),
+    // scale(10), pop y escala k de la interfaz. Devuelve (clip, gz) para que
+    // el cubo pueda descartar las caras traseras.
+    let proyecta = |vv: &[f32; 3]| -> ([f32; 3], f32) {
+        let mut x = -vv[0] - 1.5;
+        let mut y = -vv[1] + 0.5;
+        let mut z = -vv[2] + 0.5;
+        let (nx, nz) = (x * c45 + z * s45, -x * s45 + z * c45);
+        x = nx;
+        z = nz;
+        let (ny, nz2) = (y * c30 - z * s30, y * s30 + z * c30);
+        y = ny;
+        z = nz2;
+        let mut gx = tx + (x + 1.0) * 10.0;
+        let mut gy = ty + (y + 0.5) * 10.0;
+        let gz = z * 10.0;
+        if let Some((sx, sy, dy)) = pop {
+            gx = (gx - tx - 10.0) * sx + tx + 10.0;
+            gy = (gy - ty - 10.0) * sy + ty + 10.0 + dy;
+        }
+        gx = sw * 0.5 + (gx - sw * 0.5) * k;
+        gy = 240.0 + (gy - 240.0) * k;
+        (
+            [
+                2.0 * gx / sw - 1.0,
+                1.0 - 2.0 * gy / sh,
+                0.5 + gz * 0.01,
+            ],
+            gz,
+        )
+    };
+    if id == 6 || matches!(id, 36..=39) {
+        // Planta (arbusto, flor, seta): cruz de dos planos, suelo a techo, en
+        // las mismas coordenadas de bloque que el cubo (-2..-1, 0..1, 0..1).
+        // Antes se dibujaba con hud_cubo_vertices_en (escala 16 y otra
+        // matriz): salia 1.6 veces mas grande y pisaba la casilla vecina.
+        let tex = hud_textura(id, 1);
+        let u0 = (tex % 16) as f32 / 16.0;
+        let v0 = (tex / 16) as f32 / 16.0;
+        let mut out = Vec::with_capacity(2 * 12);
+        for r in 0..2usize {
+            let a = r as f32 * std::f32::consts::PI / 2.0 + std::f32::consts::FRAC_PI_4;
+            let xa = a.sin() * 0.5;
+            let za = a.cos() * 0.5;
+            let (x0, x1) = (-2.0 + 0.5 - xa, -2.0 + 0.5 + xa);
+            let (z0, z1) = (0.5 - za, 0.5 + za);
+            let (y0, y1) = (0.0, 1.0);
+            let quad = [
+                ([x0, y1, z0], [u0 + duv, v0]),
+                ([x1, y1, z1], [u0, v0]),
+                ([x1, y0, z1], [u0, v0 + duv]),
+                ([x0, y0, z0], [u0 + duv, v0 + duv]),
+            ];
+            let mut p = [[0.0f32; 3]; 4];
+            let mut uv = [[0.0f32; 2]; 4];
+            for (i, (pos, t)) in quad.iter().enumerate() {
+                p[i] = proyecta(pos).0;
+                uv[i] = *t;
+            }
+            // Sin culling: la cruz se emite en los dos sentidos, como
+            // hud_cruz_vertices y Bush.render.
+            for e in [0usize, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2] {
+                out.push(Vertex { pos: p[e], uv: uv[e], shade: 1.0 });
+            }
+        }
+        return out;
+    }
     // Los mismos vertigos de Tile.renderFace para el bloque en (-2, 0, 0):
     // con la cadena del jar el centro del cubo cae en el ancla (1.5, -0.5,
     // -0.5), que es lo que deja el icono centrado en su casilla.
@@ -2901,8 +2978,6 @@ fn hud_icono_barra_025(
         (0.6, 5, [[-1.0, 0.0, 1.0, 0.0, 1.0], [-1.0, 0.0, 0.0, 1.0, 1.0], [-1.0, 1.0, 0.0, 1.0, 0.0], [-1.0, 1.0, 1.0, 0.0, 0.0]]),
     ];
     let mut out = Vec::with_capacity(HUD_VERTS);
-    let (s45, c45) = 45.0f32.to_radians().sin_cos();
-    let (s30, c30) = (-30.0f32).to_radians().sin_cos();
     for (factor, cara, vs) in caras.iter() {
         let tex = hud_textura(id, *cara);
         let u0 = (tex % 16) as f32 / 16.0;
@@ -2913,35 +2988,9 @@ fn hud_icono_barra_025(
         for (i, v) in vs.iter().enumerate() {
             let mut vv = *v;
             hud_ajusta_losa(id, &mut vv);
-            // scale(-1,-1,-1) + translate(-1.5, 0.5, 0.5)
-            let mut x = -vv[0] - 1.5;
-            let mut y = -vv[1] + 0.5;
-            let mut z = -vv[2] + 0.5;
-            // rotate(45, Y)
-            let (nx, nz) = (x * c45 + z * s45, -x * s45 + z * c45);
-            x = nx;
-            z = nz;
-            // rotate(-30, X)
-            let (ny, nz2) = (y * c30 - z * s30, y * s30 + z * c30);
-            y = ny;
-            z = nz2;
-            // translate(1, 0.5, 0) y scale(10)
-            let mut gx = tx + (x + 1.0) * 10.0;
-            let mut gy = ty + (y + 0.5) * 10.0;
-            let gz = z * 10.0;
+            let (q, gz) = proyecta(&[vv[0], vv[1], vv[2]]);
+            p[i] = q;
             suma_gz += gz;
-            if let Some((sx, sy, dy)) = pop {
-                gx = (gx - tx - 10.0) * sx + tx + 10.0;
-                gy = (gy - ty - 10.0) * sy + ty + 10.0 + dy;
-            }
-            // Escala de interfaz alrededor del centro inferior de la GUI.
-            gx = sw * 0.5 + (gx - sw * 0.5) * k;
-            gy = 240.0 + (gy - 240.0) * k;
-            p[i] = [
-                2.0 * gx / sw - 1.0,
-                1.0 - 2.0 * gy / sh,
-                0.5 + gz * 0.01,
-            ];
             uv[i] = [u0 + vv[3] * duv, v0 + vv[4] * duv];
         }
         // Centro del cubo en gz=0; solo se pinta lo que mira a camara.
@@ -6985,13 +7034,16 @@ impl Renderer {
                 }
             }
             // Destello de dano de los claros: segundo pase aditivo encima.
+            // Sus vertices van en el buffer despues de los oscuros
+            // (off_brillo = lit_n + fondo_n), no justo detras de lit_n.
             if brillo_n > 0 {
                 if let Some(bg) = &self.model_bg {
                     pass.set_pipeline(&self.model_brillo_pipeline);
                     pass.set_bind_group(0, &self.model_bind_group, &[]);
                     pass.set_bind_group(1, bg, &[]);
                     pass.set_vertex_buffer(0, self.model_vbuf.slice(..));
-                    pass.draw(lit_n as u32..(lit_n + brillo_n) as u32, 0..1);
+                    let ini = (lit_n + fondo_n) as u32;
+                    pass.draw(ini..ini + brillo_n as u32, 0..1);
                 }
             }
             // Particulas a plena luz (antes del cambio de niebla).
@@ -7033,6 +7085,7 @@ impl Renderer {
                 || self.part_fondo_count > 0
                 || self.part_brillo_fondo_count > 0
                 || fondo_n > 0
+                || brillo_fondo_n > 0
             {
                 // Los zombis claros dejan el pipeline de modelos activo. Sin
                 // volver al del terreno, esta capa se dibujaba con el pipeline
@@ -7065,19 +7118,20 @@ impl Renderer {
                         pass.set_vertex_buffer(0, self.model_vbuf.slice(..));
                         pass.draw(lit_n as u32..(lit_n + fondo_n) as u32, 0..1);
                     }
-                    // Destello de dano de los oscuros, con su niebla.
-                    if brillo_fondo_n > 0 {
-                        if let Some(bg) = &self.model_bg {
-                            pass.set_pipeline(&self.model_brillo_pipeline);
-                            pass.set_bind_group(0, &self.model_fog_bind_group, &[]);
-                            pass.set_bind_group(1, bg, &[]);
-                            pass.set_vertex_buffer(0, self.model_vbuf.slice(..));
-                            pass.draw(
-                                (lit_n + fondo_n) as u32..(lit_n + fondo_n + brillo_fondo_n) as u32,
-                                0..1,
-                            );
-                        }
+                }
+                // Destello de dano de los oscuros, con su niebla. Va despues
+                // de lit_n + fondo_n + brillo_n, que es donde se subio.
+                if brillo_fondo_n > 0 {
+                    if let Some(bg) = &self.model_bg {
+                        pass.set_pipeline(&self.model_brillo_pipeline);
+                        pass.set_bind_group(0, &self.model_fog_bind_group, &[]);
+                        pass.set_bind_group(1, bg, &[]);
+                        pass.set_vertex_buffer(0, self.model_vbuf.slice(..));
+                        let ini = (lit_n + fondo_n + brillo_n) as u32;
+                        pass.draw(ini..ini + brillo_fondo_n as u32, 0..1);
                     }
+                }
+                if fondo_n > 0 || brillo_fondo_n > 0 {
                     // Las particulas de fondo que vienen detras vuelven al
                     // pipeline del terreno, que quiere su bind group en 0:
                     // dejar el del modelo abortaba wgpu en el siguiente draw.

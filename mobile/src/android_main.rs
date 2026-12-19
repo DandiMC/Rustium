@@ -23,6 +23,8 @@ fn android_main(app: AndroidApp) {
     if let Some(dir) = app.internal_data_path() {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::env::set_current_dir(&dir);
+        // Carpeta privada donde RustiumActivity copia el jar elegido con SAF.
+        std::env::set_var("RD_ANDROID_PRIVADO", &dir);
     }
     // La carpeta de jars que ve el menu. En Android nadie puede leer
     // %APPDATA%; el usuario copia `.minecraft/versions` en

@@ -665,6 +665,13 @@ fn es_030_s(version: &str) -> bool {
     version == "0.30-s"
 }
 
+/// La tecla Windows/Meta (keycode 219) solo salta en las RubyDung rd-*.
+/// En el resto de versiones (las Classic/jars) Jump es la 57 (espacio) y la
+/// 219 no esta en ninguna opcion: se ignora por completo.
+fn super_salta(version: &str) -> bool {
+    matches!(version, "rd-132211" | "rd-160052" | "rd-20090515")
+}
+
 /// 0.30 creativo (`0.30-c` y el reupload `0.30_01c`): su `level/b` ya sortea
 /// los seis tipos, a diferencia de 0.28/0.29, que solo dejan ovejas.
 fn es_030_c(version: &str) -> bool {
@@ -3502,10 +3509,13 @@ impl App {
                             Key::Character(c) => {
                                 self.keys.remove(c.to_ascii_lowercase().as_str());
                             }
-                            Key::Named(NamedKey::Space)
-                            | Key::Named(NamedKey::Super)
-                            | Key::Named(NamedKey::Meta) => {
+                            Key::Named(NamedKey::Space) => {
                                 self.keys.remove(" ");
+                            }
+                            Key::Named(NamedKey::Super) | Key::Named(NamedKey::Meta) => {
+                                if super_salta(self.version) {
+                                    self.keys.remove(" ");
+                                }
                             }
                             Key::Named(NamedKey::ArrowUp) => { self.keys.remove("arrowup"); }
                             Key::Named(NamedKey::ArrowDown) => { self.keys.remove("arrowdown"); }
@@ -3847,12 +3857,17 @@ impl App {
                                     self.keys.insert(c.to_ascii_lowercase());
                                 }
                             }
-                            // La tecla Windows/Meta tambien salta (keycode 219).
-                            Key::Named(NamedKey::Space)
-                            | Key::Named(NamedKey::Super)
-                            | Key::Named(NamedKey::Meta) => {
+                            // La tecla Windows/Meta solo salta en las rd
+                            // (keycode 219); en el resto no hace nada.
+                            Key::Named(NamedKey::Space) => {
                                 self.keys.insert(" ".to_string());
                                 self.salto_presionado = true;
+                            }
+                            Key::Named(NamedKey::Super) | Key::Named(NamedKey::Meta) => {
+                                if super_salta(self.version) {
+                                    self.keys.insert(" ".to_string());
+                                    self.salto_presionado = true;
+                                }
                             }
                             Key::Named(NamedKey::ArrowUp) => {
                                 self.keys.insert("arrowup".to_string());
@@ -4911,8 +4926,8 @@ impl App {
                 println!("PASO tipo={tipo} bloque={}", self.nivel.get(x, y, z));
             }
             // Entity.playSound: getVolume()*0.75 y getPitch() del jar.
-            let v = vol / (randf() * 0.4 + 1.0) * 0.5 * 0.75;
-            let p = tono / (randf() * 0.2 + 0.9);
+            let v = tiles::volumen_soundtype(vol, randf()) * 0.75;
+            let p = tiles::tono_soundtype(tono, randf());
             self.audio.tocar_con(&format!("step.{tipo}"), v, p);
         }
     }
@@ -4929,8 +4944,8 @@ impl App {
             return;
         };
         // getVolume()*0.75 y getPitch() del jar.
-        let v = vol / (randf() * 0.4 + 1.0) * 0.5 * 0.75;
-        let p = tono / (randf() * 0.2 + 0.9);
+        let v = tiles::volumen_soundtype(vol, randf()) * 0.75;
+        let p = tiles::tono_soundtype(tono, randf());
         let (x, y, z) = (
             self.zombis[i].e.x,
             self.zombis[i].e.y,
@@ -5541,6 +5556,111 @@ impl App {
         }
     }
 
+    /// Flechas (item/Arrow.java): danan a la primera entidad que tocan y las
+    /// clavadas del jugador se recogen al pasar por encima. Extraido del tick
+    /// para poder probar el vuelo y el dano sin el bucle de ventana.
+    fn resolver_flechas(&mut self) {
+        // Flechas (item/Arrow.java): danan a la primera entidad que tocan
+        // y las clavadas del jugador se recogen al pasar por encima.
+        if es_supervivencia(self.version) {
+            let mut k = 0;
+            while k < self.particulas.len() {
+                if !self.particulas[k].es_flecha || self.particulas[k].borrada {
+                    k += 1;
+                    continue;
+                }
+                let (fx, fy, fz, ox, oy, oz) = {
+                    let p = &self.particulas[k];
+                    (p.x, p.y, p.z, p.xo, p.yo, p.zo)
+                };
+                let (dano, de_jugador, dueno, clavada, tiempo) = {
+                    let p = &self.particulas[k];
+                    (p.dano, p.de_jugador, p.dueno, p.clavada, p.tiempo())
+                };
+                let caja = barrido(ox, oy, oz, fx, fy, fz);
+                // Arrow.playerTouch: solo las del jugador, ya clavadas.
+                if clavada
+                    && de_jugador
+                    && !self.muerto
+                    && self.flechas < 99
+                    && self.jugador.bb.intersects(&caja)
+                {
+                    self.flechas += 1;
+                    self.particulas[k].borrada = true;
+                    k += 1;
+                    continue;
+                }
+                if clavada {
+                    k += 1;
+                    continue;
+                }
+                // Primer mob al que toca; Arrow ignora a su dueno durante
+                // los 5 primeros ticks.
+                let mut golpeado = None;
+                for (j, z) in self.zombis.iter().enumerate() {
+                    if z.salud <= 0 || (dueno == Some(z.id) && tiempo <= 5) {
+                        continue;
+                    }
+                    if z.e.bb.intersects(&caja) {
+                        golpeado = Some(j);
+                        break;
+                    }
+                }
+                if let Some(j) = golpeado {
+                    let (zx, zy) = (self.zombis[j].e.x, self.zombis[j].e.y);
+                    // hurt(flecha, damage): BasicAttackAI apunta al dueno.
+                    self.zombis[j].hurt(dano, Some((fx - zx, fy - zy)));
+                    let tipo_vic = self.zombis[j].tipo;
+                    if !matches!(tipo_vic, TipoMob::Cerdo | TipoMob::Oveja) {
+                        match dueno {
+                            Some(id) => {
+                                let tipo_at = self
+                                    .zombis
+                                    .iter()
+                                    .find(|o| o.id == id)
+                                    .map(|o| o.tipo);
+                                if tipo_at != Some(tipo_vic) {
+                                    self.zombis[j].atacando = true;
+                                    self.zombis[j].objetivo = Some(id);
+                                }
+                            }
+                            None => {
+                                if !matches!(tipo_vic, TipoMob::Cerdo | TipoMob::Oveja) {
+                                    self.zombis[j].atacando = true;
+                                    self.zombis[j].objetivo = None;
+                                }
+                            }
+                        }
+                    }
+                    if self.zombis[j].salud <= 0 {
+                        // Arrow.awardKillScore se lo pasa a su dueno.
+                        self.matar_mob(
+                            j,
+                            if dueno.is_some() {
+                                Asesino::Mob
+                            } else {
+                                Asesino::Jugador
+                            },
+                        );
+                    }
+                    self.particulas[k].borrada = true;
+                    k += 1;
+                    continue;
+                }
+                // El jugador (Player.isShootable): le da cualquier flecha
+                // menos la suya propia en los 5 primeros ticks.
+                if !self.muerto
+                    && !(de_jugador && tiempo <= 5)
+                    && self.jugador.bb.intersects(&caja)
+                {
+                    self.dano_jugador_desde(dano, Some((fx, fy)));
+                    self.particulas[k].borrada = true;
+                }
+                k += 1;
+            }
+        }
+    }
+
     fn disparar_jugador(&mut self) {
         if self.muerto {
             return;
@@ -5687,7 +5807,7 @@ impl App {
             t.y,
             t.z,
             tiles::TNT,
-            tiles::textura_particula(tiles::TNT),
+            tiles::textura_item(tiles::TNT),
         ));
         true
     }
@@ -5706,7 +5826,7 @@ impl App {
                 self.zombis[i].e.y,
                 self.zombis[i].e.z + self.zombis[i].altura_jar(),
             );
-            let tex = tiles::textura_particula(tiles::TELA_BLANCA);
+            let tex = tiles::textura_item(tiles::TELA_BLANCA);
             for _ in 0..n {
                 self.items.push(Item::nuevo(
                     zx,
@@ -5784,7 +5904,7 @@ impl App {
                 self.zombis[i].e.y,
                 self.zombis[i].e.z + self.zombis[i].altura_jar(),
             );
-            let tex = tiles::textura_particula(tiles::CHAMPINON_MARRON);
+            let tex = tiles::textura_item(tiles::CHAMPINON_MARRON);
             for _ in 0..n {
                 self.items.push(Item::nuevo(zx, zy, zz, tiles::CHAMPINON_MARRON, tex));
             }
@@ -5992,7 +6112,7 @@ impl App {
                 y as f32 + randf() * 0.7 + 0.15,
                 z as f32 + randf() * 0.7 + 0.15,
             );
-            let tex = tiles::textura_particula(drop);
+            let tex = tiles::textura_item(drop);
             self.items.push(Item::nuevo(ix, iy, iz, drop, tex));
         }
     }
@@ -6099,6 +6219,21 @@ impl App {
         true
     }
 
+    /// Volumen y tono de colocar un bloque: mismo SoundType del jar que al
+    /// romper, con `(getVolume()+1)/2` y `getPitch()*0.8`.
+    fn sonar_colocar(&mut self, id: u8) {
+        if !self.sonido || !(es_tardia(self.version) || es_030_s(self.version)) {
+            return;
+        }
+        let (tipo, vol, tono) = tiles::sonido(id);
+        if tipo.is_empty() {
+            return;
+        }
+        let v = (tiles::volumen_soundtype(vol, randf()) + 1.0) / 2.0;
+        let p = tiles::tono_soundtype(tono, randf()) * 0.8;
+        self.audio.tocar_con(&format!("step.{tipo}"), v, p);
+    }
+
     /// Coloca el bloque elegido. La esponja de 0.0.19a chupa el agua de un
     /// cubo de 5x5x5 y desaparece; si no hay agua, se queda puesta.
     fn colocar(&mut self, x: i32, y: i32, z: i32) -> bool {
@@ -6148,6 +6283,7 @@ impl App {
                 }
             }
             self.red_bloque((x, y, z), id);
+            self.sonar_colocar(id);
             if agua > 0 {
                 self.chat(format!("La esponja absorbe {agua} bloques de agua."));
             }
@@ -6160,6 +6296,7 @@ impl App {
             if self.nivel.get(x, y, z) == tiles::LOSA_MITAD {
                 if self.nivel.set(x, y, z, tiles::LOSA) {
                     self.red_bloque((x, y, z), tiles::LOSA);
+                    self.sonar_colocar(tiles::LOSA_MITAD);
                 }
                 return true;
             }
@@ -6168,6 +6305,7 @@ impl App {
             {
                 if self.nivel.set(x, y, z - 1, tiles::LOSA) {
                     self.red_bloque((x, y, z - 1), tiles::LOSA);
+                    self.sonar_colocar(tiles::LOSA_MITAD);
                 }
                 return true;
             }
@@ -6175,6 +6313,7 @@ impl App {
         let puesto = self.nivel.set(x, y, z, id);
         if puesto {
             self.red_bloque((x, y, z), id);
+            self.sonar_colocar(id);
         }
         puesto
     }
@@ -6321,8 +6460,8 @@ impl App {
                 let (tipo, vol, tono) = tiles::sonido(id);
                 if !tipo.is_empty() {
                     // GameMode.b: (getVolume()+1)/2 y getPitch()*0.8.
-                    let v = (vol / (randf() * 0.4 + 1.0) * 0.5 + 1.0) / 2.0;
-                    let p = tono / (randf() * 0.2 + 0.9) * 0.8;
+                    let v = (tiles::volumen_soundtype(vol, randf()) + 1.0) / 2.0;
+                    let p = tiles::tono_soundtype(tono, randf()) * 0.8;
                     self.audio.tocar_con(&format!("step.{tipo}"), v, p);
                 }
             }
@@ -8721,105 +8860,7 @@ impl App {
                 // Level.tick llama a maybeSpawnMobs todos los ticks, no cada 4 s.
                 self.intentar_spawn_survival();
             }
-            // Flechas (item/Arrow.java): danan a la primera entidad que tocan
-            // y las clavadas del jugador se recogen al pasar por encima.
-            if es_supervivencia(self.version) {
-                let mut k = 0;
-                while k < self.particulas.len() {
-                    if !self.particulas[k].es_flecha || self.particulas[k].borrada {
-                        k += 1;
-                        continue;
-                    }
-                    let (fx, fy, fz, ox, oy, oz) = {
-                        let p = &self.particulas[k];
-                        (p.x, p.y, p.z, p.xo, p.yo, p.zo)
-                    };
-                    let (dano, de_jugador, dueno, clavada, tiempo) = {
-                        let p = &self.particulas[k];
-                        (p.dano, p.de_jugador, p.dueno, p.clavada, p.tiempo())
-                    };
-                    let caja = barrido(ox, oy, oz, fx, fy, fz);
-                    // Arrow.playerTouch: solo las del jugador, ya clavadas.
-                    if clavada
-                        && de_jugador
-                        && !self.muerto
-                        && self.flechas < 99
-                        && self.jugador.bb.intersects(&caja)
-                    {
-                        self.flechas += 1;
-                        self.particulas[k].borrada = true;
-                        k += 1;
-                        continue;
-                    }
-                    if clavada {
-                        k += 1;
-                        continue;
-                    }
-                    // Primer mob al que toca; Arrow ignora a su dueno durante
-                    // los 5 primeros ticks.
-                    let mut golpeado = None;
-                    for (j, z) in self.zombis.iter().enumerate() {
-                        if z.salud <= 0 || (dueno == Some(z.id) && tiempo <= 5) {
-                            continue;
-                        }
-                        if z.e.bb.intersects(&caja) {
-                            golpeado = Some(j);
-                            break;
-                        }
-                    }
-                    if let Some(j) = golpeado {
-                        let (zx, zy) = (self.zombis[j].e.x, self.zombis[j].e.y);
-                        // hurt(flecha, damage): BasicAttackAI apunta al dueno.
-                        self.zombis[j].hurt(dano, Some((fx - zx, fy - zy)));
-                        let tipo_vic = self.zombis[j].tipo;
-                        if !matches!(tipo_vic, TipoMob::Cerdo | TipoMob::Oveja) {
-                            match dueno {
-                                Some(id) => {
-                                    let tipo_at = self
-                                        .zombis
-                                        .iter()
-                                        .find(|o| o.id == id)
-                                        .map(|o| o.tipo);
-                                    if tipo_at != Some(tipo_vic) {
-                                        self.zombis[j].atacando = true;
-                                        self.zombis[j].objetivo = Some(id);
-                                    }
-                                }
-                                None => {
-                                    if !matches!(tipo_vic, TipoMob::Cerdo | TipoMob::Oveja) {
-                                        self.zombis[j].atacando = true;
-                                        self.zombis[j].objetivo = None;
-                                    }
-                                }
-                            }
-                        }
-                        if self.zombis[j].salud <= 0 {
-                            // Arrow.awardKillScore se lo pasa a su dueno.
-                            self.matar_mob(
-                                j,
-                                if dueno.is_some() {
-                                    Asesino::Mob
-                                } else {
-                                    Asesino::Jugador
-                                },
-                            );
-                        }
-                        self.particulas[k].borrada = true;
-                        k += 1;
-                        continue;
-                    }
-                    // El jugador (Player.isShootable): le da cualquier flecha
-                    // menos la suya propia en los 5 primeros ticks.
-                    if !self.muerto
-                        && !(de_jugador && tiempo <= 5)
-                        && self.jugador.bb.intersects(&caja)
-                    {
-                        self.dano_jugador_desde(dano, Some((fx, fy)));
-                        self.particulas[k].borrada = true;
-                    }
-                    k += 1;
-                }
-            }
+            self.resolver_flechas();
             if self.muerto {
                 // Player.die no para la fisica: el cadaver cae y se desliza, y
                 // la camara lo sigue (con la caja de 0.2 y el ojo a 0.1).
@@ -10372,6 +10413,133 @@ mod tests {
         app.zombis.push(creeper);
         app.golpear_mob(0);
         assert_eq!(app.puntuacion, 100 + 250);
+    }
+
+    #[test]
+    fn la_tecla_windows_solo_salta_en_las_rd() {
+        assert!(super_salta("rd-132211"));
+        assert!(super_salta("rd-160052"));
+        assert!(super_salta("rd-20090515"));
+        assert!(!super_salta("0.30-s"));
+        assert!(!super_salta("c0.0.12a"));
+        assert!(!super_salta("0.24_SURVIVAL_TEST"));
+    }
+
+    #[test]
+    fn el_destello_de_un_cerdo_dura_10_ticks_y_se_reinicia() {
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.sonido = false;
+        app.zombis.clear();
+        let mut cerdo = Zombie::new_tipo(
+            &app.nivel,
+            app.jugador.x + 2.0,
+            app.jugador.y,
+            app.jugador.z,
+            TipoMob::Cerdo,
+        );
+        cerdo.invulnerable_max = 20;
+        cerdo.creativo = false;
+        cerdo.salud = 10;
+        app.zombis.push(cerdo);
+        app.golpear_mob(0);
+        assert_eq!(app.zombis[0].salud, 6);
+        assert_eq!(app.zombis[0].invulnerable, 20);
+        assert!(app.zombis[0].invulnerable > app.zombis[0].invulnerable_max - 10);
+        for _ in 0..9 {
+            app.zombis[0].tick_survival(&app.nivel, false, false, false);
+        }
+        assert_eq!(app.zombis[0].invulnerable, 11);
+        assert!(app.zombis[0].invulnerable > app.zombis[0].invulnerable_max - 10);
+        app.zombis[0].tick_survival(&app.nivel, false, false, false);
+        assert_eq!(app.zombis[0].invulnerable, 10);
+        assert!(!(app.zombis[0].invulnerable > app.zombis[0].invulnerable_max - 10));
+        // Pasada la mitad, el golpe vuelve a poner invulnerableTime a 20.
+        app.golpear_mob(0);
+        assert_eq!(app.zombis[0].invulnerable, 20);
+        assert_eq!(app.zombis[0].salud, 2);
+        assert!(app.zombis[0].invulnerable > app.zombis[0].invulnerable_max - 10);
+    }
+
+    #[test]
+    fn el_esqueleto_dispara_flechas_que_vuelan_y_danan_tres() {
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.sonido = false;
+        app.zombis.clear();
+        app.particulas.clear();
+        app.muerto = false;
+        app.salud = 20;
+        let pxi = app.jugador.x.floor() as i32;
+        let pyi = app.jugador.y.floor() as i32;
+        let pzi = (app.jugador.z - 1.62).floor() as i32;
+        for dx in -1..=7 {
+            for dy in -2..=2 {
+                for z in (pzi + 1)..=(pzi + 5) {
+                    app.nivel.set(pxi + dx, pyi + dy, z, tiles::AIRE);
+                }
+                app.nivel.set(pxi + dx, pyi + dy, pzi, tiles::PIEDRA);
+            }
+        }
+        let px = pxi as f32 + 0.5;
+        let py = pyi as f32 + 0.5;
+        let pie = pzi as f32 + 1.0;
+        app.jugador.set_pos(px, py, pie + 1.62);
+        let sx = px + 5.0;
+        let mut esq = Zombie::new_tipo(&app.nivel, sx, py, pie, TipoMob::Esqueleto);
+        esq.e.set_pos(sx, py, pie);
+        esq.invulnerable_max = 20;
+        esq.atacando = true;
+        let (rot, pitch) = rumbo_hacia(
+            app.jugador.x - sx,
+            app.jugador.y - py,
+            app.jugador.z - (pie + esq.altura_jar()),
+        );
+        esq.rot = rot;
+        esq.x_rot = pitch;
+        let id = esq.id;
+        app.zombis.push(esq);
+        app.disparar_mob(0);
+        let f = app
+            .particulas
+            .iter()
+            .find(|p| p.es_flecha)
+            .expect("el esqueleto crea la flecha");
+        assert!(!f.de_jugador);
+        assert_eq!(f.dano, 3);
+        assert_eq!(f.dueno, Some(id));
+        assert_eq!((f.xo, f.yo, f.zo), (f.x, f.y, f.z));
+        let (x0, y0, z0) = (f.x, f.y, f.z);
+        app.particulas[0].tick(&app.nivel);
+        let f = &app.particulas[0];
+        assert!(!f.borrada, "la flecha no se borra al salir");
+        assert!(!f.clavada, "la flecha no queda clavada en el sitio");
+        assert!(
+            (f.x - x0).abs() + (f.y - y0).abs() + (f.z - z0).abs() > 0.1,
+            "la flecha se mueve en el primer tick"
+        );
+        // Vuelo recto hacia el jugador: impacta y quita 3 de vida.
+        app.particulas.clear();
+        app.particulas.push(Particula::nueva_flecha(
+            px + 2.0,
+            py,
+            app.jugador.z,
+            -1.0,
+            0.0,
+            0.0,
+            false,
+            Some(id),
+            1.0,
+            3,
+        ));
+        for _ in 0..10 {
+            for p in app.particulas.iter_mut() {
+                p.tick(&app.nivel);
+            }
+            app.resolver_flechas();
+            if app.salud < 20 {
+                break;
+            }
+        }
+        assert_eq!(app.salud, 17, "la flecha del esqueleto hace 3 de dano");
     }
 
     #[test]

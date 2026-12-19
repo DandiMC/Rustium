@@ -129,6 +129,37 @@ fn ocultar_barras_sistema(event_loop: &ActiveEventLoop) {
     }
 }
 
+/// Abre el selector de archivos de Android (SAF) mediante RustiumActivity.
+/// Devuelve el error para que el menu lo ensene si no hay selector.
+#[cfg(target_os = "android")]
+fn abrir_selector_jar(event_loop: &ActiveEventLoop) -> Result<(), String> {
+    use winit::platform::android::ActiveEventLoopExtAndroid;
+    let app = event_loop.android_app();
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }
+        .map_err(|e| format!("sin JavaVM: {e}"))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|e| format!("hilo Java: {e}"))?;
+    let actividad =
+        unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
+    let clase = env
+        .find_class("com/dandimc/rustium/RustiumActivity")
+        .map_err(|e| format!("clase del selector: {e}"))?;
+    env.call_static_method(
+        clase,
+        "elegirJar",
+        "(Landroid/app/Activity;)V",
+        &[jni::objects::JValue::Object(&actividad)],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("selector de archivos: {e}"))
+}
+
+#[cfg(not(target_os = "android"))]
+fn abrir_selector_jar(_event_loop: &ActiveEventLoop) -> Result<(), String> {
+    Err("el selector de archivos solo esta en Android".to_string())
+}
+
 // Paleta del launcher de escritorio (`src/bin/rustium.rs`, modulo `ui`).
 const BG_TOP: egui::Color32 = egui::Color32::from_rgb(34, 16, 33);
 const BG_BOTTOM: egui::Color32 = egui::Color32::from_rgb(9, 6, 12);
@@ -210,6 +241,13 @@ enum EstadoPerfil {
     Error(String),
 }
 
+/// Jar elegido con el selector de Android y copiado a la carpeta privada.
+#[derive(Clone)]
+struct JarElegido {
+    ruta: PathBuf,
+    nombre: String,
+}
+
 struct Gpu {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -230,6 +268,12 @@ pub struct Launcher {
     icono_build: String,
     /// Jar presente en la carpeta para cada build, en el orden de `BUILDS`.
     jars: Vec<bool>,
+    /// Jar elegido con el selector de Android (carpeta privada).
+    jar_elegido: Option<JarElegido>,
+    /// Sello (mtime, tamano) del ultimo jar elegido comprobado.
+    jar_elegido_sello: Option<(u64, u64)>,
+    /// Ultima comprobacion periodica del archivo copiado por RustiumActivity.
+    ultimo_jar_check: std::time::Instant,
     /// Mensaje de la ultima comprobacion de carpeta.
     aviso: String,
     /// Cuando se reviso la carpeta por ultima vez (el pie enseña los segundos).
@@ -296,6 +340,9 @@ impl Launcher {
             seleccion: recordada.unwrap_or_else(primera_disponible),
             icono_build: String::new(),
             jars: Vec::new(),
+            jar_elegido: None,
+            jar_elegido_sello: None,
+            ultimo_jar_check: std::time::Instant::now() - std::time::Duration::from_secs(5),
             aviso: String::new(),
             ultimo_escaneo: std::time::Instant::now(),
             scroll_a_seleccion: recordada.is_some(),
@@ -643,6 +690,72 @@ impl Launcher {
         self.escanear_mundos();
     }
 
+    /// Carpeta privada donde RustiumActivity deja el jar elegido.
+    fn dir_jar_elegido() -> Option<PathBuf> {
+        std::env::var_os("RD_ANDROID_PRIVADO")
+            .map(PathBuf::from)
+            .map(|d| d.join("jar_elegido"))
+    }
+
+    /// Lee el jar que copio el selector de Android. Solo recalcula cuando
+    /// cambia el archivo o el nombre. Un jar sin terrain.png 256x256 se
+    /// rechaza con un aviso y no tapa a los jars de RD_ANDROID_FILES/jars.
+    fn revisar_jar_elegido(&mut self) {
+        let Some(dir) = Self::dir_jar_elegido() else {
+            return;
+        };
+        let ruta = dir.join("elegido.jar");
+        let meta = dir.join("elegido.txt");
+        let (Ok(rm), Ok(mm)) = (std::fs::metadata(&ruta), std::fs::metadata(&meta)) else {
+            if self.jar_elegido.is_some() {
+                self.jar_elegido = None;
+            }
+            return;
+        };
+        let sello = |m: &std::fs::Metadata| {
+            m.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0)
+        };
+        let s = (sello(&rm), mm.len());
+        if self.jar_elegido_sello == Some(s) && self.jar_elegido.is_some() {
+            return;
+        }
+        let nombre = std::fs::read_to_string(&meta)
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "jar elegido".to_string());
+        let valido = crate::render::cargar_atlas_de_ruta(&ruta.to_string_lossy())
+            .map(|(w, h, _)| w == 256 && h == 256)
+            .unwrap_or(false);
+        self.jar_elegido_sello = Some(s);
+        if valido {
+            self.jar_elegido = Some(JarElegido {
+                ruta,
+                nombre: nombre.clone(),
+            });
+            self.aviso = format!("Jar elegido: {nombre} (texturas activas)");
+        } else {
+            self.jar_elegido = None;
+            self.aviso = format!(
+                "El archivo elegido no sirve (debe ser .jar o .zip con terrain.png): {nombre}"
+            );
+        }
+    }
+
+    fn quitar_jar_elegido(&mut self) {
+        if let Some(dir) = Self::dir_jar_elegido() {
+            let _ = std::fs::remove_file(dir.join("elegido.jar"));
+            let _ = std::fs::remove_file(dir.join("elegido.txt"));
+        }
+        self.jar_elegido = None;
+        self.jar_elegido_sello = None;
+        self.aviso = "Jar elegido quitado: se usan los jars de la carpeta".to_string();
+    }
+
     fn escanear(&mut self) {
         let raiz = PathBuf::from(&self.raiz_jars);
         self.jars = versiones::BUILDS
@@ -657,6 +770,7 @@ impl Launcher {
         } else {
             format!("La carpeta no existe: {}", raiz.display())
         };
+        self.revisar_jar_elegido();
     }
 
     /// Crea ventana, superficie y el pintor de egui.
@@ -795,6 +909,12 @@ impl Launcher {
         ocultar_barras_sistema(event_loop);
         self.gpu = None;
         std::env::set_var("RD_MC", &self.raiz_jars);
+        // El jar elegido con el selector de Android manda para las texturas:
+        // render lo lee como RD_ATLAS antes que el jar de la carpeta.
+        match &self.jar_elegido {
+            Some(j) => std::env::set_var("RD_ATLAS", &j.ruta),
+            None => std::env::remove_var("RD_ATLAS"),
+        }
         std::env::set_var("RD_GUI_ESCALA", format!("{:.2}", self.escala_gui));
         // Cada instancia guarda su level.dat en su propia carpeta. El id de la
         // carpeta es el de la instancia, no siempre el de la build: las
@@ -847,6 +967,10 @@ impl Launcher {
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let Some(mut gpu) = self.gpu.take() else { return };
+        if self.ultimo_jar_check.elapsed().as_millis() >= 300 {
+            self.ultimo_jar_check = std::time::Instant::now();
+            self.revisar_jar_elegido();
+        }
         let build_icono = self
             .instancias
             .get(self.instancia_sel)
@@ -899,7 +1023,7 @@ impl Launcher {
         let mut jugar: Option<usize> = None;
         let mut escanear = false;
         let salida = gpu.egui.run(entrada, |ctx| {
-            self.menu(ctx, &mut jugar, &mut escanear);
+            self.menu(event_loop, ctx, &mut jugar, &mut escanear);
         });
         gpu.estado_egui
             .handle_platform_output(&gpu.window, salida.platform_output);
@@ -1659,7 +1783,12 @@ impl Launcher {
     }
 
     /// Ajustes: nombre, sensibilidad, red y jars. Todo se guarda en config.txt.
-    fn seccion_ajustes(&mut self, ui: &mut egui::Ui) {
+    fn seccion_ajustes(
+        &mut self,
+        ui: &mut egui::Ui,
+        elegir_jar: &mut bool,
+        quitar_jar: &mut bool,
+    ) {
         let mut nombre = self.nombre.clone();
         let mut sens = self.sens;
         let mut escala = self.escala_gui;
@@ -1872,6 +2001,51 @@ impl Launcher {
                     {
                         reescanear = true;
                     }
+                    ui.add_space(4.0);
+                    if cfg!(target_os = "android") {
+                        let b = egui::Button::new(
+                            egui::RichText::new("Elegir jar de Descargas (.jar / .zip)")
+                                .font(display(13.0))
+                                .color(TEXT),
+                        )
+                        .fill(GLASS)
+                        .stroke(egui::Stroke::new(1.0, MAGENTA))
+                        .corner_radius(10)
+                        .min_size(egui::vec2(ui.available_width(), 40.0));
+                        if ui.add(b).clicked() {
+                            *elegir_jar = true;
+                        }
+                        if let Some(j) = &self.jar_elegido {
+                            ui.label(
+                                egui::RichText::new(format!("Elegido: {}", j.nombre))
+                                    .size(11.0)
+                                    .color(GREEN),
+                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Quitar jar elegido").size(13.0),
+                                    )
+                                    .fill(GLASS)
+                                    .stroke(egui::Stroke::new(1.0, EDGE))
+                                    .corner_radius(10)
+                                    .min_size(egui::vec2(ui.available_width(), 36.0)),
+                                )
+                                .clicked()
+                            {
+                                *quitar_jar = true;
+                            }
+                        } else {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Abre el selector de Android (Descargas). Vale un .jar o .zip con terrain.png dentro; se copia a la carpeta privada de Rustium.",
+                                )
+                                .size(10.0)
+                                .color(MUTED),
+                            );
+                        }
+                        ui.add_space(4.0);
+                    }
                     ui.label(
                         egui::RichText::new(&aviso)
                             .size(10.0)
@@ -1910,7 +2084,13 @@ impl Launcher {
         }
     }
 
-    fn menu(&mut self, ctx: &egui::Context, jugar: &mut Option<usize>, escanear: &mut bool) {
+    fn menu(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        ctx: &egui::Context,
+        jugar: &mut Option<usize>,
+        escanear: &mut bool,
+    ) {
         fondo(ctx);
 
         let jars = self.jars.clone();
@@ -1919,6 +2099,8 @@ impl Launcher {
         let logo = self.textura_logo(ctx);
         let mut seleccion = self.seleccion;
         let mut filtro = self.filtro.clone();
+        let mut elegir_jar = false;
+        let mut quitar_jar = false;
         let build = &versiones::BUILDS[seleccion];
 
         egui::TopBottomPanel::top("cabecera")
@@ -2104,7 +2286,9 @@ impl Launcher {
                         Seccion::Mundos => self.seccion_mundos(ui),
                         Seccion::Instancias => self.seccion_instancias(ui, jugar),
                         Seccion::Capturas => self.seccion_capturas(ui),
-                        Seccion::Ajustes => self.seccion_ajustes(ui),
+                        Seccion::Ajustes => {
+                            self.seccion_ajustes(ui, &mut elegir_jar, &mut quitar_jar)
+                        }
                         Seccion::Jugar => {}
                     }
                     return;
@@ -2120,6 +2304,35 @@ impl Launcher {
                             .color(MUTED),
                         );
                     }
+                }
+                // Selector de jar del sistema (SAF) en Android: queda a mano
+                // en Jugar y sigue estando tambien en Ajustes.
+                #[cfg(target_os = "android")]
+                {
+                    let ancho = ui.available_width();
+                    let b = egui::Button::new(
+                        egui::RichText::new("Elegir jar de Descargas (.jar / .zip)")
+                            .font(display(13.0))
+                            .color(TEXT),
+                    )
+                    .fill(GLASS)
+                    .stroke(egui::Stroke::new(1.0, MAGENTA))
+                    .corner_radius(10)
+                    .min_size(egui::vec2(ancho, 36.0));
+                    if ui.add(b).clicked() {
+                        elegir_jar = true;
+                    }
+                    if let Some(j) = &self.jar_elegido {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("Texturas: {}", j.nombre))
+                                    .size(10.5)
+                                    .color(GREEN),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    ui.add_space(6.0);
                 }
                 // Con 48 builds, un buscador ahorra mucho desplazamiento.
                 ui.horizontal(|ui| {
@@ -2194,6 +2407,14 @@ impl Launcher {
                 }
             });
 
+        if quitar_jar {
+            self.quitar_jar_elegido();
+        }
+        if elegir_jar {
+            if let Err(e) = abrir_selector_jar(event_loop) {
+                self.aviso = format!("No se pudo abrir el selector: {e}");
+            }
+        }
         if let Some(i) = self.captura_abierta {
             if i < self.capturas.len() {
                 let ruta = self.capturas[i].ruta.clone();
@@ -2382,6 +2603,8 @@ impl Launcher {
                     }
                     if !build.disponible {
                         chip(ui, "NO ENTRA EN EL APK", MUTED);
+                    } else if self.jar_elegido.is_some() {
+                        chip(ui, "TEXTURAS DEL JAR ELEGIDO", GREEN);
                     } else if jar {
                         chip(ui, "TEXTURAS DEL JAR", GREEN);
                     } else if let Some(id) = prestado {
@@ -2398,6 +2621,8 @@ impl Launcher {
                 ui.add_space(6.0);
                 let texto = if !build.disponible {
                     "Su motor no esta en la biblioteca: elige otra build.".to_owned()
+                } else if let Some(j) = &self.jar_elegido {
+                    format!("Usa las texturas del jar elegido: {}.", j.nombre)
                 } else if jar {
                     "El jar esta en la carpeta: usa sus texturas y sonidos.".to_owned()
                 } else if let Some(id) = prestado {
@@ -3115,6 +3340,9 @@ impl ApplicationHandler for Launcher {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "android")]
         ocultar_barras_sistema(event_loop);
+        if matches!(self.estado, Estado::Menu) {
+            self.revisar_jar_elegido();
+        }
         if matches!(self.estado, Estado::Menu) && self.gpu.is_none() {
             self.crear_gpu(event_loop);
         } else if let Estado::Juego(app) = &mut self.estado {

@@ -8433,7 +8433,23 @@ mod ui {
         for c in ["**", "__", "~~", "`"] {
             s = s.replace(c, "");
         }
-        let s = s.replace('*', "");
+        let s = s.replace('*', " ");
+        // Tablas Markdown: los separadores y las barras no son texto.
+        let s = s.replace('|', " ");
+        // Etiquetas HTML sueltas (<br>, <img ...>, <details>): se quitan.
+        let mut sin_html = String::with_capacity(s.len());
+        let mut dentro = false;
+        for c in s.chars() {
+            if c == '<' {
+                dentro = true;
+            } else if c == '>' && dentro {
+                dentro = false;
+                sin_html.push(' ');
+            } else if !dentro {
+                sin_html.push(c);
+            }
+        }
+        let s = sin_html;
         // Las barras invertidas solo escapan signos en markdown: se quitan.
         let mut out = String::with_capacity(s.len());
         let mut chars = s.chars().peekable();
@@ -8512,9 +8528,20 @@ mod ui {
                 cerrar(&mut actual, &mut lineas);
                 continue;
             }
+            // Separadores de tablas Markdown: solo guiones, dos puntos y barras.
+            if l.chars().all(|c| matches!(c, '-' | ':' | '|' | ' ')) && l.contains('-') {
+                continue;
+            }
             if let Some(resto) = texto_de_lista(l) {
                 cerrar(&mut actual, &mut lineas);
-                actual.push_str(&sin_markdown(resto));
+                let resto = resto
+                    .trim_start_matches("[ ] ")
+                    .trim_start_matches("[x] ")
+                    .trim_start_matches("[X] ");
+                let limpio = sin_markdown(resto);
+                if !limpio.is_empty() {
+                    actual.push_str(&limpio);
+                }
                 continue;
             }
             let limpio = sin_markdown(l);
@@ -13093,8 +13120,9 @@ mod ui {
                                             Some(Tab::Home),
                                             Some(Tab::Home),
                                         ];
-                                        // Novedades reales: las releases de GitHub.
-                                        for r in &self.releases {
+                                        // Novedades reales: las releases de GitHub, cada
+                                        // una con su propia captura para no repetir imagen.
+                                        for (idx, r) in self.releases.iter().enumerate() {
                                             cards.push((
                                                 date_key(&r.date),
                                                 NewsKind::Launcher,
@@ -13104,7 +13132,7 @@ mod ui {
                                                 r.body.clone(),
                                                 r.tag.clone(),
                                                 None,
-                                                Some(Art::LauncherShot),
+                                                Some(art_release(idx)),
                                             ));
                                         }
                                         for (i, item) in version_news(self.lang).iter().enumerate() {
@@ -13190,31 +13218,79 @@ mod ui {
                                         }
                                         // Newest first, whatever order they were added in.
                                         cards.sort_by(|a, b| b.0.cmp(&a.0));
+                                        // Ninguna tarjeta repite la imagen de otra: si
+                                        // el respaldo local trae un arte repetido, se
+                                        // cambia por una captura que aun no salga.
+                                        let mut usados: Vec<Art> = Vec::new();
+                                        for c in cards.iter_mut() {
+                                            if let Some(art) = c.8 {
+                                                if usados.contains(&art) {
+                                                    if let Some(libre) = ART_UNICAS
+                                                        .iter()
+                                                        .copied()
+                                                        .find(|a| !usados.contains(a))
+                                                    {
+                                                        c.8 = Some(libre);
+                                                    }
+                                                }
+                                                if let Some(art) = c.8 {
+                                                    usados.push(art);
+                                                }
+                                            }
+                                        }
                                         if self.news_open.len() != cards.len() {
                                             self.news_open.resize(cards.len(), false);
                                         }
-                                        for (i, (_when, kind, title, date, short, body, version, action, art)) in cards.iter().enumerate() {
-                                            if i > 0 {
-                                                ui.add_space(GAP_M);
+                                        let mut open_flags = std::mem::take(&mut self.news_open);
+                                        let cols = if ui.available_width() >= 780.0 { 2 } else { 1 };
+                                        let gap = 12.0;
+                                        let card_w = if cols == 2 {
+                                            ((ui.available_width() - gap) / 2.0).max(260.0)
+                                        } else {
+                                            ui.available_width()
+                                        };
+                                        let mut idx = 0;
+                                        while idx < cards.len() {
+                                            ui.horizontal_top(|ui| {
+                                                ui.spacing_mut().item_spacing.x = gap;
+                                                for col in 0..cols {
+                                                    let j = idx + col;
+                                                    if j >= cards.len() {
+                                                        break;
+                                                    }
+                                                    let (_when, kind, title, date, short, body, version, action, art) = &cards[j];
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(card_w, 0.0),
+                                                        egui::Layout::top_down(egui::Align::Min),
+                                                        |ui| {
+                                                            ui.set_width(card_w);
+                                                            news_card(
+                                                                ui,
+                                                                j,
+                                                                title,
+                                                                date,
+                                                                short,
+                                                                body,
+                                                                version,
+                                                                action.map(|t| (t, news_action_label(self.lang, t))),
+                                                                &mut go_tab,
+                                                                news_kind_label(self.lang, *kind),
+                                                                news_kind_color(*kind),
+                                                                &mut open_flags[j],
+                                                                u.see_more,
+                                                                u.see_less,
+                                                                *art,
+                                                            );
+                                                        },
+                                                    );
+                                                }
+                                            });
+                                            idx += cols;
+                                            if idx < cards.len() {
+                                                ui.add_space(gap);
                                             }
-                                            news_card(
-                                                ui,
-                                                i,
-                                                title,
-                                                date,
-                                                short,
-                                                body,
-                                                version,
-                                                action.map(|t| (t, news_action_label(self.lang, t))),
-                                                &mut go_tab,
-                                                news_kind_label(self.lang, *kind),
-                                                news_kind_color(*kind),
-                                                &mut self.news_open[i],
-                                                u.see_more,
-                                                u.see_less,
-                                                *art,
-                                            );
                                         }
+                                        self.news_open = open_flags;
                                         ui.add_space(12.0);
                                         ui.label(RichText::new(more_news).size(12.0).color(MUTED));
                                     });
@@ -13383,7 +13459,7 @@ mod ui {
     /// The picture used by the news card    /// The picture used by the news card: the Rustium icon for launcher news
     /// and real captures from the port for the version news. Stored as raw RGB
     /// (or painted) so the launcher needs no decoder.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     enum Art {
         Launcher,
         World,
@@ -13434,7 +13510,65 @@ mod ui {
         NewsTitles,
         /// The exact 0.0.17a title, without the port's c prefix.
         NewsClassicTitles,
+        /// La pestaña de capturas del launcher.
+        Shots,
     }
+
+    /// Doce capturas distintas para las tarjetas de las releases de GitHub:
+    /// cada novedad lleva la suya y ninguna repite la imagen de otra.
+    const ART_RELEASES: [Art; 12] = [
+        Art::NewsMobs025,
+        Art::News025Hud,
+        Art::NewsClassicTitles,
+        Art::NewsMobs024,
+        Art::NewsFlowers,
+        Art::NewsTitles,
+        Art::News025,
+        Art::News023a,
+        Art::News020a,
+        Art::News017a,
+        Art::News015a,
+        Art::News014a,
+    ];
+
+    fn art_release(idx: usize) -> Art {
+        ART_RELEASES[idx % ART_RELEASES.len()]
+    }
+
+    /// Todas las imagenes de novedades, para que el respaldo local tampoco
+    /// repita ninguna.
+    const ART_UNICAS: [Art; 30] = [
+        Art::Launcher,
+        Art::World,
+        Art::Bush,
+        Art::Zombies,
+        Art::Upright,
+        Art::First,
+        Art::Cave,
+        Art::Worlds,
+        Art::ClassicHit,
+        Art::ClassicBuild,
+        Art::Walk,
+        Art::LauncherShot,
+        Art::Counter,
+        Art::Toast,
+        Art::Alpha,
+        Art::Classic003a,
+        Art::Inobtenibles,
+        Art::News014a,
+        Art::News015a,
+        Art::News017a,
+        Art::News020a,
+        Art::News023a,
+        Art::News025,
+        Art::News025Hud,
+        Art::NewsFlowers,
+        Art::NewsTitles,
+        Art::NewsClassicTitles,
+        Art::NewsMobs025,
+        Art::NewsMobs024,
+        Art::Shots,
+    ];
 
     /// Redes del pie del launcher. Se dibujan como iconos para que la linea de
     /// credito no sea una fila de enlaces de texto.
@@ -13739,6 +13873,7 @@ mod ui {
             Art::NewsClassicTitles => ("news-042", include_bytes!("../../assets/news_042.rgb")),
             Art::NewsMobs025 => ("news-043", include_bytes!("../../assets/news_043.rgb")),
             Art::NewsMobs024 => ("news-044", include_bytes!("../../assets/news_044.rgb")),
+            Art::Shots => ("news-shots", include_bytes!("../../assets/news_shots.rgb")),
             Art::Launcher => return None,
         })
     }
@@ -13935,6 +14070,10 @@ mod ui {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Tarjeta de novedad: imagen arriba (una sola vez, a 16:9), titulo,
+    /// fecha, etiquetas, texto limpio y los botones. El texto se abre con la
+    /// misma animacion de antes.
+    #[allow(clippy::too_many_arguments)]
     fn news_card(
         ui: &mut egui::Ui,
         card: usize,
@@ -13956,143 +14095,117 @@ mod ui {
             .fill(GLASS)
             .stroke(egui::Stroke::new(1.0_f32, EDGE))
             .corner_radius(16)
-            .inner_margin(egui::Margin::symmetric(16, 16))
+            .inner_margin(egui::Margin::symmetric(14, 14))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                // The picture and the margins are already spoken for; the text
-                // column must use what is left, or a long body widens the card
-                // past the window and the right edge gets clipped.
-                let text_w = if art.is_some() {
-                    (ui.available_width() - 176.0 - 16.0 - 8.0).max(220.0)
-                } else {
-                    ui.available_width()
-                };
-                ui.horizontal_top(|ui| {
-                    if let Some(art) = art {
-                        art_thumb(ui, art, 176.0, 108.0);
-                        ui.add_space(16.0);
-                    }
-                    ui.vertical(|ui| {
-                        ui.set_max_width(text_w);
-                        // The headline gets the full width and wraps, then the
-                        // date and the build tag sit on their own line: drawn
-                        // beside it, a long tag used to land on top of the title.
-                        ui.label(disp(title, 19.0).color(TEXT));
-                        ui.add_space(3.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(date).size(11.5).color(MUTED));
-                            if !kind.is_empty() {
-                                egui::Frame::NONE
-                                    .fill(Color32::from_rgba_unmultiplied(
-                                        kind_color.r(),
-                                        kind_color.g(),
-                                        kind_color.b(),
-                                        30,
-                                    ))
-                                    .corner_radius(6)
-                                    .inner_margin(egui::Margin::symmetric(6, 2))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(kind)
-                                                .size(10.5)
-                                                .strong()
-                                                .color(kind_color),
-                                        );
-                                    });
-                            }
-                            if !version.is_empty() {
-                                egui::Frame::NONE
-                                    .fill(GLASS_HI)
-                                    .corner_radius(6)
-                                    .inner_margin(egui::Margin::symmetric(6, 2))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(version)
-                                                .size(10.5)
-                                                .strong()
-                                                .color(MAGENTA),
-                                        );
-                                    });
-                            }
-                        });
-                        ui.add_space(6.0);
-                        // The body grows instead of jumping and its text fades
-                        // in with it. The index (not the title) is the id, so two
-                        // cards with the same headline never share an animation
-                        // and freeze it.
-                        let t = ui.ctx().animate_bool_with_time(
-                            egui::Id::new(("news-open", card)),
-                            *open,
-                            0.30,
-                        );
-                        // Keep the frames coming while the box is still moving,
-                        // otherwise the animation freezes half way.
-                        if (*open && t < 0.999) || (!*open && t > 0.001) {
-                            ui.ctx().request_repaint();
-                        }
-                        // Spring only while opening; closing eases out evenly so
-                        // it never snaps at the end.
-                        let e = if *open { ease_out_back(t) } else { smooth_step(t) };
-                        let fade = smooth_step(t);
-                        let w = text_w;
-                        let body = egui::FontId::proportional(13.0);
-                        let gs = ui.painter().layout(short.to_owned(), body.clone(), SOFT, w);
-                        let gf = ui.painter().layout(full.to_owned(), body, SOFT, w);
-                        let h = egui::lerp(gs.size().y..=gf.size().y, e)
-                            .clamp(0.0, gf.size().y * 1.12);
-                        let (body_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-                        // One text at a time, revealed by the growing box and
-                        // fading in as it opens: the two strings never overlap.
-                        let shown = if *open { gf } else { gs };
-                        let a = if *open { fade } else { 1.0 };
-                        if a > 0.01 {
-                            let alpha = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
-                            ui.painter()
-                                .with_clip_rect(body_rect)
-                                .galley(
-                                    body_rect.left_top(),
-                                    shown,
-                                    Color32::from_rgba_unmultiplied(
-                                        SOFT.r(),
-                                        SOFT.g(),
-                                        SOFT.b(),
-                                        alpha,
-                                    ),
+                let w = ui.available_width();
+                if let Some(art) = art {
+                    let h = (w * 9.0 / 16.0).clamp(112.0, 230.0);
+                    art_thumb(ui, art, w, h);
+                    ui.add_space(10.0);
+                }
+                ui.label(disp(title, 18.0).color(TEXT));
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(date).size(11.5).color(MUTED));
+                    if !kind.is_empty() {
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgba_unmultiplied(
+                                kind_color.r(),
+                                kind_color.g(),
+                                kind_color.b(),
+                                30,
+                            ))
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(kind)
+                                        .size(10.5)
+                                        .strong()
+                                        .color(kind_color),
                                 );
-                        }
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            let label = if *open { less } else { more };
-                            if ui
-                                .add(
-                                    egui::Button::new(disp(label, 14.0).color(MAGENTA))
-                                        .frame(false),
+                            });
+                    }
+                    if !version.is_empty() {
+                        egui::Frame::NONE
+                            .fill(GLASS_HI)
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(version)
+                                        .size(10.5)
+                                        .strong()
+                                        .color(MAGENTA),
+                                );
+                            });
+                    }
+                });
+                ui.add_space(6.0);
+                let t = ui.ctx().animate_bool_with_time(
+                    egui::Id::new(("news-open", card)),
+                    *open,
+                    0.30,
+                );
+                if (*open && t < 0.999) || (!*open && t > 0.001) {
+                    ui.ctx().request_repaint();
+                }
+                let e = if *open { ease_out_back(t) } else { smooth_step(t) };
+                let fade = smooth_step(t);
+                let body = egui::FontId::proportional(13.0);
+                let gs = ui.painter().layout(short.to_owned(), body.clone(), SOFT, w);
+                let gf = ui.painter().layout(full.to_owned(), body, SOFT, w);
+                let h = egui::lerp(gs.size().y..=gf.size().y, e)
+                    .clamp(0.0, gf.size().y * 1.12);
+                let (body_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+                let shown = if *open { gf } else { gs };
+                let a = if *open { fade } else { 1.0 };
+                if a > 0.01 {
+                    let alpha = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    ui.painter()
+                        .with_clip_rect(body_rect)
+                        .galley(
+                            body_rect.left_top(),
+                            shown,
+                            Color32::from_rgba_unmultiplied(
+                                SOFT.r(),
+                                SOFT.g(),
+                                SOFT.b(),
+                                alpha,
+                            ),
+                        );
+                }
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    let label = if *open { less } else { more };
+                    if ui
+                        .add(
+                            egui::Button::new(disp(label, 14.0).color(MAGENTA))
+                                .frame(false),
+                        )
+                        .clicked()
+                    {
+                        *open = !*open;
+                    }
+                    if let Some((target, action_label)) = action {
+                        ui.add_space(GAP_L);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    disp(action_label, 12.0)
+                                        .color(Color32::from_rgb(24, 10, 18)),
                                 )
-                                .clicked()
-                            {
-                                *open = !*open;
-                            }
-                            if let Some((target, action_label)) = action {
-                                // Sin aire, el boton caia pegado a "Ver mas".
-                                ui.add_space(GAP_L);
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            disp(action_label, 12.0)
-                                                .color(Color32::from_rgb(24, 10, 18)),
-                                        )
-                                        .fill(MAGENTA)
-                                        .corner_radius(6)
-                                        .min_size(egui::vec2(0.0, 24.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    *go = Some(target);
-                                }
-                            }
-                        });
-                    });
+                                .fill(MAGENTA)
+                                .corner_radius(6)
+                                .min_size(egui::vec2(0.0, 24.0)),
+                            )
+                            .clicked()
+                        {
+                            *go = Some(target);
+                        }
+                    }
                 });
             });
     }
@@ -14750,6 +14863,28 @@ Esta versión lleva el launcher a la página de instancias.\n\n\
         // La tarjeta cerrada se queda en el primer parrafo.
         let corto = ui::resumen_release(body);
         assert_eq!(corto, "Esta versión lleva el launcher a la página de instancias.");
+    }
+
+    #[test]
+    fn la_nota_limpia_tablas_html_y_casillas() {
+        let body = "Rustium 0.5.3
+
+| Cambio | Detalle |
+|---|---|
+| Sonido | Mejor |
+
+<br>
+
+- [x] **Hecho**
+- [ ] Pendiente
+";
+        let nota = ui::nota_release(body);
+        assert!(!nota.contains('|'), "quedan barras: {nota}");
+        assert!(!nota.contains("---"), "quedan separadores: {nota}");
+        assert!(!nota.contains('<'), "queda html: {nota}");
+        assert!(!nota.contains("[x]") && !nota.contains("[ ]"), "quedan casillas: {nota}");
+        assert!(nota.contains("Hecho"), "{nota}");
+        assert!(nota.contains("Pendiente"), "{nota}");
     }
 
     #[test]

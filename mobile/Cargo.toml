@@ -6,7 +6,7 @@
 name = "rustium-mobile"
 # La version que muestra el sistema en Ajustes > Apps. Va en la misma linea
 # que el paquete raiz (Cargo.toml) para que PC y movil compartan version.
-version = "0.5.2"
+version = "0.5.3"
 edition = "2021"
 publish = false
 
@@ -53,6 +53,7 @@ label = "Rustium"
 # Por eso la Activity acepta las dos orientaciones y es `launcher::arrancar`
 # quien pide horizontal al entrar al juego, por JNI.
 [package.metadata.android.application.activity]
+name = "com.dandimc.rustium.RustiumActivity"
 orientation = "fullUser"
 
 [package.metadata.android.sdk]

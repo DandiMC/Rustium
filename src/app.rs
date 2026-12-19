@@ -16,6 +16,12 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
+/// La tecla Windows/Meta (keycode 219) solo salta en las RubyDung rd-*; en
+/// las Classic/jars Jump es la 57 (espacio) y la 219 se ignora.
+fn meta_salta(version: &str) -> bool {
+    matches!(version, "rd-132211" | "rd-160052" | "rd-20090515")
+}
+
 pub struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
@@ -517,8 +523,15 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::ArrowDown) => "arrowdown".to_string(),
                     Key::Named(NamedKey::ArrowLeft) => "arrowleft".to_string(),
                     Key::Named(NamedKey::ArrowRight) => "arrowright".to_string(),
-                    // En el original la tecla Windows izquierda (219) tambien salta
-                    Key::Named(NamedKey::Super) | Key::Named(NamedKey::Meta) => " ".to_string(),
+                    // La tecla Windows izquierda (219) solo salta en las rd.
+                    Key::Named(NamedKey::Super) | Key::Named(NamedKey::Meta) => {
+                        let version =
+                            std::env::var("RUSTIUM_GAME_VERSION").unwrap_or_default();
+                        if !meta_salta(&version) {
+                            return;
+                        }
+                        " ".to_string()
+                    }
                     _ => return,
                 };
                 match state {
@@ -697,5 +710,20 @@ impl ApplicationHandler for App {
             r.render([ex, ey, ez], yaw, pitch, 0.0, hit, fps, &[], &[], &[], &[]);
             w.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::meta_salta;
+
+    #[test]
+    fn la_tecla_windows_solo_salta_en_las_rd() {
+        assert!(meta_salta("rd-132211"));
+        assert!(meta_salta("rd-160052"));
+        assert!(meta_salta("rd-20090515"));
+        assert!(!meta_salta("0.30-s"));
+        assert!(!meta_salta("c0.0.12a"));
+        assert!(!meta_salta("0.24_SURVIVAL_TEST"));
     }
 }

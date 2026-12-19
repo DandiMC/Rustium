@@ -115,65 +115,158 @@ fn golpe(n: usize, parciales: &[(f64, f64)], fc: f64) -> Vec<f64> {
     pasa_bajo(&seno, fc)
 }
 
-/// Grano corto de ruido filtrado alrededor de `fc`.
-fn grano(destino: &mut [f64], inicio_s: f64, dur_s: f64, fc: f64, semilla: u64) {
-    let n = (dur_s * SR).round() as usize;
-    let inicio = (inicio_s * SR).round() as usize;
-    let mut r = ruido(n, semilla);
-    r = pasa_alto(&r, fc * 0.33);
-    r = pasa_bajo(&r, fc);
-    for i in 0..n {
-        let u = i as f64 / SR;
-        let ataque = (u / 0.001).min(1.0);
-        let caida = (-u / 0.004).exp();
-        if inicio + i < destino.len() {
-            destino[inicio + i] += r[i] * ataque * caida * 0.6;
+/// Resonador de dos polos excitado con ruido: da cuerpo organico (madera,
+/// piedra) sin el timbre metalico de un seno puro.
+fn resonador(x: &[f64], fc: f64, radio: f64) -> Vec<f64> {
+    let r = radio.clamp(0.80, 0.995);
+    let w = 2.0 * PI * fc / SR;
+    let a1 = 2.0 * r * w.cos();
+    let a2 = r * r;
+    let (mut y1, mut y2) = (0.0, 0.0);
+    let mut out = Vec::with_capacity(x.len());
+    for &v in x {
+        let y = (1.0 - r) * v + a1 * y1 - a2 * y2;
+        y2 = y1;
+        y1 = y;
+        out.push(y);
+    }
+    normalizar(&mut out, 1.0);
+    out
+}
+
+/// Banda de ruido: pasa-alto y dos pasa-bajo suaves.
+fn banda(x: &[f64], hp: f64, lp: f64) -> Vec<f64> {
+    let y = pasa_alto(x, hp);
+    pasa_bajo(&pasa_bajo(&y, lp), lp)
+}
+
+fn sumar(dest: &mut [f64], src: &[f64], ganancia: f64, inicio: usize) {
+    for (i, &v) in src.iter().enumerate() {
+        if inicio + i < dest.len() {
+            dest[inicio + i] += v * ganancia;
         }
     }
 }
 
-// --------------------------------------------------------------------- pasos
-
-struct Receta {
-    dur_s: f64,
-    hp: f64,
-    lp: f64,
-    ataque_s: f64,
-    potencia: f64,
-    parciales: &'static [(f64, f64)],
-    lp_golpe: f64,
-    potencia_golpe: f64,
-    granos: usize,
+fn ruido_aleatorio(rng: &mut Lcg) -> f64 {
+    (rng.siguiente() + 1.0) * 0.5
 }
 
-fn generar_paso(rec: &Receta, semilla: u64) -> Vec<f64> {
-    let n = (rec.dur_s * SR).round() as usize;
-
-    // Ruido filtrado.
-    let mut r = ruido(n, semilla);
-    r = pasa_alto(&r, rec.hp);
-    r = pasa_bajo(&r, rec.lp);
-    let env_ruido = envolvente(n, rec.ataque_s, rec.potencia);
+/// Grano de ruido filtrado con ataque y caida propios.
+fn grano_con(dest: &mut [f64], inicio_s: f64, dur_s: f64, fc: f64, semilla: u64, ganancia: f64) {
+    let n = (dur_s * SR).round().max(1.0) as usize;
+    let inicio = (inicio_s * SR).round() as usize;
+    let mut r = banda(&ruido(n, semilla), (fc * 0.35).min(fc - 50.0).max(60.0), fc);
     for i in 0..n {
-        r[i] *= env_ruido[i] * 0.75;
+        let u = i as f64 / SR;
+        let ataque = (u / 0.0015).min(1.0);
+        let caida = (-u / (dur_s * 0.35).max(0.002)).exp();
+        r[i] *= ataque * caida * ganancia;
+    }
+    sumar(dest, &r, 1.0, inicio);
+}
+
+/// Pasos sinteticos por tipo de bloque. Todo sale de ruido filtrado y
+/// resonadores: nada de parciales de seno que suenen a metal.
+fn generar_paso(tipo: &str, variante: usize) -> Vec<f64> {
+    let semilla = 0x00A1_1000
+        ^ (tipo.as_bytes()[0] as u64) << 24
+        ^ (variante as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let dur_s = match tipo {
+        "grass" => 0.150,
+        "stone" => 0.105,
+        "gravel" => 0.135,
+        "wood" => 0.145,
+        _ => 0.120,
+    };
+    let n = (dur_s * SR).round() as usize;
+    let mut mezcla = vec![0.0; n];
+    let mut rng = Lcg::nuevo(semilla ^ 0x5A5A_1234);
+
+    match tipo {
+        "grass" => {
+            // Roce suave de hierba: ruido ancho, ataque rapido y cola corta.
+            let mut r = banda(&ruido(n, semilla), 320.0, 3200.0);
+            let env = envolvente(n, 0.008, 2.4);
+            for i in 0..n {
+                let temblor = 0.82 + 0.18 * (2.0 * PI * (38.0 + variante as f64 * 7.0) * i as f64 / SR).sin();
+                r[i] *= env[i] * temblor;
+            }
+            sumar(&mut mezcla, &r, 0.62, 0);
+            // Tres chispazos de brizna repartidos en la caida.
+            for k in 0..3 {
+                let t = 0.012 + 0.028 * k as f64 + 0.006 * ruido_aleatorio(&mut rng);
+                grano_con(&mut mezcla, t, 0.016, 1700.0 + 500.0 * ruido_aleatorio(&mut rng), semilla ^ (0x91 * (k as u64 + 1)), 0.28);
+            }
+            // Cuerpo grave de tierra pisada.
+            let mut b = pasa_bajo(&pasa_bajo(&ruido(n, semilla ^ 0x77AA), 240.0), 240.0);
+            let eb = envolvente(n, 0.004, 4.0);
+            for i in 0..n {
+                b[i] *= eb[i];
+            }
+            sumar(&mut mezcla, &b, 0.30, 0);
+        }
+        "stone" => {
+            // Golpe seco: chasquido de ruido medio-agudo y un golpe grave
+            // resonante de piedra, sin cola.
+            let mut click = banda(&ruido(n, semilla), 700.0, 4200.0);
+            let ec = envolvente(n, 0.0008, 4.5);
+            for i in 0..n {
+                click[i] *= ec[i];
+            }
+            sumar(&mut mezcla, &click, 0.72, 0);
+            let cuerpo = resonador(&ruido(n, semilla ^ 0x1111), 155.0 + variante as f64 * 8.0, 0.91);
+            let eb = envolvente(n, 0.002, 5.5);
+            for i in 0..n {
+                mezcla[i] += cuerpo[i] * eb[i] * 0.62;
+            }
+            grano_con(&mut mezcla, 0.004, 0.012, 2600.0, semilla ^ 0x2222, 0.22);
+        }
+        "gravel" => {
+            // Grava: varios granos crujientes de distinta altura y un fondo
+            // aspero bajo.
+            let mut r = banda(&ruido(n, semilla), 450.0, 2600.0);
+            let env = envolvente(n, 0.005, 2.8);
+            for i in 0..n {
+                r[i] *= env[i];
+            }
+            sumar(&mut mezcla, &r, 0.32, 0);
+            for k in 0..7 {
+                let t = 0.002 + 0.014 * k as f64 + 0.006 * ruido_aleatorio(&mut rng);
+                let fc = 1100.0 + 1800.0 * ruido_aleatorio(&mut rng);
+                let d = 0.010 + 0.010 * ruido_aleatorio(&mut rng);
+                grano_con(&mut mezcla, t, d, fc, semilla ^ (0x55 * (k as u64 + 3)), 0.34);
+            }
+            let mut bajo = pasa_bajo(&ruido(n, semilla ^ 0x3333), 260.0);
+            let eb = envolvente(n, 0.004, 3.6);
+            for i in 0..n {
+                bajo[i] *= eb[i];
+            }
+            sumar(&mut mezcla, &bajo, 0.38, 0);
+        }
+        "wood" => {
+            // Madera: golpe hueco (resonancias graves excitadas con ruido) y
+            // un chasquido de fibra muy corto.
+            let cuerpo = resonador(&ruido(n, semilla), 190.0 + variante as f64 * 6.0, 0.955);
+            let eb = envolvente(n, 0.003, 3.4);
+            for i in 0..n {
+                mezcla[i] += cuerpo[i] * eb[i] * 0.70;
+            }
+            let cuerpo2 = resonador(&ruido(n, semilla ^ 0x4444), 390.0 + variante as f64 * 9.0, 0.93);
+            let eb2 = envolvente(n, 0.002, 5.0);
+            for i in 0..n {
+                mezcla[i] += cuerpo2[i] * eb2[i] * 0.32;
+            }
+            let fibra = banda(&ruido(n, semilla ^ 0x5555), 800.0, 3000.0);
+            let ef = envolvente(n, 0.001, 6.0);
+            for i in 0..n {
+                mezcla[i] += fibra[i] * ef[i] * 0.30;
+            }
+        }
+        _ => {}
     }
 
-    // Golpe grave de seno.
-    let mut g = golpe(n, rec.parciales, rec.lp_golpe);
-    let env_golpe = envolvente(n, rec.ataque_s * 0.5 + 0.001, rec.potencia_golpe);
-    for i in 0..n {
-        g[i] *= env_golpe[i] * 0.55;
-    }
-
-    let mut mezcla: Vec<f64> = r.iter().zip(&g).map(|(a, b)| a + b).collect();
-
-    // Granos repartidos entre 10 y 55 ms.
-    for k in 0..rec.granos {
-        let inicio = 0.010 + 0.045 * (k as f64 + 0.5) / rec.granos as f64;
-        grano(&mut mezcla, inicio, 0.010, 1500.0, semilla ^ (0x9E37 * (k as u64 + 1)));
-    }
-
-    normalizar(&mut mezcla, 0.7);
+    normalizar(&mut mezcla, 0.68);
     suavizar(&mut mezcla);
     mezcla
 }
@@ -379,74 +472,12 @@ fn escribir_wav(ruta: &Path, muestras: &[f64]) -> std::io::Result<u64> {
 }
 
 fn main() -> std::io::Result<()> {
-    let recetas: [(&str, Receta); 4] = [
-        (
-            "grass",
-            Receta {
-                dur_s: 0.135,
-                hp: 900.0,
-                lp: 5200.0,
-                ataque_s: 0.004,
-                potencia: 2.6,
-                parciales: &[(110.0, 1.0)],
-                lp_golpe: 300.0,
-                potencia_golpe: 4.0,
-                granos: 2,
-            },
-        ),
-        (
-            "stone",
-            Receta {
-                dur_s: 0.135,
-                hp: 1600.0,
-                lp: 7000.0,
-                ataque_s: 0.0015,
-                potencia: 3.4,
-                parciales: &[(190.0, 1.0)],
-                lp_golpe: 700.0,
-                potencia_golpe: 5.0,
-                granos: 0,
-            },
-        ),
-        (
-            "gravel",
-            Receta {
-                dur_s: 0.135,
-                hp: 700.0,
-                lp: 4200.0,
-                ataque_s: 0.006,
-                potencia: 2.2,
-                parciales: &[(95.0, 1.0)],
-                lp_golpe: 260.0,
-                potencia_golpe: 3.6,
-                granos: 3,
-            },
-        ),
-        (
-            "wood",
-            Receta {
-                dur_s: 0.160,
-                hp: 500.0,
-                lp: 3200.0,
-                ataque_s: 0.004,
-                potencia: 2.4,
-                parciales: &[(240.0, 1.0), (470.0, 0.5)],
-                lp_golpe: 1200.0,
-                potencia_golpe: 3.0,
-                granos: 0,
-            },
-        ),
-    ];
-
     let mut generados: Vec<(String, u64)> = Vec::new();
 
-    // 16 pasos: las 4 variantes solo cambian la semilla del ruido.
-    for (tipo, receta) in &recetas {
+    // 16 pasos: cuatro tipos de bloque con cuatro variantes cada uno.
+    for tipo in ["grass", "stone", "gravel", "wood"] {
         for variante in 1..=4 {
-            let semilla = 0x00A1_1000
-                ^ (tipo.as_bytes()[0] as u64) << 24
-                ^ (variante as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            let muestras = generar_paso(receta, semilla);
+            let muestras = generar_paso(tipo, variante);
             let ruta = format!("assets/sonidos/step/{tipo}{variante}.wav");
             let tamano = escribir_wav(Path::new(&ruta), &muestras)?;
             generados.push((ruta, tamano));

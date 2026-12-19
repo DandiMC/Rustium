@@ -96,6 +96,13 @@ impl Particula {
         };
         // setSize(0.2, 0.2) + heightOffset = bbHeight/2 + setPos
         p.set_pos(x, y, z);
+        // La posicion anterior nace igual que la actual: antes xo/yo/zo
+        // quedaban en (0,0,0) y el primer barrido de una flecha recorria todo
+        // el mundo desde el origen hasta el esqueleto (matando la flecha en
+        // el sitio si la caja del jugador caia dentro).
+        p.xo = x;
+        p.yo = y;
+        p.zo = z;
         let (r1, r2, r3) = (randf(), randf(), randf());
         p.xd = xa + (r1 * 2.0 - 1.0) * 0.4;
         p.yd = ya + (r2 * 2.0 - 1.0) * 0.4;

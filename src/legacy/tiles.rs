@@ -349,27 +349,53 @@ pub fn nombre(id: u8) -> &'static str {
 /// sample de tela; las flores, setas, arbusto, agua y lava son `none`.
 pub fn sonido(id: u8) -> (&'static str, f32, f32) {
     match id {
-        PIEDRA | LADRILLO | BEDROCK | MENA_ORO | MENA_HIERRO | MENA_CARBON | CRISTAL
-        | HIERRO | LOSA | LOSA_MITAD | LADRILLOS | ADOQUIN_MUSGO | OBSIDIANA => {
+        PIEDRA | LADRILLO | BEDROCK | MENA_ORO | MENA_HIERRO | MENA_CARBON | HIERRO
+        | LOSA | LOSA_MITAD | LADRILLOS | ADOQUIN_MUSGO | OBSIDIANA => {
             ("stone", 1.0, 1.0)
         }
         CESPED | TIERRA | HOJAS => ("grass", 0.6, 1.0),
         MADERA | TRONCO | LIBROS => ("wood", 1.0, 1.0),
         GRAVA | ARENA => ("gravel", 1.0, 1.0),
-        // Tile$SoundType.metal usa la muestra "stone" con tono 2.0.
-        ORO => ("stone", 1.0, 2.0),
+        // Tile$SoundType.metal usa la muestra "stone" con tono 2.0: el oro
+        // (x(20,49) de 0.30-s) y el cristal (h(20,49,false)) son metal.
+        ORO | CRISTAL => ("stone", 1.0, 2.0),
         TELA_BLANCA | TELA_GRIS_CLARA | TELA_GRIS_OSCURA | TELA_ROJA | TELA_NARANJA
         | TELA_AMARILLA | TELA_CHARTREUSE | TELA_VERDE | TELA_VERDE_PRIMAVERA
         | TELA_CIAN | TELA_CAPRI | TELA_ULTRAMAR | TELA_VIOLETA | TELA_PURPURA
-        | TELA_MAGENTA | TELA_ROSA | TNT => ("grass", 0.7, 1.2),
+        | TELA_MAGENTA | TELA_ROSA | TNT | ESPONJA => ("grass", 0.7, 1.2),
         _ => ("", 0.0, 0.0),
     }
+}
+
+/// Tile$SoundType.getVolume() del jar 0.30-s: el volumen del enum se divide
+/// por `random * 0.4 + 1.0` y por 2. El llamante multiplica por 0.75 en los
+/// pasos o suma 1 y divide entre 2 al romper/colocar, como el jar.
+pub fn volumen_soundtype(volumen: f32, azar: f32) -> f32 {
+    volumen / (azar * 0.4 + 1.0) * 0.5
+}
+
+/// Tile$SoundType.getPitch(): el tono del enum se divide por
+/// `random * 0.2 + 0.9`.
+pub fn tono_soundtype(tono: f32, azar: f32) -> f32 {
+    tono / (azar * 0.2 + 0.9)
 }
 
 pub fn textura_particula(id: u8) -> u32 {
     match id {
         CESPED => 3,
         _ => textura(id, 1),
+    }
+}
+
+/// `Tile.ab` del jar: textura base del bloque para los items tirados
+/// (`Item.initModels`: `a[id] = new a(tile.ab)`). Es la cara lateral
+/// `textura(id, 2)` de todos los bloques; las losas (`p`, `super(var1, 6)`)
+/// usan 6. Antes los drops usaban `textura_particula` (la cara de arriba) y
+/// la TNT salia con la rejilla roja y negra en vez de las letras.
+pub fn textura_item(id: u8) -> u32 {
+    match id {
+        LOSA | LOSA_MITAD => 6,
+        _ => textura(id, 2),
     }
 }
 
@@ -889,6 +915,53 @@ mod tests {
         assert!(tronco >= 4 && tronco <= 6, "tronco de {tronco} bloques");
         let hojas = n.blocks.iter().filter(|&&id| id == HOJAS).count();
         assert!(hojas > 0, "el arbol debe tener copa de hojas");
+    }
+
+    #[test]
+    fn el_sonido_sigue_el_soundtype_del_jar() {
+        // Tabla de Tile$SoundType de 0.30-s: enum (muestra, volumen, tono).
+        assert_eq!(sonido(PIEDRA), ("stone", 1.0, 1.0));
+        assert_eq!(sonido(CESPED), ("grass", 0.6, 1.0));
+        assert_eq!(sonido(TIERRA), ("grass", 0.6, 1.0));
+        assert_eq!(sonido(MADERA), ("wood", 1.0, 1.0));
+        assert_eq!(sonido(TRONCO), ("wood", 1.0, 1.0));
+        assert_eq!(sonido(ARENA), ("gravel", 1.0, 1.0));
+        assert_eq!(sonido(GRAVA), ("gravel", 1.0, 1.0));
+        // El cristal y el oro son metal: muestra de piedra con tono 2.0.
+        assert_eq!(sonido(CRISTAL), ("stone", 1.0, 2.0));
+        assert_eq!(sonido(ORO), ("stone", 1.0, 2.0));
+        // La tela, la TNT y la esponja usan cloth ("grass", 0.7, 1.2).
+        assert_eq!(sonido(TNT), ("grass", 0.7, 1.2));
+        assert_eq!(sonido(ESPONJA), ("grass", 0.7, 1.2));
+        assert_eq!(sonido(TELA_ROJA), ("grass", 0.7, 1.2));
+        assert_eq!(sonido(AGUA), ("", 0.0, 0.0));
+        // Formulas de getVolume/getPitch con los azar del jar.
+        assert!((volumen_soundtype(1.0, 0.0) - 0.5).abs() < 1e-6);
+        assert!((volumen_soundtype(1.0, 1.0) - 0.5 / 1.4).abs() < 1e-6);
+        assert!((tono_soundtype(1.0, 0.0) - 1.0 / 0.9).abs() < 1e-6);
+        assert!((tono_soundtype(2.0, 1.0) - 2.0 / 1.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn textura_item_es_la_cara_lateral_como_tile_ab() {
+        assert_eq!(textura_item(TNT), 8);
+        assert_eq!(textura_item(CESPED), 3);
+        assert_eq!(textura_item(TRONCO), 20);
+        assert_eq!(textura_item(LIBROS), 35);
+        assert_eq!(textura_item(ORO), 40);
+        assert_eq!(textura_item(HIERRO), 39);
+        assert_eq!(textura_item(ADOQUIN_MUSGO), 36);
+        assert_eq!(textura_item(OBSIDIANA), 37);
+        assert_eq!(textura_item(ARBUSTO), 15);
+        assert_eq!(textura_item(DENTELEON), 13);
+        assert_eq!(textura_item(ROSA), 12);
+        assert_eq!(textura_item(CHAMPINON_MARRON), 29);
+        assert_eq!(textura_item(CHAMPINON_ROJO), 28);
+        assert_eq!(textura_item(LOSA), 6);
+        assert_eq!(textura_item(LOSA_MITAD), 6);
+        assert_eq!(textura_item(TELA_BLANCA), 79);
+        assert_eq!(textura_item(TELA_ROJA), 64);
+        assert_eq!(textura_item(TELA_ROSA), 76);
     }
 
     #[test]
