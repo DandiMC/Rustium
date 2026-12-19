@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -16,24 +17,36 @@ import java.io.Writer;
 /**
  * NativeActivity con selector de archivos del sistema (SAF).
  *
- * Rust llama a {@link #elegirJar(Activity)} desde el launcher. El resultado
- * se copia a la carpeta privada de la app en `jar_elegido/elegido.jar`, junto
- * con el nombre visible en `jar_elegido/elegido.txt`. El launcher lee esos
- * archivos y valida que el jar traiga `terrain.png` antes de usarlo.
+ * Rust llama al metodo de instancia {@link #elegirJar()} desde el launcher a
+ * traves del jobject de la Activity (sin FindClass, que falla desde el hilo
+ * nativo). El selector se abre en el hilo de UI. El resultado se copia a la
+ * carpeta privada de la app en `jar_elegido/elegido.jar`, junto con el nombre
+ * visible en `jar_elegido/elegido.txt`. El launcher lee esos archivos y valida
+ * que el jar traiga `terrain.png` antes de usarlo.
  */
 public class RustiumActivity extends NativeActivity {
     private static final int REQ_PICK_JAR = 4317;
     private static final String DIR = "jar_elegido";
     private static final String FILE = "elegido.jar";
     private static final String META = "elegido.txt";
+    private static final String TAG = "Rustium";
 
-    public static void elegirJar(Activity activity) {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        Intent elegir = Intent.createChooser(intent, "Elegir jar de Minecraft");
-        activity.startActivityForResult(elegir, REQ_PICK_JAR);
+    public void elegirJar() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Log.i(TAG, "Abriendo selector de jar");
+                    startActivityForResult(intent, REQ_PICK_JAR);
+                } catch (Throwable t) {
+                    Log.e(TAG, "No se pudo abrir el selector de jar", t);
+                }
+            }
+        });
     }
 
     @Override
@@ -42,12 +55,14 @@ public class RustiumActivity extends NativeActivity {
         if (requestCode != REQ_PICK_JAR) {
             return;
         }
+        Log.i(TAG, "Resultado del selector: resultCode=" + resultCode);
         if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
             return;
         }
         Uri uri = data.getData();
         File dir = new File(getFilesDir(), DIR);
         if (!dir.exists() && !dir.mkdirs()) {
+            Log.e(TAG, "No se pudo crear la carpeta del jar elegido");
             return;
         }
         String nombre = FILE;
@@ -75,6 +90,7 @@ public class RustiumActivity extends NativeActivity {
         try {
             in = getContentResolver().openInputStream(uri);
             if (in == null) {
+                Log.e(TAG, "El selector no dio un flujo de lectura");
                 return;
             }
             out = new FileOutputStream(tmp);
@@ -89,6 +105,7 @@ public class RustiumActivity extends NativeActivity {
             in.close();
             in = null;
         } catch (Exception e) {
+            Log.e(TAG, "No se pudo copiar el jar elegido", e);
             try { if (out != null) out.close(); } catch (Exception ignored) {}
             try { if (in != null) in.close(); } catch (Exception ignored) {}
             tmp.delete();
@@ -100,6 +117,7 @@ public class RustiumActivity extends NativeActivity {
                 dst.delete();
             }
             if (!tmp.renameTo(dst)) {
+                Log.e(TAG, "No se pudo guardar el jar elegido");
                 tmp.delete();
                 return;
             }
@@ -109,7 +127,9 @@ public class RustiumActivity extends NativeActivity {
             w = new OutputStreamWriter(new FileOutputStream(new File(dir, META)), "UTF-8");
             w.write(nombre.replace('\n', ' ').replace('\r', ' ') + "\n");
             w.close();
-        } catch (Exception ignored) {
+            Log.i(TAG, "Jar elegido copiado: " + nombre + " (" + dst.length() + " bytes)");
+        } catch (Exception e) {
+            Log.e(TAG, "No se pudo guardar el nombre del jar elegido", e);
             try { if (w != null) w.close(); } catch (Exception ignored2) {}
         }
     }

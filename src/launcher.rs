@@ -130,7 +130,9 @@ fn ocultar_barras_sistema(event_loop: &ActiveEventLoop) {
 }
 
 /// Abre el selector de archivos de Android (SAF) mediante RustiumActivity.
-/// Devuelve el error para que el menu lo ensene si no hay selector.
+/// Llama al metodo de instancia sobre el jobject de la Activity: FindClass no
+/// ve las clases de la app desde el hilo nativo de winit. Devuelve el error
+/// para que el menu lo ensene si no hay selector.
 #[cfg(target_os = "android")]
 fn abrir_selector_jar(event_loop: &ActiveEventLoop) -> Result<(), String> {
     use winit::platform::android::ActiveEventLoopExtAndroid;
@@ -142,17 +144,15 @@ fn abrir_selector_jar(event_loop: &ActiveEventLoop) -> Result<(), String> {
         .map_err(|e| format!("hilo Java: {e}"))?;
     let actividad =
         unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
-    let clase = env
-        .find_class("com/dandimc/rustium/RustiumActivity")
-        .map_err(|e| format!("clase del selector: {e}"))?;
-    env.call_static_method(
-        clase,
-        "elegirJar",
-        "(Landroid/app/Activity;)V",
-        &[jni::objects::JValue::Object(&actividad)],
-    )
-    .map(|_| ())
-    .map_err(|e| format!("selector de archivos: {e}"))
+    match env.call_method(&actividad, "elegirJar", "()V", &[]) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            // Sin limpiar la excepcion pendiente, el siguiente uso de JNI en
+            // este hilo aborta el proceso.
+            let _ = env.exception_clear();
+            Err(format!("selector de archivos: {e}"))
+        }
+    }
 }
 
 #[cfg(not(target_os = "android"))]
