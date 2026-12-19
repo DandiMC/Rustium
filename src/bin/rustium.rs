@@ -583,6 +583,8 @@ struct Instance {
     height: u32,
     /// Own PNG skin for this instance; None uses the build's `char.png`.
     skin: Option<PathBuf>,
+    /// Instancia fija del evento: usa `rustium_evento.exe` y RD_EVENTO=1.
+    evento: bool,
 }
 
 impl Instance {
@@ -602,6 +604,7 @@ impl Instance {
             width: 0,
             height: 0,
             skin: None,
+            evento: false,
         }
     }
 }
@@ -665,6 +668,7 @@ struct Extras {
     height: u32,
     skin: Option<PathBuf>,
     red: RedOpts,
+    evento: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1035,6 +1039,8 @@ struct Options {
     red_ip: String,
     red_puerto: String,
     nombre: String,
+    /// Archivo .rustium abierto al iniciar (si lo hay), ya aplicado a la red.
+    rustium_archivo: Option<ArchivoRustium>,
 }
 
 impl RedOpts {
@@ -3915,6 +3921,429 @@ fn guardar_servers(srvs: &[ServidorGuardado]) {
     }
 }
 
+// ------------------------------------------------------ archivos .rustium
+
+/// Identificador unico del archivo del evento. Solo el .rustium que lo lleva
+/// activa la version especial; cualquier otro .rustium es un archivo normal.
+const EVENTO_RUSTIUM_ID: &str = "rustium-evento-030s-classic-7f3a9c";
+const EVENTO_NOMBRE: &str = "Evento 0.30s Classic";
+const EVENTO_ETIQUETA: &str = "Versión Exclusiva";
+const EVENTO_DURACION: std::time::Duration = std::time::Duration::from_secs(90 * 60);
+/// Segundos que dura la intro del evento.
+const INTRO_EVENTO: f32 = 3.1;
+const EXE_EVENTO: &str = "rustium_evento.exe";
+/// Id fijo de la instancia que deja el .rustium del evento en la lista.
+const EVENTO_INSTANCIA_ID: &str = "evento-0.30s-classic";
+
+/// Modo evento activo en este momento (tema dorado y version exclusiva).
+static MODO_EVENTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn modo_evento() -> bool {
+    MODO_EVENTO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn poner_modo_evento(v: bool) {
+    MODO_EVENTO.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Limites de un `.rustium` autocontenido (ZIP): archivo, manifiesto y exe.
+const MAX_RUSTIUM_BYTES: u64 = 96 * 1024 * 1024;
+const MAX_RUSTIUM_MANIFIESTO: u64 = 64 * 1024;
+const MAX_EXE_EVENTO: u64 = 64 * 1024 * 1024;
+
+/// Contenido de un archivo .rustium: modo de servidor, IP/host y puerto.
+/// El nombre y la skin no viajan aqui: los pone el jugador en el launcher.
+/// En un ZIP autocontenido el manifiesto puede declarar `game`, `exe` y traer
+/// los bytes del ejecutable exclusivo del evento.
+#[derive(Clone, Default, PartialEq)]
+struct ArchivoRustium {
+    modo: String,
+    ip: String,
+    puerto: String,
+    evento: String,
+    game: String,
+    exe: String,
+    exe_bytes: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for ArchivoRustium {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArchivoRustium")
+            .field("modo", &self.modo)
+            .field("ip", &self.ip)
+            .field("puerto", &self.puerto)
+            .field("evento", &self.evento)
+            .field("game", &self.game)
+            .field("exe", &self.exe)
+            .field("exe_bytes", &self.exe_bytes.as_ref().map(|b| b.len()))
+            .finish()
+    }
+}
+
+impl ArchivoRustium {
+    fn es_evento(&self) -> bool {
+        self.evento == EVENTO_RUSTIUM_ID
+    }
+}
+
+fn modo_rustium(v: &str) -> String {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "host" | "anfitrion" | "anfitrión" | "crear" | "servidor" => "host".to_string(),
+        "join" | "unirse" | "cliente" | "conectar" | "entrar" => "join".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn limpiar_rustium(v: &str) -> String {
+    let v = v.trim().trim_end_matches(',').trim();
+    v.trim_matches('"').trim_matches('\'').trim().to_string()
+}
+
+fn par_rustium(r: &mut ArchivoRustium, clave: &str, valor: &str) {
+    let clave = limpiar_rustium(clave).to_ascii_lowercase();
+    let valor = limpiar_rustium(valor);
+    match clave.as_str() {
+        "modo" | "mode" | "red" => r.modo = modo_rustium(&valor),
+        "ip" | "host" | "servidor" | "direccion" | "dirección" | "address" => r.ip = valor,
+        "puerto" | "port" => r.puerto = valor,
+        "evento" | "event" | "evento_id" | "event_id" | "id" => r.evento = valor,
+        "game" | "juego" | "version" | "versión" | "build" => r.game = valor,
+        "exe" | "ejecutable" => r.exe = valor,
+        _ => {}
+    }
+}
+
+/// Lee un .rustium. Admite lineas `clave=valor` o JSON plano (`"clave": "valor"`),
+/// con `#` o `//` para comentarios. Si hay IP y no hay modo, se entiende `join`.
+fn parse_rustium(txt: &str) -> ArchivoRustium {
+    let mut r = ArchivoRustium::default();
+    for linea in txt.lines() {
+        let mut l = linea.trim().trim_start_matches('\u{feff}');
+        if l.is_empty() || l.starts_with('#') || l.starts_with("//") {
+            continue;
+        }
+        l = l.trim_end_matches(',').trim();
+        // Objeto JSON en una sola linea: `{"modo": "join", "ip": "..."}`.
+        if l.starts_with('{') && l.ends_with('}') {
+            let dentro = &l[1..l.len() - 1];
+            for par in dentro.split(',') {
+                if let Some((k, v)) = par.split_once(':') {
+                    par_rustium(&mut r, k, v);
+                }
+            }
+            continue;
+        }
+        l = l.trim_start_matches('{').trim();
+        l = l.trim_end_matches('}').trim();
+        let par = l.split_once('=').or_else(|| l.split_once(':'));
+        if let Some((k, v)) = par {
+            par_rustium(&mut r, k, v);
+        }
+    }
+    if r.modo.is_empty() && !r.ip.is_empty() {
+        r.modo = "join".to_string();
+    }
+    // `host:puerto` en el campo de la IP se separa si no hay puerto aparte.
+    if r.puerto.is_empty() && r.ip.contains(':') {
+        if let Ok(d) = parse_destino(&r.ip, "") {
+            r.ip = d.host;
+            r.puerto = d.puerto.to_string();
+        }
+    }
+    r
+}
+
+/// Lee una entrada ZIP con tope real de bytes, sin fiarse del tamano declarado.
+fn leer_entrada_zip(
+    archivo: &mut zip::ZipArchive<Cursor<Vec<u8>>>,
+    nombre: &str,
+    max: u64,
+) -> Option<Vec<u8>> {
+    let entrada = archivo.by_name(nombre).ok()?;
+    if entrada.size() > max {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut toma = entrada.take(max + 1);
+    toma.read_to_end(&mut out).ok()?;
+    if out.len() as u64 > max {
+        return None;
+    }
+    Some(out)
+}
+
+/// Cabecera PE minima: firma MZ y tabla PE en el desplazamiento de `e_lfanew`.
+fn es_pe_valido(bytes: &[u8]) -> bool {
+    if bytes.len() < 0x40 || !bytes.starts_with(b"MZ") {
+        return false;
+    }
+    let off = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+    let Some(fin) = off.checked_add(4) else {
+        return false;
+    };
+    fin <= bytes.len() && &bytes[off..fin] == b"PE\0\0"
+}
+
+/// Nombre seguro para el ejecutable embebido: solo el fijo, sin rutas.
+fn exe_evento_seguro(nombre: &str) -> bool {
+    !nombre.is_empty()
+        && !nombre.contains('/')
+        && !nombre.contains('\\')
+        && !nombre.contains("..")
+        && !nombre.contains(':')
+        && !nombre.chars().any(|c| c.is_control())
+        && nombre.eq_ignore_ascii_case(EXE_EVENTO)
+}
+
+/// Lee un `.rustium` del disco. Si es un ZIP autocontenido lee su manifiesto
+/// `rustium.txt` y valida el ejecutable embebido; si es texto plano, lo
+/// interpreta como siempre. Cualquier otra extension se ignora.
+fn leer_rustium(path: &Path) -> Option<ArchivoRustium> {
+    let es = path
+        .extension()
+        .map_or(false, |e| e.eq_ignore_ascii_case("rustium"));
+    if !es {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > MAX_RUSTIUM_BYTES {
+        return None;
+    }
+    let data = std::fs::read(path).ok()?;
+    if data.len() as u64 > MAX_RUSTIUM_BYTES {
+        return None;
+    }
+    if !data.starts_with(b"PK") {
+        let txt = String::from_utf8(data).ok()?;
+        let a = parse_rustium(&txt);
+        // Un texto sin ningun campo conocido tampoco es un .rustium valido.
+        if a.modo.is_empty() && a.ip.is_empty() && a.evento.is_empty() && a.game.is_empty() {
+            return None;
+        }
+        return Some(a);
+    }
+    let mut zip = zip::ZipArchive::new(Cursor::new(data)).ok()?;
+    let manifiesto = leer_entrada_zip(&mut zip, "rustium.txt", MAX_RUSTIUM_MANIFIESTO)?;
+    let texto = String::from_utf8(manifiesto).ok()?;
+    let mut a = parse_rustium(&texto);
+    // Un manifiesto vacio o sin ningun campo conocido no es un .rustium valido.
+    if a.modo.is_empty() && a.ip.is_empty() && a.evento.is_empty() && a.game.is_empty() {
+        return None;
+    }
+    if !a.exe.is_empty() {
+        if !exe_evento_seguro(&a.exe) {
+            return None;
+        }
+        let bytes = leer_entrada_zip(&mut zip, EXE_EVENTO, MAX_EXE_EVENTO)?;
+        if !es_pe_valido(&bytes) {
+            return None;
+        }
+        a.exe = EXE_EVENTO.to_string();
+        a.exe_bytes = Some(bytes);
+    }
+    Some(a)
+}
+
+/// Etiqueta visible de una instancia: la del evento lleva su marca dorada en
+/// vez del id normal de la build.
+fn version_instancia_de(game: GameVersion, evento: bool) -> String {
+    if evento && game == GameVersion::C0030S {
+        format!("{} · {}", game.id(), EVENTO_ETIQUETA)
+    } else {
+        version_display(game)
+    }
+}
+
+fn version_instancia(inst: &Instance) -> String {
+    version_instancia_de(inst.game, inst.evento)
+}
+
+fn instancia_evento_nueva(id: String) -> Instance {
+    Instance {
+        id,
+        name: EVENTO_NOMBRE.to_string(),
+        game: GameVersion::C0030S,
+        coords: true,
+        shots: true,
+        fullscreen: true,
+        g_repeat: false,
+        alt_mobs: false,
+        dir: None,
+        width: 0,
+        height: 0,
+        skin: None,
+        evento: true,
+    }
+}
+
+/// Crea, o reutiliza si ya existe, la instancia fija del evento y devuelve su
+/// indice. Asi abrir el .rustium varias veces no llena la lista de copias.
+fn asegurar_instancia_evento(instances: &mut Vec<Instance>) -> usize {
+    if let Some(i) = instances.iter().position(|x| x.evento) {
+        instances[i].game = GameVersion::C0030S;
+        return i;
+    }
+    let mut id = EVENTO_INSTANCIA_ID.to_string();
+    let mut n = 2;
+    while instances.iter().any(|x| x.id == id) {
+        id = format!("{EVENTO_INSTANCIA_ID}-{n}");
+        n += 1;
+    }
+    instances.push(instancia_evento_nueva(id));
+    instances.len() - 1
+}
+
+/// Sitios donde puede estar `rustium_evento.exe`: ya instalado en la carpeta
+/// de datos, junto al launcher, o en el repo cuando se ejecuta en desarrollo.
+fn candidatos_exe_evento() -> Vec<PathBuf> {
+    let mut ev = Vec::new();
+    if let Some(d) = data_dir() {
+        ev.push(d.join(EXE_EVENTO));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            ev.push(d.join(EXE_EVENTO));
+            if let Some(root) = d.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+                ev.push(
+                    root.join("target")
+                        .join("x86_64-pc-windows-gnu")
+                        .join("pequeno")
+                        .join(EXE_EVENTO),
+                );
+                ev.push(
+                    root.join("target")
+                        .join("x86_64-pc-windows-gnu")
+                        .join("release")
+                        .join(EXE_EVENTO),
+                );
+                ev.push(root.join("target").join("release").join(EXE_EVENTO));
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        ev.push(cwd.join(EXE_EVENTO));
+        ev.push(cwd.join("target").join("release").join(EXE_EVENTO));
+        ev.push(
+            cwd.join("target")
+                .join("x86_64-pc-windows-gnu")
+                .join("pequeno")
+                .join(EXE_EVENTO),
+        );
+        ev.push(
+            cwd.join("target")
+                .join("x86_64-pc-windows-gnu")
+                .join("release")
+                .join(EXE_EVENTO),
+        );
+        ev.push(cwd.join("dist").join(EXE_EVENTO));
+    }
+    if let Some(p) = std::env::var_os("RUSTIUM_EVENTO_EXE") {
+        if !p.is_empty() {
+            ev.push(PathBuf::from(p));
+        }
+    }
+    ev
+}
+
+/// Ejecutable de la version exclusiva del evento, si esta al alcance.
+fn exe_evento() -> Option<PathBuf> {
+    candidatos_exe_evento().into_iter().find(|p| p.is_file())
+}
+
+fn exe_mas_nuevo(destino: &Path, fuente: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (std::fs::metadata(destino), std::fs::metadata(fuente)) else {
+        return false;
+    };
+    if a.len() != b.len() {
+        return false;
+    }
+    match (a.modified().ok(), b.modified().ok()) {
+        (Some(ma), Some(mb)) => ma >= mb,
+        _ => true,
+    }
+}
+
+/// Escribe `bytes` en `destino` salvo que ya tenga exactamente ese contenido.
+/// Devuelve si hubo escritura. Usa `.tmp` y rename para no dejar el
+/// ejecutable a medias si se corta la copia.
+fn escribir_exe_evento(destino: &Path, bytes: &[u8]) -> R<bool> {
+    if std::fs::read(destino).ok().as_deref() == Some(bytes) {
+        return Ok(false);
+    }
+    if let Some(dir) = destino.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("no se pudo crear {}: {e}", dir.display()))?;
+    }
+    let tmp = destino.with_extension("tmp");
+    std::fs::write(&tmp, bytes)
+        .map_err(|e| format!("no se pudo escribir {EXE_EVENTO}: {e}"))?;
+    if std::fs::rename(&tmp, destino).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(destino, bytes)
+            .map_err(|e| format!("no se pudo instalar {EXE_EVENTO}: {e}"))?;
+    }
+    Ok(true)
+}
+
+/// Instala la version especial en la carpeta de datos del launcher. Si el
+/// `.rustium` trae un `rustium_evento.exe` valido incrustado, usa esos bytes;
+/// si no, copia el ejecutable que este al alcance. Devuelve la ruta final; si
+/// ya estaba identico no lo reescribe.
+fn instalar_version_evento(archivo: Option<&ArchivoRustium>) -> R<PathBuf> {
+    let destino = data_dir()
+        .map(|d| d.join(EXE_EVENTO))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()?
+                .parent()
+                .map(|d| d.join(EXE_EVENTO))
+        })
+        .ok_or_else(|| format!("no hay carpeta para instalar {EXE_EVENTO}"))?;
+    if let Some(dir) = destino.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("no se pudo crear {}: {e}", dir.display()))?;
+    }
+    if let Some(bytes) = archivo
+        .and_then(|a| a.exe_bytes.as_deref())
+        .filter(|b| es_pe_valido(b))
+    {
+        escribir_exe_evento(&destino, bytes)?;
+        return Ok(destino);
+    }
+    let fuente = candidatos_exe_evento()
+        .into_iter()
+        .find(|p| p != &destino && p.is_file());
+    let Some(fuente) = fuente else {
+        if destino.is_file() {
+            return Ok(destino);
+        }
+        return Err(format!("no se encontro {EXE_EVENTO} para instalar"));
+    };
+    if destino.is_file() && exe_mas_nuevo(&destino, &fuente) {
+        return Ok(destino);
+    }
+    let tmp = destino.with_extension("tmp");
+    std::fs::copy(&fuente, &tmp)
+        .map_err(|e| format!("no se pudo copiar {EXE_EVENTO}: {e}"))?;
+    if std::fs::rename(&tmp, &destino).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::copy(&fuente, &destino)
+            .map_err(|e| format!("no se pudo instalar {EXE_EVENTO}: {e}"))?;
+    }
+    Ok(destino)
+}
+
+fn instancia_ready(inst: &Instance, version_ready: &[bool]) -> bool {
+    if inst.evento && inst.game == GameVersion::C0030S {
+        return exe_evento().is_some();
+    }
+    let slot = GameVersion::ALL
+        .iter()
+        .position(|v| *v == inst.game)
+        .unwrap_or(0);
+    version_ready.get(slot).copied().unwrap_or(false)
+}
+
 /// IP local de este PC para que otros entren como anfitrion. La conexion UDP
 /// no manda paquetes: solo pregunta al sistema que interfaz usaria.
 fn ip_local() -> String {
@@ -4244,7 +4673,7 @@ fn instances_path() -> Option<PathBuf> {
 }
 
 /// The instances file, one instance per line:
-/// id|name|version|coords|shots|fullscreen|grepeat|dir|width|height|skin|altmobs.
+/// id|name|version|coords|shots|fullscreen|grepeat|dir|width|height|skin|altmobs|evento.
 /// Plain text keeps the launcher dependency-free and easy to repair by hand.
 /// One instance out of the box, on the first version the launcher ships
 /// (rd-132211): the other builds are one click away in its options, and its
@@ -4275,6 +4704,7 @@ fn collapse_untouched_defaults(list: Vec<Instance>) -> Vec<Instance> {
             && i.coords
             && i.shots
             && i.fullscreen
+            && !i.evento
             && (!i.g_repeat || !i.game.supports_g_repeat())
     };
     if list.iter().filter(|i| untouched(i)).count() < 2 {
@@ -4343,6 +4773,8 @@ fn load_instances_from(path: &Path) -> Option<Vec<Instance>> {
             // El ultimo campo llego despues: un archivo viejo lo deja en false.
             alt_mobs: f.next().map(|s| s.trim() == "1").unwrap_or(false)
                 && game.supports_alt_mobs(),
+            evento: f.next().map(|s| s.trim() == "1").unwrap_or(false)
+                && game == GameVersion::C0030S,
         });
     }
     Some(out)
@@ -4359,7 +4791,7 @@ fn save_instances_to(path: &Path, instances: &[Instance]) {
         let _ = std::fs::create_dir_all(dir);
     }
     let mut out = String::from(
-        "# id|name|version|coords|shots|fullscreen|grepeat|dir|width|height|skin|altmobs\n",
+        "# id|name|version|coords|shots|fullscreen|grepeat|dir|width|height|skin|altmobs|evento\n",
     );
     for i in instances {
         let dir = i
@@ -4370,7 +4802,7 @@ fn save_instances_to(path: &Path, instances: &[Instance]) {
             .replace('|', "-")
             .replace(['\n', '\r'], " ");
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
             i.id,
             i.name.replace('|', "-").replace(['\n', '\r'], " "),
             i.game.id(),
@@ -4387,7 +4819,8 @@ fn save_instances_to(path: &Path, instances: &[Instance]) {
                 .unwrap_or_default()
                 .replace('|', "-")
                 .replace(['\n', '\r'], " "),
-            i.alt_mobs as u8
+            i.alt_mobs as u8,
+            i.evento as u8
         ));
     }
     escribir_atomico(path, &out);
@@ -5245,6 +5678,9 @@ fn main() {
         Ok(o) => o,
         Err(e) => {
             eprintln!("{NAME}: {e}");
+            if !std::env::args().any(|a| a == "--console") {
+                avisar_error(&e);
+            }
             std::process::exit(2);
         }
     };
@@ -5273,6 +5709,22 @@ fn main() {
         eprintln!("  ERROR: {e}");
         std::process::exit(1);
     }
+}
+
+/// Shows a native error box when the launcher is opened from the desktop with a
+/// bad argument: as a window app it has no console to read the error from.
+fn avisar_error(mensaje: &str) {
+    #[cfg(all(windows, feature = "launcher"))]
+    {
+        let _ = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(NAME)
+            .set_description(mensaje)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
+    #[cfg(not(all(windows, feature = "launcher")))]
+    let _ = mensaje;
 }
 
 fn run(opts: &Options) -> R<()> {
@@ -5328,8 +5780,10 @@ fn options() -> R<Options> {
         red_ip,
         red_puerto,
         nombre,
+        rustium_archivo: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut rustium_path: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -5359,6 +5813,14 @@ fn options() -> R<Options> {
             }
             "--help" | "-h" | "--ayuda" => opts.help = true,
             "--version" | "-V" => opts.version = true,
+            "--rustium" => {
+                i += 1;
+                let r = args.get(i).ok_or("--rustium needs a .rustium file")?;
+                rustium_path = Some(PathBuf::from(r));
+            }
+            other if other.to_ascii_lowercase().ends_with(".rustium") => {
+                rustium_path = Some(PathBuf::from(other));
+            }
             other => return Err(format!("unknown option: {other} (try --help)")),
         }
         i += 1;
@@ -5372,6 +5834,36 @@ fn options() -> R<Options> {
         if let Some(g) = saved_game() {
             opts.game = g;
         }
+    }
+    // Un .rustium aplica modo de servidor/IP/puerto; el nombre y la skin no se
+    // tocan (los pone el jugador). Solo el archivo con nuestro id es el evento.
+    if let Some(p) = rustium_path {
+        if !p.is_file() {
+            return Err(format!("file not found: {}", p.display()));
+        }
+        let Some(a) = leer_rustium(&p) else {
+            return Err(format!("not a valid .rustium file: {}", p.display()));
+        };
+        if !a.modo.is_empty() {
+            opts.red_modo = a.modo.clone();
+            if !a.ip.is_empty() {
+                opts.red_ip = a.ip.clone();
+            }
+            if !a.puerto.is_empty() {
+                opts.red_puerto = a.puerto.clone();
+            }
+            guardar_red(&opts.red_modo, &opts.red_ip, &opts.red_puerto, &opts.nombre);
+        }
+        if a.es_evento() {
+            opts.game = GameVersion::C0030S;
+        } else if !a.game.is_empty()
+            && !args.iter().any(|w| w == "--game" || w == "--juego")
+        {
+            if let Some(g) = GameVersion::from_id(&a.game) {
+                opts.game = g;
+            }
+        }
+        opts.rustium_archivo = Some(a);
     }
     Ok(opts)
 }
@@ -5679,16 +6171,25 @@ fn world_looks_legacy(path: &Path) -> Option<bool> {
 // ---------------------------------------------------------------------- game
 
 fn launch_game(atlas: Option<&Path>, t: &Texts, opts: &Options) -> R<()> {
-    let exe = find_game(t, opts.game)?;
+    let evento = opts
+        .rustium_archivo
+        .as_ref()
+        .map_or(false, |a| a.es_evento());
+    let game = if evento { GameVersion::C0030S } else { opts.game };
+    if evento {
+        instalar_version_evento(opts.rustium_archivo.as_ref())?;
+    }
+    let exe = find_game(t, game, evento)?;
     let extras = Extras {
         red: RedOpts::from_opts(opts),
+        evento,
         ..Default::default()
     };
     start_game(
         &exe,
         t,
-        opts.game,
-        &world_dir(opts.game),
+        game,
+        &world_dir(game),
         true,
         extras,
         atlas,
@@ -5697,7 +6198,8 @@ fn launch_game(atlas: Option<&Path>, t: &Texts, opts: &Options) -> R<()> {
 }
 
 fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, opts: &Options) -> R<()> {
-    let exe = find_game(t, inst.game)?;
+    let evento = inst.evento && inst.game == GameVersion::C0030S;
+    let exe = find_game(t, inst.game, evento)?;
     start_game(
         &exe,
         t,
@@ -5718,6 +6220,7 @@ fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, opts: &Opti
                 .or_else(|| inst.skin.clone())
                 .filter(|_| inst.game.supports_skin()),
             red: RedOpts::from_opts(opts),
+            evento,
         },
         atlas,
         opts.lang,
@@ -5749,6 +6252,11 @@ fn start_game(
     // build it is running in Discord without knowing the launcher's types.
     cmd.env("RUSTIUM_LANG", lang.code());
     cmd.env("RUSTIUM_GAME_VERSION", game.id());
+    if extras.evento && game == GameVersion::C0030S {
+        cmd.env("RD_EVENTO", "1");
+    } else {
+        cmd.env_remove("RD_EVENTO");
+    }
     // Each build reads its own terrain.png from its own jar; only the original
     // rd-132211 port takes the atlas the picker detected by hand.
     if let (Some(r), GameVersion::Rd132211) = (atlas, game) {
@@ -6159,7 +6667,19 @@ fn measure_java() -> Option<u32> {
     Some(median(&mut tail))
 }
 
-fn find_game(t: &Texts, game: GameVersion) -> R<PathBuf> {
+fn find_game(t: &Texts, game: GameVersion, evento: bool) -> R<PathBuf> {
+    // La instancia del evento siempre usa su ejecutable exclusivo, aunque ya
+    // hayan pasado los 90 minutos de la ventana del evento.
+    if evento && game == GameVersion::C0030S {
+        if let Some(p) = exe_evento() {
+            return Ok(p);
+        }
+        return Err(fill(
+            &fill(&t.no_game, "{name}", EXE_EVENTO),
+            "{version}",
+            EVENTO_NOMBRE,
+        ));
+    }
     let name = game.exe();
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -6676,6 +7196,47 @@ mod ui {
     const SOFT: Color32 = Color32::from_rgb(200, 188, 202);
     const MUTED: Color32 = Color32::from_rgb(158, 144, 162);
     const MAGENTA: Color32 = Color32::from_rgb(255, 61, 146);
+    /// Dorado del tema exclusivo del evento.
+    const ORO: Color32 = Color32::from_rgb(255, 198, 72);
+    fn acento() -> Color32 {
+        if modo_evento() {
+            ORO
+        } else {
+            MAGENTA
+        }
+    }
+    fn acento_a(a: u8) -> Color32 {
+        let c = acento();
+        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+    }
+    fn seleccionado() -> Color32 {
+        if modo_evento() {
+            Color32::from_rgb(64, 47, 19)
+        } else {
+            SELECTED
+        }
+    }
+    fn acento_hover() -> Color32 {
+        if modo_evento() {
+            Color32::from_rgb(255, 224, 138)
+        } else {
+            Color32::from_rgb(255, 96, 176)
+        }
+    }
+    fn acento_press() -> Color32 {
+        if modo_evento() {
+            Color32::from_rgb(206, 140, 30)
+        } else {
+            Color32::from_rgb(206, 34, 116)
+        }
+    }
+    fn acento_borde() -> Color32 {
+        if modo_evento() {
+            Color32::from_rgb(255, 232, 176)
+        } else {
+            Color32::from_rgb(255, 130, 190)
+        }
+    }
     /// Alto de la cabecera: la cuenta arriba a la izquierda y los idiomas a la
     /// derecha, como el launcher oficial.
     const TOP_H: f32 = 56.0;
@@ -6769,6 +7330,7 @@ mod ui {
         id: String,
         name: String,
         game: GameVersion,
+        evento: bool,
         dir: PathBuf,
         size: Option<u64>,
         modified: Option<std::time::SystemTime>,
@@ -7323,7 +7885,7 @@ mod ui {
             ui,
             r.left_top() + egui::vec2(r.width() * 0.02, r.height() * 0.55),
             620.0,
-            MAGENTA,
+            acento(),
         );
         glow(
             ui,
@@ -7357,11 +7919,11 @@ mod ui {
         );
         foot.colored_vertex(
             egui::pos2(r.left(), r.bottom()),
-            Color32::from_rgba_unmultiplied(255, 61, 146, 8),
+            acento_a(8),
         );
         foot.colored_vertex(
             egui::pos2(r.right(), r.bottom()),
-            Color32::from_rgba_unmultiplied(255, 61, 146, 8),
+            acento_a(8),
         );
         foot.add_triangle(0, 1, 2);
         foot.add_triangle(1, 3, 2);
@@ -7474,10 +8036,10 @@ mod ui {
             egui::Stroke::new(1.0_f32, Color32::from_rgb(76, 66, 82));
         visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(34, 30, 38);
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, MAGENTA);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, acento());
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
         visuals.widgets.active.bg_fill = Color32::from_rgb(40, 34, 44);
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, MAGENTA);
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, acento());
         visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, SOFT);
         visuals.selection.bg_fill = Color32::from_rgb(196, 40, 116);
         visuals.extreme_bg_color = Color32::from_rgb(14, 13, 16);
@@ -7500,7 +8062,7 @@ mod ui {
             Color32::from_rgba_unmultiplied(255, 255, 255, 10)
         };
         let hover = Color32::from_rgba_unmultiplied(255, 96, 176, 62);
-        let press = Color32::from_rgba_unmultiplied(255, 61, 146, 86);
+        let press = acento_a(86);
         let fill = mix(base, mix(hover, press, down), t);
         let stroke = mix(
             mix(
@@ -7509,10 +8071,10 @@ mod ui {
                 } else {
                     Color32::from_rgba_unmultiplied(255, 255, 255, 30)
                 },
-                Color32::from_rgba_unmultiplied(255, 61, 146, 150),
+                acento_a(150),
                 down * 0.5,
             ),
-            Color32::from_rgba_unmultiplied(255, 61, 146, 210),
+            acento_a(210),
             t,
         );
         let text_color = if enabled { mix(TEXT, Color32::WHITE, t) } else { MUTED };
@@ -7568,13 +8130,13 @@ mod ui {
                 rect,
                 radio,
                 Color32::TRANSPARENT,
-                egui::Stroke::new(1.5_f32, MAGENTA),
+                egui::Stroke::new(1.5_f32, acento()),
                 egui::StrokeKind::Inside,
             );
             return;
         }
         let stroke = if name.is_some() {
-            Color32::from_rgba_unmultiplied(255, 61, 146, 130)
+            acento_a(130)
         } else {
             EDGE
         };
@@ -7608,8 +8170,8 @@ mod ui {
         ui.painter().rect(
             halo,
             (halo.width() * 0.26).round(),
-            Color32::from_rgba_unmultiplied(255, 61, 146, 26),
-            egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 61, 146, 70)),
+            acento_a(26),
+            egui::Stroke::new(1.0_f32, acento_a(70)),
             egui::StrokeKind::Inside,
         );
         paint_avatar(ui.painter(), rect, name, foto);
@@ -7857,13 +8419,13 @@ mod ui {
         let h = ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
         let p = ui.painter();
         if active {
-            p.rect_filled(rect, 12, SELECTED);
+            p.rect_filled(rect, 12, seleccionado());
             p.rect_stroke(
                 rect,
                 12,
                 egui::Stroke::new(
                     1.0_f32,
-                    Color32::from_rgba_unmultiplied(255, 61, 146, 90),
+                    acento_a(90),
                 ),
                 egui::StrokeKind::Inside,
             );
@@ -7875,7 +8437,11 @@ mod ui {
             );
         }
         let ink = if active {
-            Color32::from_rgb(255, 150, 196)
+            if modo_evento() {
+                ORO
+            } else {
+                Color32::from_rgb(255, 150, 196)
+            }
         } else {
             mix(SOFT, Color32::WHITE, h * 0.5)
         };
@@ -7885,7 +8451,11 @@ mod ui {
         // En la pestana activa el nombre va casi blanco: el rosa del icono se
         // pierde sobre el relleno magenta.
         let name_color = if active {
-            Color32::from_rgb(255, 231, 241)
+            if modo_evento() {
+                Color32::from_rgb(255, 244, 220)
+            } else {
+                Color32::from_rgb(255, 231, 241)
+            }
         } else {
             mix(MUTED, TEXT, h)
         };
@@ -7994,11 +8564,29 @@ mod ui {
         cut.trim_end().to_string() + "…"
     }
 
+    /// Etiqueta dorada de la version exclusiva del evento.
+    fn etiqueta_exclusiva(ui: &mut egui::Ui) {
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(56, 42, 16))
+            .stroke(egui::Stroke::new(1.0_f32, ORO))
+            .corner_radius(7)
+            .inner_margin(egui::Margin::symmetric(9, 3))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(EVENTO_ETIQUETA)
+                        .size(9.5)
+                        .strong()
+                        .color(ORO),
+                );
+            });
+    }
+
     fn profile_selector(
         ui: &mut egui::Ui,
         name: &str,
         version: &str,
         open: bool,
+        es_evento: bool,
     ) -> egui::Response {
         const W: f32 = 300.0;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(W, 46.0), egui::Sense::click());
@@ -8013,11 +8601,11 @@ mod ui {
             egui::Stroke::new(
                 1.0_f32,
                 if open {
-                    MAGENTA
+                    acento()
                 } else {
                     mix(
                         EDGE,
-                        Color32::from_rgba_unmultiplied(255, 61, 146, 110),
+                        acento_a(110),
                         h,
                     )
                 },
@@ -8042,11 +8630,11 @@ mod ui {
             egui::Align2::LEFT_CENTER,
             recorta(p, version, &ver_font, room),
             ver_font,
-            MUTED,
+            if modo_evento() || es_evento { ORO } else { MUTED },
         );
         let cx = rect.right() - 16.0;
         let cy = rect.center().y;
-        let ink = egui::Stroke::new(1.7_f32, if open { MAGENTA } else { MUTED });
+        let ink = egui::Stroke::new(1.7_f32, if open { acento() } else { MUTED });
         p.line_segment(
             [egui::pos2(cx - 5.0, cy - 2.5), egui::pos2(cx, cy + 2.0)],
             ink,
@@ -8161,15 +8749,15 @@ mod ui {
             enabled && resp.is_pointer_button_down_on(),
             0.06,
         );
-        let idle = if enabled { MAGENTA } else { Color32::from_rgb(96, 58, 82) };
-        let fill = mix(mix(idle, Color32::from_rgb(255, 96, 176), h), Color32::from_rgb(206, 34, 116), d);
+        let idle = if enabled { acento() } else { Color32::from_rgb(96, 58, 82) };
+        let fill = mix(mix(idle, acento_hover(), h), acento_press(), d);
         let p = ui.painter();
         if h > 0.01 {
             // Soft halo that fades in under the pointer.
             p.rect(
                 rect.expand(3.0 * h),
                 17.0,
-                Color32::from_rgba_unmultiplied(255, 61, 146, (26.0 * h) as u8),
+                acento_a((26.0 * h) as u8),
                 egui::Stroke::NONE,
                 egui::StrokeKind::Outside,
             );
@@ -8180,7 +8768,7 @@ mod ui {
             fill,
             egui::Stroke::new(
                 1.0_f32,
-                mix(Color32::from_rgb(255, 130, 190), Color32::WHITE, h * 0.7),
+                mix(acento_borde(), Color32::WHITE, h * 0.7),
             ),
             egui::StrokeKind::Inside,
         );
@@ -8216,7 +8804,7 @@ mod ui {
             Color32::from_rgba_unmultiplied(255, 255, 255, 28),
             h,
         );
-        let fill = if active { MAGENTA } else { idle };
+        let fill = if active { acento() } else { idle };
         ui.painter().rect(
             rect,
             8.0,
@@ -8224,9 +8812,9 @@ mod ui {
             egui::Stroke::new(
                 1.0_f32,
                 if active {
-                    MAGENTA
+                    acento()
                 } else {
-                    mix(EDGE, Color32::from_rgba_unmultiplied(255, 61, 146, 130), h)
+                    mix(EDGE, acento_a(130), h)
                 },
             ),
             egui::StrokeKind::Inside,
@@ -8805,6 +9393,14 @@ mod ui {
         clics: Vec<(f32, egui::Pos2)>,
         clic_i: usize,
         clic_paso: u8,
+        /// Fin del modo evento (.rustium exclusivo): tema dorado y version especial.
+        evento_hasta: Option<std::time::Instant>,
+        /// Inicio de la intro del evento; None cuando ya termino o se salto.
+        evento_inicio: Option<std::time::Instant>,
+        /// Si ya se hizo el salto automatico a la pestana de servidores.
+        evento_salto_hecho: bool,
+        /// Momento de volver a Inicio despues de ensenar la pestana de servidores.
+        evento_vuelta: Option<std::time::Instant>,
     }
 
     impl Window {
@@ -8833,6 +9429,12 @@ mod ui {
                 "server" | "servidor" | "multiplayer" | "multijugador" => Tab::Server,
                 _ => Tab::Home,
             };
+            let evento_on = opts
+                .rustium_archivo
+                .as_ref()
+                .map_or(false, |a| a.es_evento());
+            // El evento abre directo en la pestana de servidores (debajo de la intro).
+            let tab = if evento_on { Tab::Server } else { tab };
             // Arnes: importar skins compartidas sin abrir el selector nativo.
             // Formato: ruta[|nombre[|classic|slim]]; varias con ';'.
             let mut skins = SkinStore::load();
@@ -8912,7 +9514,20 @@ mod ui {
                 .map(|v| version_textures(&opts.dir_minecraft, *v))
                 .collect();
             let t_inst = std::time::Instant::now();
-            let instances = load_instances();
+            let mut instances = load_instances();
+            let mut log_inicial: Vec<String> = Vec::new();
+            let evento_sel = if evento_on {
+                // El .rustium del evento instala la version exclusiva y deja su
+                // instancia fija en la lista, seleccionada desde el primer cuadro.
+                if let Err(e) = instalar_version_evento(opts.rustium_archivo.as_ref()) {
+                    log_inicial.push(format!("Evento: {e}"));
+                }
+                let idx = asegurar_instancia_evento(&mut instances);
+                save_instances(&instances);
+                Some(idx)
+            } else {
+                None
+            };
             let ms_inst = t_inst.elapsed().as_secs_f64() * 1000.0;
             if instances_path().map_or(false, |p| !p.exists()) {
                 save_instances(&instances);
@@ -8920,10 +9535,13 @@ mod ui {
             // The saved instance wins; older configs only had a version, whose
             // default instance has the same id.
             let saved = saved_instance().or_else(|| saved_game().map(|g| g.id().to_string()));
-            let sel = saved
-                .and_then(|id| instances.iter().position(|i| i.id == id))
+            let sel = evento_sel
+                .or_else(|| saved.and_then(|id| instances.iter().position(|i| i.id == id)))
                 .unwrap_or(0);
             opts.game = instances[sel].game;
+            if evento_on {
+                save_config(lang, opts.game, &instances[sel].id);
+            }
             let icono_inicial = opts.game;
             let game_dir = instance_dir(&instances[sel]);
             let worlds = instances
@@ -8935,10 +9553,11 @@ mod ui {
                         id: inst.id.clone(),
                         name: inst.name.clone(),
                         game: inst.game,
+                        evento: inst.evento,
                         dir,
                         size: meta.as_ref().map(|m| m.len()),
                         modified: meta.and_then(|m| m.modified().ok()),
-                        exe: find_game(&t, inst.game).ok(),
+                        exe: find_game(&t, inst.game, inst.evento).ok(),
                     }
                 })
                 .collect();
@@ -8950,7 +9569,7 @@ mod ui {
             Window {
                 opts,
                 lang,
-                log: Vec::new(),
+                log: log_inicial,
                 busy: false,
                 status,
                 rx: None,
@@ -9097,6 +9716,10 @@ mod ui {
                     .unwrap_or_default(),
                 clic_i: 0,
                 clic_paso: 0,
+                evento_hasta: evento_on.then(|| std::time::Instant::now() + EVENTO_DURACION),
+                evento_inicio: evento_on.then(std::time::Instant::now),
+                evento_salto_hecho: false,
+                evento_vuelta: None,
             }
         }
 
@@ -9562,6 +10185,7 @@ mod ui {
                 width,
                 height,
                 skin: d.skin,
+                evento: false,
             });
             self.sel = self.instances.len() - 1;
             save_instances(&self.instances);
@@ -9683,26 +10307,14 @@ mod ui {
                             ui.set_width(col_w);
                             for i in 0..self.instances.len() {
                                 let inst = &self.instances[i];
-                                let slot = GameVersion::ALL
-                                    .iter()
-                                    .position(|v| *v == inst.game)
-                                    .unwrap_or(0);
-                                let ok = self
-                                    .version_ready
-                                    .get(slot)
-                                    .copied()
-                                    .unwrap_or(false);
+                                let ok = instancia_ready(inst, &self.version_ready);
                                 let ready = if ok {
                                     u.instance_ready
                                 } else {
                                     u.instance_replacement
                                 };
                                 let name = instance_title(self.lang, &inst.name, inst.game);
-                                let sub = format!(
-                                    "{} · {}",
-                                    version_display(inst.game),
-                                    ready
-                                );
+                                let sub = format!("{} · {}", version_instancia(inst), ready);
                                 if instance_row(
                                     ui,
                                     &inst.id,
@@ -9847,7 +10459,7 @@ mod ui {
                         );
                         visuals.widgets.hovered.bg_fill = Color32::from_rgb(34, 30, 38);
                         visuals.widgets.hovered.bg_stroke =
-                            egui::Stroke::new(1.0_f32, MAGENTA);
+                            egui::Stroke::new(1.0_f32, acento());
                         visuals.widgets.active.bg_fill = Color32::from_rgb(40, 34, 44);
                         visuals.selection.bg_fill = Color32::from_rgb(196, 40, 116);
                         egui::ComboBox::from_id_salt("new_instance_version")
@@ -10093,10 +10705,10 @@ mod ui {
                     if let Some(pista) = self.egg_hint {
                         ui.add_space(10.0);
                         egui::Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(255, 61, 146, 28))
+                            .fill(acento_a(28))
                             .stroke(egui::Stroke::new(
                                 1.0_f32,
-                                Color32::from_rgba_unmultiplied(255, 61, 146, 90),
+                                acento_a(90),
                             ))
                             .corner_radius(10)
                             .inner_margin(egui::Margin::symmetric(14, 12))
@@ -10311,9 +10923,9 @@ mod ui {
                             };
                             let btn = egui::Button::new(disp(pt.save, 14.0).color(fg))
                                 .fill(if ready {
-                                    MAGENTA
+                                    acento()
                                 } else {
-                                    Color32::from_rgba_unmultiplied(255, 61, 146, 55)
+                                    acento_a(55)
                                 })
                                 .corner_radius(10)
                                 .min_size(egui::vec2(150.0, 44.0));
@@ -10428,7 +11040,9 @@ mod ui {
                     ui.add_space(3.0);
                     egui::ComboBox::from_id_salt("instance_version")
                         .width(200.0)
-                        .selected_text(RichText::new(version_display(inst.game)).size(13.0).color(TEXT))
+                        .selected_text(
+                            RichText::new(version_instancia(&inst)).size(13.0).color(TEXT),
+                        )
                         .show_ui(ui, |ui| {
                             for v in GameVersion::ALL {
                                 let row = ui.selectable_value(
@@ -10441,6 +11055,9 @@ mod ui {
                                 }
                             }
                         });
+                    if inst.evento && inst.game != GameVersion::C0030S {
+                        inst.evento = false;
+                    }
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(u.instance_version_hint)
@@ -10680,6 +11297,7 @@ mod ui {
             inst.height = height;
             if inst.name != before.name
                 || inst.game != before.game
+                || inst.evento != before.evento
                 || inst.coords != before.coords
                 || inst.shots != before.shots
                 || inst.fullscreen != before.fullscreen
@@ -10709,6 +11327,1075 @@ mod ui {
                 self.refresh_worlds();
             }
         }
+
+        fn evento_activo(&self) -> bool {
+            self.evento_hasta
+                .map_or(false, |h| std::time::Instant::now() < h)
+        }
+
+        /// Aplica un .rustium abierto con el launcher ya en marcha (arrastrado a
+        /// la ventana). El nombre y la skin no se tocan.
+        fn aplicar_rustium(&mut self, a: ArchivoRustium) {
+            if !a.modo.is_empty() {
+                self.red_modo = a.modo.clone();
+                if !a.ip.is_empty() {
+                    self.red_ip = a.ip.clone();
+                }
+                if !a.puerto.is_empty() {
+                    self.red_puerto = a.puerto.clone();
+                }
+                guardar_red(&self.red_modo, &self.red_ip, &self.red_puerto, &self.red_nombre);
+            }
+            if a.es_evento() {
+                let _ = instalar_version_evento(Some(&a));
+                let idx = asegurar_instancia_evento(&mut self.instances);
+                save_instances(&self.instances);
+                self.select_instance(idx);
+                self.refresh_worlds();
+                let ahora = std::time::Instant::now();
+                self.evento_hasta = Some(ahora + EVENTO_DURACION);
+                self.evento_inicio = Some(ahora);
+                self.evento_salto_hecho = false;
+                self.evento_vuelta = None;
+                self.saltado = None;
+                self.t0 = ahora;
+                self.go_tab(Tab::Server);
+                poner_modo_evento(true);
+            }
+        }
+
+        /// Gestiona archivos .rustium arrastrados, el final de los 90 minutos,
+        /// el salto automatico a servidores y la vuelta a Inicio.
+        fn procesar_rustium(&mut self, ctx: &egui::Context) {
+            let soltados = ctx.input(|i| i.raw.dropped_files.clone());
+            for f in soltados {
+                let Some(p) = &f.path else { continue };
+                let es_rustium = p
+                    .extension()
+                    .map_or(false, |e| e.to_string_lossy().eq_ignore_ascii_case("rustium"));
+                match leer_rustium(p) {
+                    Some(a) => self.aplicar_rustium(a),
+                    None if es_rustium => {
+                        avisar_error(&format!("not a valid .rustium file: {}", p.display()));
+                    }
+                    None => {}
+                }
+            }
+            let ahora = std::time::Instant::now();
+            if let Some(h) = self.evento_hasta {
+                if ahora >= h {
+                    self.evento_hasta = None;
+                    self.evento_inicio = None;
+                    self.evento_vuelta = None;
+                    poner_modo_evento(false);
+                }
+            }
+            poner_modo_evento(self.evento_activo());
+            if !self.evento_activo() {
+                return;
+            }
+            if !self.revealed && self.evento_inicio.is_some() {
+                self.evento_inicio = Some(ahora);
+            }
+            let intro_lista = self
+                .evento_inicio
+                .map_or(true, |ini| ini.elapsed().as_secs_f32() >= INTRO_EVENTO);
+            if intro_lista && !self.evento_salto_hecho {
+                self.evento_inicio = None;
+                self.evento_salto_hecho = true;
+                self.go_tab(Tab::Server);
+                self.evento_vuelta = Some(ahora + std::time::Duration::from_secs(5));
+            }
+            if let Some(h) = self.evento_hasta {
+                let falta = h.saturating_duration_since(ahora);
+                ctx.request_repaint_after(falta.min(std::time::Duration::from_secs(1)));
+            }
+            if let Some(v) = self.evento_vuelta {
+                if ahora >= v {
+                    self.evento_vuelta = None;
+                    self.go_tab(Tab::Home);
+                } else {
+                    ctx.request_repaint_after(v.saturating_duration_since(ahora));
+                }
+            }
+            if self.evento_inicio.is_some() {
+                ctx.request_repaint();
+            }
+        }
+
+        /// Intro del evento: un punto dorado en el centro que se abre en una
+        /// onda dorada, pinta la retícula de puntos y los rayos de luz, y
+        /// termina formando la moneda con la R, RUSTIUM, el nombre del evento
+        /// y la etiqueta. Se puede saltar con clic o con cualquier tecla.
+        fn intro_evento(&mut self, ctx: &egui::Context) {
+            let Some(ini) = self.evento_inicio else { return };
+            let t = ini.elapsed().as_secs_f32();
+            let total = INTRO_EVENTO;
+            let out = if t > total - 0.35 {
+                ((total - t) / 0.35).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let pantalla = ctx.screen_rect();
+
+            let ease = |x: f32| {
+                let x = x.clamp(0.0, 1.0);
+                x * x * (3.0 - 2.0 * x)
+            };
+            let ease_out = |x: f32| {
+                let x = 1.0 - x.clamp(0.0, 1.0);
+                1.0 - x * x * x
+            };
+            let ease_in_out = |x: f32| {
+                let x = x.clamp(0.0, 1.0);
+                if x < 0.5 {
+                    4.0 * x * x * x
+                } else {
+                    1.0 - (-2.0 * x + 2.0).powi(3) / 2.0
+                }
+            };
+            let ease_back = |x: f32| {
+                let x = x.clamp(0.0, 1.0);
+                let c1 = 1.70158f32;
+                let c3 = c1 + 1.0;
+                1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
+            };
+            // Ruido determinista para la retícula, los rayos y el polvo.
+            let azar = |i: u32| -> f32 {
+                let mut x = i.wrapping_mul(747796405).wrapping_add(2891336453);
+                x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277803737);
+                (((x >> 22) ^ x) as f32) / (u32::MAX as f32)
+            };
+            let con_alfa = |c: Color32, a: f32| -> Color32 {
+                Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a.clamp(0.0, 255.0) as u8)
+            };
+
+            // Halo radial suave: centro con color y borde transparente.
+            fn halo_radial(p: &egui::Painter, centro: egui::Pos2, radio: f32, c: Color32, alfa: f32) {
+                if radio <= 0.5 || alfa <= 0.5 {
+                    return;
+                }
+                let a = alfa.clamp(0.0, 255.0) as u8;
+                let mut m = egui::Mesh::default();
+                m.colored_vertex(
+                    centro,
+                    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a),
+                );
+                let seg = 56usize;
+                for i in 0..=seg {
+                    let ang = std::f32::consts::TAU * i as f32 / seg as f32;
+                    m.colored_vertex(
+                        egui::pos2(centro.x + ang.cos() * radio, centro.y + ang.sin() * radio),
+                        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 0),
+                    );
+                }
+                for i in 0..seg as u32 {
+                    m.add_triangle(0, 1 + i, 2 + i);
+                }
+                p.add(egui::Shape::Mesh(m.into()));
+            }
+
+            // Disco con degradado radial centro -> medio -> borde.
+            fn disco_radial(
+                p: &egui::Painter,
+                centro: egui::Pos2,
+                radio: f32,
+                c_centro: Color32,
+                c_medio: Color32,
+                c_borde: Color32,
+            ) {
+                if radio <= 0.5 {
+                    return;
+                }
+                let seg = 72usize;
+                let mut m = egui::Mesh::default();
+                m.colored_vertex(centro, c_centro);
+                let r_medio = radio * 0.72;
+                for i in 0..=seg {
+                    let a = std::f32::consts::TAU * i as f32 / seg as f32;
+                    m.colored_vertex(
+                        egui::pos2(centro.x + a.cos() * r_medio, centro.y + a.sin() * r_medio),
+                        c_medio,
+                    );
+                }
+                for i in 0..=seg {
+                    let a = std::f32::consts::TAU * i as f32 / seg as f32;
+                    m.colored_vertex(
+                        egui::pos2(centro.x + a.cos() * radio, centro.y + a.sin() * radio),
+                        c_borde,
+                    );
+                }
+                for i in 0..seg as u32 {
+                    m.add_triangle(0, 1 + i, 2 + i);
+                    let mi0 = 1 + i;
+                    let mi1 = 2 + i;
+                    let ri0 = seg as u32 + 2 + i;
+                    let ri1 = ri0 + 1;
+                    m.add_triangle(mi0, ri0, ri1);
+                    m.add_triangle(mi0, ri1, mi1);
+                }
+                p.add(egui::Shape::Mesh(m.into()));
+            }
+
+            // Arco poligonal de grosor constante.
+            fn arco(
+                p: &egui::Painter,
+                centro: egui::Pos2,
+                radio: f32,
+                a0: f32,
+                a1: f32,
+                color: Color32,
+                grosor: f32,
+            ) {
+                if (a1 - a0).abs() < 0.001 || radio <= 0.5 || color.a() == 0 {
+                    return;
+                }
+                let pasos = (((a1 - a0).abs() * radio / 5.0).ceil() as usize).clamp(6, 180);
+                let mut pts = Vec::with_capacity(pasos + 1);
+                for i in 0..=pasos {
+                    let k = i as f32 / pasos as f32;
+                    let ang = a0 + (a1 - a0) * k;
+                    pts.push(egui::pos2(
+                        centro.x + ang.cos() * radio,
+                        centro.y + ang.sin() * radio,
+                    ));
+                }
+                p.add(egui::Shape::line(
+                    pts,
+                    egui::Stroke::new(grosor, color),
+                ));
+            }
+
+            // Destello triangular desde un centro (para el núcleo y las chispas).
+            fn destello(
+                p: &egui::Painter,
+                centro: egui::Pos2,
+                ang: f32,
+                largo: f32,
+                ancho: f32,
+                color: Color32,
+            ) {
+                if largo <= 0.5 || color.a() == 0 {
+                    return;
+                }
+                let (s, c) = ang.sin_cos();
+                let (nx, ny) = (-s, c);
+                let mut m = egui::Mesh::default();
+                m.colored_vertex(
+                    egui::pos2(centro.x + nx * ancho, centro.y + ny * ancho),
+                    color,
+                );
+                m.colored_vertex(
+                    egui::pos2(centro.x - nx * ancho, centro.y - ny * ancho),
+                    color,
+                );
+                m.colored_vertex(
+                    egui::pos2(centro.x + c * largo, centro.y + s * largo),
+                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0),
+                );
+                m.add_triangle(0, 1, 2);
+                p.add(egui::Shape::Mesh(m.into()));
+            }
+
+            let area = egui::Area::new(egui::Id::new("intro_evento"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pantalla.min)
+                .show(ctx, |ui| {
+                    let (zona, resp) = ui.allocate_exact_size(pantalla.size(), egui::Sense::click());
+                    let p = ui.painter();
+                    let cx = zona.center().x;
+                    let cy = zona.center().y;
+                    let u = zona.width().min(zona.height());
+                    let radio = (u * 0.094).clamp(42.0, 128.0);
+                    let max_r = (zona.width().hypot(zona.height()) * 0.62).max(radio * 4.0);
+                    let o = out;
+                    let ppp = ctx.pixels_per_point();
+
+                    // Velo oscuro cálido que entra muy rápido.
+                    let velo = (ease(t / 0.28) * 250.0 * o) as u8;
+                    p.rect_filled(zona, 0.0, Color32::from_rgba_unmultiplied(8, 6, 4, velo));
+
+                    // Resplandor base que ya empuja desde el centro.
+                    let base_k = ease(t / 0.45) * o;
+                    if base_k > 0.0 {
+                        halo_radial(
+                            p,
+                            egui::pos2(cx, cy),
+                            radio * 3.4,
+                            Color32::from_rgb(255, 184, 60),
+                            30.0 * base_k,
+                        );
+                    }
+
+                    // Onda dorada: sale del punto central y barre la pantalla.
+                    let wave_p = ((t - 0.10) / 1.12).clamp(0.0, 1.0);
+                    let wave_r = max_r * ease_out(wave_p);
+                    let wave_k = ease(t / 0.12) * o;
+
+                    // Rayos que crecen con la onda.
+                    if wave_r > radio * 0.7 && wave_k > 0.0 {
+                        let giro_rayos = t * 0.16;
+                        let rayos = 22u32;
+                        for i in 0..rayos {
+                            let h = azar(i + 11);
+                            let h2 = azar(i + 31);
+                            let h3 = azar(i + 51);
+                            let h4 = azar(i + 71);
+                            let ang = giro_rayos
+                                + (i as f32 / rayos as f32) * std::f32::consts::TAU
+                                + (h - 0.5) * 0.24;
+                            let ancho = 0.009 + h2 * 0.017;
+                            let r_fin = (wave_r * (0.72 + 0.28 * h3)).max(radio * 0.7);
+                            let alfa = (22.0 + 30.0 * h4) * wave_k;
+                            let c_base = con_alfa(Color32::from_rgb(255, 198, 72), alfa);
+                            let c_punta = Color32::from_rgba_unmultiplied(255, 214, 120, 0);
+                            let r_ini = radio * 0.62;
+                            let (s0, c0) = (ang - ancho).sin_cos();
+                            let (s1, c1) = (ang + ancho).sin_cos();
+                            let (sm, cm) = ang.sin_cos();
+                            let mut m = egui::Mesh::default();
+                            m.colored_vertex(egui::pos2(cx + c0 * r_ini, cy + s0 * r_ini), c_base);
+                            m.colored_vertex(egui::pos2(cx + c1 * r_ini, cy + s1 * r_ini), c_base);
+                            m.colored_vertex(egui::pos2(cx + cm * r_fin, cy + sm * r_fin), c_punta);
+                            m.add_triangle(0, 1, 2);
+                            p.add(egui::Shape::Mesh(m.into()));
+                        }
+                    }
+
+                    // Retícula de puntos que se enciende al pasar la onda.
+                    let rejilla = (u * 0.052).clamp(30.0, 44.0);
+                    let nx = (zona.width() / rejilla).ceil() as i32 + 1;
+                    let ny = (zona.height() / rejilla).ceil() as i32 + 1;
+                    let ox = cx - nx as f32 * rejilla * 0.5;
+                    let oy = cy - ny as f32 * rejilla * 0.5;
+                    if wave_r > 4.0 {
+                        for iy in 0..=ny {
+                            for ix in 0..=nx {
+                                let gx = ox + ix as f32 * rejilla;
+                                let gy = oy + iy as f32 * rejilla;
+                                let d = ((gx - cx).powi(2) + (gy - cy).powi(2)).sqrt();
+                                let vis = ((wave_r - d) / 70.0).clamp(0.0, 1.0);
+                                if vis <= 0.0 {
+                                    continue;
+                                }
+                                let h = azar(
+                                    (ix as u32).wrapping_mul(7919)
+                                        .wrapping_add((iy as u32).wrapping_mul(104729)),
+                                );
+                                let pulso = 0.55 + 0.45 * (t * (1.4 + h * 1.8) + h * 17.0).sin();
+                                let alfa = vis
+                                    * (16.0 + 22.0 * h)
+                                    * pulso
+                                    * ease((t - 0.1) / 0.3)
+                                    * o;
+                                if alfa < 1.5 {
+                                    continue;
+                                }
+                                p.circle_filled(
+                                    egui::pos2(gx, gy),
+                                    0.9 + h * 0.8,
+                                    con_alfa(Color32::from_rgb(255, 210, 110), alfa),
+                                );
+                            }
+                        }
+                    }
+
+                    // Frente de onda: aro brillante con estela.
+                    let ring_a = (1.0 - ease((wave_p - 0.70) / 0.30)) * wave_k;
+                    if wave_r > 1.0 && ring_a > 0.005 {
+                        let frente = egui::pos2(cx, cy);
+                        p.circle_stroke(
+                            frente,
+                            wave_r,
+                            egui::Stroke::new(
+                                14.0_f32,
+                                con_alfa(Color32::from_rgb(255, 196, 72), 22.0 * ring_a),
+                            ),
+                        );
+                        p.circle_stroke(
+                            frente,
+                            wave_r,
+                            egui::Stroke::new(
+                                7.0_f32,
+                                con_alfa(Color32::from_rgb(255, 214, 110), 55.0 * ring_a),
+                            ),
+                        );
+                        p.circle_stroke(
+                            frente,
+                            wave_r,
+                            egui::Stroke::new(
+                                2.4_f32,
+                                con_alfa(Color32::from_rgb(255, 236, 170), 210.0 * ring_a),
+                            ),
+                        );
+                        if wave_r > radio * 1.2 {
+                            p.circle_stroke(
+                                frente,
+                                wave_r * 0.88,
+                                egui::Stroke::new(
+                                    1.4_f32,
+                                    con_alfa(Color32::from_rgb(255, 198, 72), 60.0 * ring_a),
+                                ),
+                            );
+                        }
+                    }
+
+                    // Viñeta en las esquinas, para que el centro siga mandando.
+                    let vig = ease((t - 0.25) / 0.95) * o;
+                    if vig > 0.01 {
+                        let seg = 48usize;
+                        let r1 = u * 0.30;
+                        let r2 = u * 0.62;
+                        let r3 = zona.width().hypot(zona.height());
+                        // Malla 1: r1 transparente -> r2 tenue.
+                        let mut m1 = egui::Mesh::default();
+                        for i in 0..seg {
+                            let a = std::f32::consts::TAU * i as f32 / seg as f32;
+                            m1.colored_vertex(
+                                egui::pos2(cx + a.cos() * r1, cy + a.sin() * r1),
+                                Color32::TRANSPARENT,
+                            );
+                        }
+                        for i in 0..seg {
+                            let a = std::f32::consts::TAU * i as f32 / seg as f32;
+                            m1.colored_vertex(
+                                egui::pos2(cx + a.cos() * r2, cy + a.sin() * r2),
+                                Color32::from_rgba_unmultiplied(3, 2, 1, (70.0 * vig) as u8),
+                            );
+                        }
+                        for i in 0..seg as u32 {
+                            let i1 = (i + 1) % seg as u32;
+                            m1.add_triangle(i, seg as u32 + i, seg as u32 + i1);
+                            m1.add_triangle(i, seg as u32 + i1, i1);
+                        }
+                        p.add(egui::Shape::Mesh(m1.into()));
+                        // Malla 2: r2 tenue -> borde oscuro.
+                        let mut m2 = egui::Mesh::default();
+                        for i in 0..seg {
+                            let a = std::f32::consts::TAU * i as f32 / seg as f32;
+                            m2.colored_vertex(
+                                egui::pos2(cx + a.cos() * r2, cy + a.sin() * r2),
+                                Color32::from_rgba_unmultiplied(3, 2, 1, (70.0 * vig) as u8),
+                            );
+                        }
+                        for i in 0..seg {
+                            let a = std::f32::consts::TAU * i as f32 / seg as f32;
+                            m2.colored_vertex(
+                                egui::pos2(cx + a.cos() * r3, cy + a.sin() * r3),
+                                Color32::from_rgba_unmultiplied(3, 2, 1, (165.0 * vig) as u8),
+                            );
+                        }
+                        for i in 0..seg as u32 {
+                            let i1 = (i + 1) % seg as u32;
+                            m2.add_triangle(i, seg as u32 + i, seg as u32 + i1);
+                            m2.add_triangle(i, seg as u32 + i1, i1);
+                        }
+                        p.add(egui::Shape::Mesh(m2.into()));
+                    }
+
+                    // Marco dorado en las esquinas, se dibuja al llegar la onda.
+                    let marco_k = ease((t - 0.72) / 0.55) * o;
+                    if marco_k > 0.01 {
+                        let margen = (u * 0.045).clamp(18.0, 34.0);
+                        let largo = (u * 0.055).clamp(24.0, 48.0) * ease_out((t - 0.72) / 0.55);
+                        let st = egui::Stroke::new(
+                            1.4_f32,
+                            con_alfa(Color32::from_rgb(255, 204, 92), 130.0 * marco_k),
+                        );
+                        let z = zona.shrink(margen);
+                        let esquinas = [
+                            (z.left_top(), egui::vec2(1.0, 0.0), egui::vec2(0.0, 1.0)),
+                            (z.right_top(), egui::vec2(-1.0, 0.0), egui::vec2(0.0, 1.0)),
+                            (z.left_bottom(), egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0)),
+                            (z.right_bottom(), egui::vec2(-1.0, 0.0), egui::vec2(0.0, -1.0)),
+                        ];
+                        for (esq, dx, dy) in esquinas {
+                            p.line_segment([esq, esq + dx * largo], st);
+                            p.line_segment([esq, esq + dy * largo], st);
+                        }
+                    }
+
+                    // Polvo dorado flotando alrededor del emblema.
+                    let polvo_k = ease((t - 0.35) / 0.6) * o;
+                    if polvo_k > 0.0 {
+                        for i in 0..34u32 {
+                            let h1 = azar(i * 3 + 101);
+                            let h2 = azar(i * 3 + 202);
+                            let h3 = azar(i * 3 + 303);
+                            let sentido = if i % 2 == 0 { 1.0 } else { -1.0 };
+                            let ang = h1 * std::f32::consts::TAU + t * (0.12 + h2 * 0.2) * sentido;
+                            let dist = radio * (1.25 + h2 * 1.9) + (t - 0.4) * radio * 0.16 * (0.4 + h3);
+                            let bx = cx + ang.cos() * dist;
+                            let by = cy + ang.sin() * dist - t * radio * 0.22 * (0.4 + h3);
+                            let tw = 0.5 + 0.5 * (t * (1.8 + h1 * 2.2) + h3 * 20.0).sin();
+                            let alfa = (1.0 - ease((t - 2.2) / 0.6)) * polvo_k * (25.0 + 85.0 * h3) * tw;
+                            if alfa > 1.0 {
+                                let rr = 0.7 + h1 * 1.3;
+                                if h3 > 0.55 {
+                                    halo_radial(
+                                        p,
+                                        egui::pos2(bx, by),
+                                        rr * 5.0,
+                                        Color32::from_rgb(255, 206, 100),
+                                        alfa * 0.42,
+                                    );
+                                }
+                                p.circle_filled(
+                                    egui::pos2(bx, by),
+                                    rr,
+                                    con_alfa(Color32::from_rgb(255, 228, 160), alfa),
+                                );
+                            }
+                        }
+                    }
+
+                    // Cabeza y cola de la formacion del emblema.
+                    let prog_arco = ease_in_out((t - 0.16) / 0.78);
+                    let relleno = ease_back((t - 0.84) / 0.42);
+                    let relleno_a = ease((t - 0.84) / 0.24);
+                    let tapa = ease((t - 1.05) / 0.28) * o;
+                    let desplaz = ease((t - 1.22) / 0.52) * u * 0.052;
+                    let ex = cx;
+                    let ey = cy - desplaz;
+
+                    // Núcleo: punto blanco dorado con destello en cruz.
+                    if t < 0.95 {
+                        let nucleo = ease(t / 0.08) * (1.0 - ease((t - 0.55) / 0.40)) * o;
+                        if nucleo > 0.0 {
+                            let cn = egui::pos2(cx, cy);
+                            halo_radial(
+                                p,
+                                cn,
+                                radio * (0.5 + 1.7 * ease(t / 0.25)),
+                                Color32::from_rgb(255, 208, 110),
+                                200.0 * nucleo,
+                            );
+                            halo_radial(
+                                p,
+                                cn,
+                                radio * 0.35,
+                                Color32::from_rgb(255, 244, 210),
+                                240.0 * nucleo,
+                            );
+                            let largo = radio * (0.5 + 1.9 * ease(t / 0.32));
+                            for ang in [
+                                0.0f32,
+                                std::f32::consts::FRAC_PI_2,
+                                std::f32::consts::FRAC_PI_4,
+                                -std::f32::consts::FRAC_PI_4,
+                            ] {
+                                destello(
+                                    p,
+                                    cn,
+                                    ang,
+                                    largo,
+                                    radio * 0.045,
+                                    con_alfa(Color32::from_rgb(255, 226, 150), 90.0 * nucleo),
+                                );
+                                destello(
+                                    p,
+                                    cn,
+                                    ang + std::f32::consts::PI,
+                                    largo * 0.8,
+                                    radio * 0.04,
+                                    con_alfa(Color32::from_rgb(255, 226, 150), 70.0 * nucleo),
+                                );
+                            }
+                            p.circle_filled(
+                                cn,
+                                (2.2 + 2.4 * nucleo).max(2.0),
+                                con_alfa(
+                                    Color32::from_rgba_unmultiplied(255, 250, 235, 255),
+                                    255.0 * nucleo,
+                                ),
+                            );
+                        }
+                    }
+
+                    // Aro que se dibuja alrededor del centro antes de llenarse.
+                    let cr = egui::pos2(cx, cy);
+                    let fondo_a = ease((t - 0.12) / 0.35) * (1.0 - ease((t - 0.86) / 0.20)) * o;
+                    if fondo_a > 0.0 {
+                        p.circle_stroke(
+                            cr,
+                            radio,
+                            egui::Stroke::new(
+                                radio * 0.16,
+                                con_alfa(Color32::from_rgb(255, 198, 72), 42.0 * fondo_a),
+                            ),
+                        );
+                        p.circle_stroke(
+                            cr,
+                            radio,
+                            egui::Stroke::new(
+                                1.2_f32,
+                                con_alfa(Color32::from_rgb(255, 220, 150), 90.0 * fondo_a),
+                            ),
+                        );
+                    }
+                    if prog_arco > 0.0 && prog_arco < 1.0 {
+                        let ang0 = -std::f32::consts::FRAC_PI_2;
+                        let ang1 = ang0 + prog_arco * std::f32::consts::TAU;
+                        let grosor = radio * 0.16;
+                        let c_oro = |a: f32| con_alfa(Color32::from_rgb(255, 198, 72), a * o);
+                        arco(p, cr, radio, ang0, ang1, c_oro(40.0), grosor * 1.6);
+                        arco(p, cr, radio, ang0, ang1, c_oro(150.0), grosor * 0.55);
+                        arco(
+                            p,
+                            cr,
+                            radio,
+                            ang0,
+                            ang1,
+                            con_alfa(Color32::from_rgb(255, 236, 175), 255.0 * o),
+                            2.4,
+                        );
+                        let cabeza = egui::pos2(
+                            cr.x + ang1.cos() * radio,
+                            cr.y + ang1.sin() * radio,
+                        );
+                        halo_radial(
+                            p,
+                            cabeza,
+                            radio * 0.42,
+                            Color32::from_rgb(255, 214, 120),
+                            200.0 * o,
+                        );
+                        p.circle_filled(
+                            cabeza,
+                            radio * 0.055,
+                            con_alfa(
+                                Color32::from_rgba_unmultiplied(255, 248, 225, 255),
+                                255.0 * o,
+                            ),
+                        );
+                    }
+
+                    // Dial de marcas finas alrededor del emblema.
+                    let dial_a = ease((t - 0.45) / 0.5) * o;
+                    if dial_a > 0.01 {
+                        let centro = egui::pos2(ex, ey);
+                        let marcas = 60u32;
+                        let giro = t * 0.05;
+                        for i in 0..marcas {
+                            let ang = giro + i as f32 / marcas as f32 * std::f32::consts::TAU;
+                            let largo = if i % 5 == 0 { radio * 0.085 } else { radio * 0.045 };
+                            let r0 = radio * 1.17;
+                            let (s, c) = ang.sin_cos();
+                            let alfa = if i % 5 == 0 { 85.0 } else { 45.0 } * dial_a;
+                            p.line_segment(
+                                [
+                                    egui::pos2(centro.x + c * r0, centro.y + s * r0),
+                                    egui::pos2(
+                                        centro.x + c * (r0 + largo),
+                                        centro.y + s * (r0 + largo),
+                                    ),
+                                ],
+                                egui::Stroke::new(
+                                    1.1_f32,
+                                    con_alfa(Color32::from_rgb(255, 208, 110), alfa),
+                                ),
+                            );
+                        }
+                    }
+
+                    // Ondas que suelta la moneda al formarse.
+                    for (k, (t0, dur)) in [(0.86f32, 0.95f32), (1.02f32, 1.05f32)].iter().enumerate()
+                    {
+                        let pr = ((t - *t0) / *dur).clamp(0.0, 1.0);
+                        if pr > 0.0 && pr < 1.0 {
+                            let rr = radio * (1.02 + ease_out(pr) * (2.15 + k as f32 * 0.5));
+                            let aa = (1.0 - pr).powi(2) * 130.0 * o;
+                            p.circle_stroke(
+                                egui::pos2(ex, ey),
+                                rr,
+                                egui::Stroke::new(
+                                    3.0 * (1.0 - pr) + 0.8,
+                                    con_alfa(Color32::from_rgb(255, 208, 110), aa),
+                                ),
+                            );
+                        }
+                    }
+
+                    // Órbitas finas cruzadas alrededor de la moneda.
+                    let orb_a = ease((t - 0.86) / 0.45) * o;
+                    if orb_a > 0.01 {
+                        let centro = egui::pos2(ex, ey);
+                        let g1 = t * 0.85;
+                        arco(
+                            p,
+                            centro,
+                            radio * 1.52,
+                            g1,
+                            g1 + 1.25,
+                            con_alfa(Color32::from_rgb(255, 214, 126), 150.0 * orb_a),
+                            1.6,
+                        );
+                        arco(
+                            p,
+                            centro,
+                            radio * 1.52,
+                            g1,
+                            g1 + 1.25,
+                            con_alfa(Color32::from_rgb(255, 198, 72), 26.0 * orb_a),
+                            6.0,
+                        );
+                        let punta = egui::pos2(
+                            centro.x + (g1 + 1.25).cos() * radio * 1.52,
+                            centro.y + (g1 + 1.25).sin() * radio * 1.52,
+                        );
+                        halo_radial(
+                            p,
+                            punta,
+                            radio * 0.28,
+                            Color32::from_rgb(255, 224, 140),
+                            120.0 * orb_a,
+                        );
+                        p.circle_filled(
+                            punta,
+                            2.2,
+                            con_alfa(
+                                Color32::from_rgba_unmultiplied(255, 245, 215, 255),
+                                230.0 * orb_a,
+                            ),
+                        );
+                        let g2 = -t * 0.55 + 2.0;
+                        arco(
+                            p,
+                            centro,
+                            radio * 1.72,
+                            g2,
+                            g2 + 0.9,
+                            con_alfa(Color32::from_rgb(255, 232, 170), 95.0 * orb_a),
+                            1.2,
+                        );
+                        let punta2 = egui::pos2(
+                            centro.x + g2.cos() * radio * 1.72,
+                            centro.y + g2.sin() * radio * 1.72,
+                        );
+                        p.circle_filled(
+                            punta2,
+                            1.8,
+                            con_alfa(
+                                Color32::from_rgba_unmultiplied(255, 240, 200, 255),
+                                170.0 * orb_a,
+                            ),
+                        );
+                    }
+
+                    // Moneda dorada con la R.
+                    if relleno > 0.0 && relleno_a > 0.0 {
+                        let rd = radio * (0.55 + 0.45 * relleno);
+                        let centro = egui::pos2(ex, ey);
+                        let a_disc = 255.0 * relleno_a * o;
+                        halo_radial(
+                            p,
+                            egui::pos2(ex, ey + rd * 0.10),
+                            rd * 1.55,
+                            Color32::from_rgb(255, 190, 68),
+                            90.0 * relleno_a * o,
+                        );
+                        disco_radial(
+                            p,
+                            centro,
+                            rd,
+                            con_alfa(Color32::from_rgb(255, 242, 190), a_disc),
+                            con_alfa(Color32::from_rgb(255, 204, 90), a_disc),
+                            con_alfa(Color32::from_rgb(226, 150, 36), a_disc),
+                        );
+                        halo_radial(
+                            p,
+                            egui::pos2(ex - rd * 0.28, ey - rd * 0.32),
+                            rd * 0.62,
+                            Color32::from_rgb(255, 248, 220),
+                            64.0 * relleno_a * o,
+                        );
+                        p.circle_stroke(
+                            centro,
+                            rd,
+                            egui::Stroke::new(
+                                2.2_f32,
+                                con_alfa(
+                                    Color32::from_rgba_unmultiplied(255, 246, 210, 255),
+                                    a_disc,
+                                ),
+                            ),
+                        );
+                        arco(
+                            p,
+                            centro,
+                            rd - 2.8,
+                            -std::f32::consts::PI * 0.92,
+                            -std::f32::consts::PI * 0.18,
+                            con_alfa(Color32::from_rgb(255, 250, 230), 170.0 * relleno_a * o),
+                            rd * 0.055,
+                        );
+                        arco(
+                            p,
+                            centro,
+                            rd - 2.8,
+                            0.15 * std::f32::consts::PI,
+                            0.86 * std::f32::consts::PI,
+                            con_alfa(Color32::from_rgb(150, 88, 16), 110.0 * relleno_a * o),
+                            rd * 0.05,
+                        );
+                        p.circle_stroke(
+                            centro,
+                            rd * 0.80,
+                            egui::Stroke::new(
+                                1.5_f32,
+                                con_alfa(Color32::from_rgb(140, 82, 16), 110.0 * relleno_a * o),
+                            ),
+                        );
+                        p.circle_stroke(
+                            centro,
+                            rd * 0.80 - 1.6,
+                            egui::Stroke::new(
+                                1.0_f32,
+                                con_alfa(Color32::from_rgb(255, 240, 190), 120.0 * relleno_a * o),
+                            ),
+                        );
+                        if tapa > 0.0 {
+                            let tam = radio * 0.86 * (0.92 + 0.08 * relleno) * ppp;
+                            let pos_r = egui::pos2(ex, ey + radio * 0.02);
+                            p.text(
+                                pos_r + egui::vec2(1.6, 1.6),
+                                egui::Align2::CENTER_CENTER,
+                                "R",
+                                pixel(ctx, tam),
+                                con_alfa(Color32::from_rgb(255, 236, 170), 110.0 * tapa),
+                            );
+                            p.text(
+                                pos_r,
+                                egui::Align2::CENTER_CENTER,
+                                "R",
+                                pixel(ctx, tam),
+                                con_alfa(Color32::from_rgb(52, 30, 8), 255.0 * tapa),
+                            );
+                        }
+                    }
+
+                    // RUSTIUM en letras pixel, una por una y con brillo que barre.
+                    let wm_pts = (u * 0.060).clamp(16.0, 64.0);
+                    let y_wm = ey + radio * 1.86;
+                    let fuente_wm = pixel(ctx, wm_pts * ppp);
+                    let palabra = "RUSTIUM";
+                    let letras: Vec<char> = palabra.chars().collect();
+                    let espacio = wm_pts * 0.26;
+                    let mut anchos = Vec::with_capacity(letras.len());
+                    for ch in &letras {
+                        let g = p.layout_no_wrap(
+                            ch.to_string(),
+                            fuente_wm.clone(),
+                            Color32::WHITE,
+                        );
+                        anchos.push(g.size().x);
+                    }
+                    let total_w: f32 = anchos.iter().sum::<f32>() + espacio * (letras.len() - 1) as f32;
+                    let x_ini = cx - total_w * 0.5;
+                    let mut x_acum = x_ini;
+                    let mut centros: Vec<(f32, f32)> = Vec::with_capacity(letras.len());
+                    for (i, ch) in letras.iter().enumerate() {
+                        let k = ease((t - 1.18 - i as f32 * 0.045) / 0.38);
+                        let xc = x_acum + anchos[i] * 0.5;
+                        centros.push((xc, k));
+                        if k > 0.0 {
+                            let color = con_alfa(
+                                Color32::from_rgb(252, 240, 214),
+                                255.0 * k * o,
+                            );
+                            p.text(
+                                egui::pos2(xc, y_wm + (1.0 - k) * 18.0),
+                                egui::Align2::CENTER_CENTER,
+                                ch.to_string(),
+                                fuente_wm.clone(),
+                                color,
+                            );
+                        }
+                        x_acum += anchos[i] + espacio;
+                    }
+                    let sh_p = ((t - 1.55) / 0.55).clamp(0.0, 1.0);
+                    if sh_p > 0.0 && sh_p < 1.0 {
+                        let banda_x = x_ini - 24.0 + (total_w + 48.0) * ease(sh_p);
+                        let media = wm_pts * 0.55;
+                        let clip = zona.intersect(egui::Rect::from_min_max(
+                            egui::pos2(banda_x - media, y_wm - wm_pts * 1.2),
+                            egui::pos2(banda_x + media, y_wm + wm_pts * 1.2),
+                        ));
+                        let ps = p.with_clip_rect(clip);
+                        for (i, ch) in letras.iter().enumerate() {
+                            let (xc, k) = centros[i];
+                            if k > 0.0 {
+                                ps.text(
+                                    egui::pos2(xc, y_wm + (1.0 - k) * 18.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    ch.to_string(),
+                                    fuente_wm.clone(),
+                                    con_alfa(
+                                        Color32::from_rgb(255, 246, 214),
+                                        235.0 * k * o,
+                                    ),
+                                );
+                            }
+                        }
+                    }
+
+                    // Nombre del evento y lineas divisorias que crecen.
+                    let sub_pts = (u * 0.031).clamp(13.0, 28.0);
+                    let y_sub = ey + radio * 2.42;
+                    let sub_k = ease((t - 1.48) / 0.42);
+                    if sub_k > 0.0 {
+                        let f_sub = egui::FontId::proportional(sub_pts);
+                        let color_sub =
+                            con_alfa(Color32::from_rgb(255, 214, 130), 255.0 * sub_k * o);
+                        let gal = p.layout_no_wrap(
+                            EVENTO_NOMBRE.to_string(),
+                            f_sub.clone(),
+                            color_sub,
+                        );
+                        p.galley(
+                            egui::pos2(
+                                cx - gal.size().x * 0.5,
+                                y_sub - gal.size().y * 0.5 + (1.0 - sub_k) * 10.0,
+                            ),
+                            gal.clone(),
+                            color_sub,
+                        );
+                        let media_txt = gal.size().x * 0.5;
+                        let sep = media_txt + 22.0;
+                        let resto = (zona.width() * 0.5 - sep - 34.0).max(0.0);
+                        let lin = ease((t - 1.58) / 0.55) * resto.min(u * 0.14);
+                        if lin > 0.5 {
+                            let yl = y_sub;
+                            let st = egui::Stroke::new(
+                                1.2_f32,
+                                con_alfa(Color32::from_rgb(255, 198, 72), 150.0 * sub_k * o),
+                            );
+                            p.line_segment(
+                                [
+                                    egui::pos2(cx - sep - lin, yl),
+                                    egui::pos2(cx - sep, yl),
+                                ],
+                                st,
+                            );
+                            p.line_segment(
+                                [
+                                    egui::pos2(cx + sep, yl),
+                                    egui::pos2(cx + sep + lin, yl),
+                                ],
+                                st,
+                            );
+                            let r = 3.2;
+                            let c_dia =
+                                con_alfa(Color32::from_rgb(255, 214, 126), 210.0 * sub_k * o);
+                            for xr in [cx - sep - lin - 6.0, cx + sep + lin + 6.0] {
+                                p.add(egui::Shape::convex_polygon(
+                                    vec![
+                                        egui::pos2(xr, yl - r),
+                                        egui::pos2(xr + r, yl),
+                                        egui::pos2(xr, yl + r),
+                                        egui::pos2(xr - r, yl),
+                                    ],
+                                    c_dia,
+                                    egui::Stroke::NONE,
+                                ));
+                            }
+                        }
+                    }
+
+                    // Píldora AVISO PRO con halo y estrellas laterales.
+                    let pill_k = ease((t - 1.72) / 0.34);
+                    if pill_k > 0.0 {
+                        let y_pill = ey + radio * 3.00;
+                        let pop = 0.88 + 0.12 * ease_back((t - 1.72) / 0.42);
+                        let ancho_p = (radio * 2.55).max(150.0) * pop;
+                        let alto_p = (sub_pts * 1.95).max(24.0) * pop;
+                        let centro_p = egui::pos2(cx, y_pill);
+                        let rect_p = egui::Rect::from_center_size(
+                            centro_p,
+                            egui::vec2(ancho_p, alto_p),
+                        );
+                        let pa = pill_k * o;
+                        halo_radial(
+                            p,
+                            centro_p,
+                            ancho_p * 0.62,
+                            Color32::from_rgb(255, 190, 64),
+                            26.0 * pa,
+                        );
+                        p.rect(
+                            rect_p,
+                            egui::CornerRadius::same((alto_p * 0.5).clamp(0.0, 255.0) as u8),
+                            con_alfa(Color32::from_rgba_unmultiplied(54, 39, 14, 235), 255.0 * pa),
+                            egui::Stroke::new(
+                                1.2_f32,
+                                con_alfa(Color32::from_rgb(255, 208, 100), 235.0 * pa),
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        let txt_a = con_alfa(Color32::from_rgb(255, 232, 170), 255.0 * pa);
+                        let f_pill = egui::FontId::new(
+                            (sub_pts * 0.62).clamp(9.5, 14.0),
+                            egui::FontFamily::Proportional,
+                        );
+                        p.text(
+                            centro_p,
+                            egui::Align2::CENTER_CENTER,
+                            "AVISO PRO",
+                            f_pill.clone(),
+                            txt_a,
+                        );
+                        let tw = p
+                            .layout_no_wrap("AVISO PRO".to_string(), f_pill.clone(), txt_a)
+                            .size()
+                            .x;
+                        let r = alto_p * 0.16;
+                        let ds =
+                            con_alfa(Color32::from_rgb(255, 214, 126), 220.0 * pa);
+                        for s in [-1.0f32, 1.0] {
+                            let xr = centro_p.x + s * (tw * 0.5 + alto_p * 0.55);
+                            p.add(egui::Shape::convex_polygon(
+                                vec![
+                                    egui::pos2(xr, centro_p.y - r),
+                                    egui::pos2(xr + r, centro_p.y),
+                                    egui::pos2(xr, centro_p.y + r),
+                                    egui::pos2(xr - r, centro_p.y),
+                                ],
+                                ds,
+                                egui::Stroke::NONE,
+                            ));
+                        }
+                    }
+
+                    // Pista discreta para saltar la intro.
+                    let hint_k = ease((t - 1.55) / 0.45) * o;
+                    if hint_k > 0.01 {
+                        p.text(
+                            egui::pos2(cx, zona.bottom() - 26.0),
+                            egui::Align2::CENTER_CENTER,
+                            "Clic o pulsa una tecla para continuar",
+                            egui::FontId::proportional(11.5),
+                            Color32::from_rgba_unmultiplied(
+                                232,
+                                216,
+                                184,
+                                (120.0 * hint_k) as u8,
+                            ),
+                        );
+                    }
+
+                    resp
+                });
+            let saltar = area.inner.clicked()
+                || ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. }))
+                });
+            if saltar || out <= 0.0 || t >= total || area.inner.clicked() {
+                self.evento_inicio = None;
+            }
+        }
+
 
         fn play(&mut self) {
             if self.busy {
@@ -10753,7 +12440,12 @@ mod ui {
             } else {
                 nombre
             };
+            // La instancia elegida manda: la del evento lanza su build exclusiva
+            // aunque los 90 minutos de la ventana ya hayan terminado.
             let inst = self.instances.get(self.sel).cloned();
+            if let Some(i) = &inst {
+                opts.game = i.game;
+            }
             std::thread::spawn(move || {
                 let line = tx.clone();
                 set_report(Box::new(move |s: &str| {
@@ -10965,7 +12657,7 @@ mod ui {
                 ));
                 return;
             }
-            let exe = match find_game(&t, game) {
+            let exe = match find_game(&t, game, false) {
                 Ok(exe) => exe,
                 Err(_) => {
                     // A missing build is said out loud; the button must never
@@ -11120,6 +12812,15 @@ mod ui {
                 }
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(format!("v{VERSION}")).size(9.5).color(MUTED));
+                if self.evento_activo()
+                    || self
+                        .instances
+                        .get(self.sel)
+                        .map_or(false, |i| i.evento && i.game == GameVersion::C0030S)
+                {
+                    ui.add_space(6.0);
+                    etiqueta_exclusiva(ui);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut elegido = self.lang;
                     for l in Lang::ALL.iter().rev() {
@@ -11189,13 +12890,18 @@ mod ui {
             let t = texts(self.lang);
             let u = ui_texts(self.lang);
             let pt = profile_texts(self.lang);
+            let evento = self.evento_activo();
+            let es_evento_inst = self
+                .instances
+                .get(self.sel)
+                .map_or(false, |i| i.evento && i.game == GameVersion::C0030S);
             let (title, version) = self
                 .instances
                 .get(self.sel)
                 .map(|i| {
                     (
                         instance_title(self.lang, &i.name, i.game),
-                        version_display(i.game),
+                        version_instancia(i),
                     )
                 })
                 .unwrap_or_else(|| (u.instance_new.to_string(), String::new()));
@@ -11207,12 +12913,22 @@ mod ui {
                 ui.vertical(|ui| {
                     ui.label(RichText::new(pt.title).size(9.5).color(MUTED).strong());
                     ui.add_space(3.0);
-                    let resp = profile_selector(ui, &title, &version, self.profile_menu);
+                    let resp = profile_selector(
+                        ui,
+                        &title,
+                        &version,
+                        self.profile_menu,
+                        es_evento_inst,
+                    );
                     selector = resp.rect;
                     if resp.clicked() {
                         toggle = true;
                     }
                 });
+                if evento || es_evento_inst {
+                    ui.add_space(12.0);
+                    etiqueta_exclusiva(ui);
+                }
                 ui.add_space(26.0);
                 if ui
                     .add(
@@ -11305,15 +13021,7 @@ mod ui {
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 5.0;
                                     for (i, inst) in self.instances.iter().enumerate() {
-                                        let slot = GameVersion::ALL
-                                            .iter()
-                                            .position(|v| *v == inst.game)
-                                            .unwrap_or(0);
-                                        let ok = self
-                                            .version_ready
-                                            .get(slot)
-                                            .copied()
-                                            .unwrap_or(false);
+                                        let ok = instancia_ready(inst, &self.version_ready);
                                         let dot = if ok { GREEN } else { AMBER };
                                         let ready = if ok {
                                             u.instance_ready
@@ -11322,11 +13030,8 @@ mod ui {
                                         };
                                         let name =
                                             instance_title(self.lang, &inst.name, inst.game);
-                                        let sub = format!(
-                                            "{} · {}",
-                                            version_display(inst.game),
-                                            ready
-                                        );
+                                        let sub =
+                                            format!("{} · {}", version_instancia(inst), ready);
                                         if instance_row(
                                             ui,
                                             &inst.id,
@@ -11421,10 +13126,11 @@ mod ui {
                         id: inst.id.clone(),
                         name: inst.name.clone(),
                         game: inst.game,
+                        evento: inst.evento,
                         dir,
                         size: meta.as_ref().map(|m| m.len()),
                         modified: meta.and_then(|m| m.modified().ok()),
-                        exe: find_game(&t, inst.game).ok(),
+                        exe: find_game(&t, inst.game, inst.evento).ok(),
                     }
                 })
                 .collect();
@@ -11488,9 +13194,11 @@ mod ui {
                                         )
                                         .on_hover_text(&shown);
                                         ui.label(
-                                            RichText::new(version_display(row.game))
-                                                .size(10.5)
-                                                .color(SOFT),
+                                            RichText::new(version_instancia_de(
+                                                row.game, row.evento,
+                                            ))
+                                            .size(10.5)
+                                            .color(SOFT),
                                         );
                                     },
                                 );
@@ -11566,7 +13274,9 @@ mod ui {
                                         .color(TEXT),
                                     );
                                     ui.label(
-                                        RichText::new(version_display(row.game)).size(10.5).color(MUTED),
+                                        RichText::new(version_instancia_de(row.game, row.evento))
+                                            .size(10.5)
+                                            .color(MUTED),
                                     );
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -12212,8 +13922,8 @@ mod ui {
             let u = ui_texts(self.lang);
             let Some(upd) = self.upd.clone() else { return };
             egui::Frame::NONE
-                .fill(Color32::from_rgba_unmultiplied(255, 61, 146, 26))
-                .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 61, 146, 90)))
+                .fill(acento_a(26))
+                .stroke(egui::Stroke::new(1.0_f32, acento_a(90)))
                 .corner_radius(16)
                 .inner_margin(egui::Margin::symmetric(18, 14))
                 .show(ui, |ui| {
@@ -12358,6 +14068,7 @@ mod ui {
                 self.start_bench();
             }
             self.pump();
+            self.procesar_rustium(ctx);
             // Ease the view in after a tab change instead of snapping.
             let dt = ctx.input(|i| i.stable_dt).min(0.1);
             if self.shown_tab != self.tab {
@@ -12722,7 +14433,7 @@ mod ui {
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
-                                                                disp(t.how, 14.5).color(MAGENTA),
+                                                                disp(t.how, 14.5).color(acento()),
                                                             )
                                                             .frame(false),
                                                         )
@@ -12952,7 +14663,7 @@ mod ui {
                                                 ui,
                                                 ui.available_width(),
                                                 frac,
-                                                MAGENTA,
+                                                acento(),
                                             );
                                         }
                                     });
@@ -13344,7 +15055,13 @@ mod ui {
             self.profile_modal(ctx);
             self.multi_panel(ctx);
             self.arnes_ventana(ctx);
-            self.splash(ctx);
+            if self.evento_activo() {
+                if self.evento_inicio.is_some() {
+                    self.intro_evento(ctx);
+                }
+            } else {
+                self.splash(ctx);
+            }
             // The window was created hidden; show it now that this frame (black
             // curtain and all) is on its way to the screen, and without the
             // window hanging off the monitor.
@@ -13989,7 +15706,7 @@ mod ui {
             p.circle_filled(
                 rect.left_top() + egui::vec2(w * 0.26, h * 0.22),
                 w * (0.36 - i as f32 * 0.09),
-                Color32::from_rgba_unmultiplied(MAGENTA.r(), MAGENTA.g(), MAGENTA.b(), *a),
+                Color32::from_rgba_unmultiplied(acento().r(), acento().g(), acento().b(), *a),
             );
         }
         let win = egui::Rect::from_center_size(
@@ -13997,12 +15714,12 @@ mod ui {
             egui::vec2(w * 0.60, h * 0.58),
         );
         p.rect_filled(win, 8.0, Color32::from_rgb(26, 14, 28));
-        for (i, c) in [MAGENTA, AMBER, GREEN].iter().enumerate() {
+        for (i, c) in [acento(), AMBER, GREEN].iter().enumerate() {
             p.circle_filled(win.left_top() + egui::vec2(11.0 + i as f32 * 9.5, 9.0), 2.6, *c);
         }
         let c = win.center() + egui::vec2(0.0, 8.0);
-        let g = p.layout_no_wrap("R".to_owned(), pixel(ui.ctx(), h * 0.28), MAGENTA);
-        p.galley(c - g.size() * 0.5, g, MAGENTA);
+        let g = p.layout_no_wrap("R".to_owned(), pixel(ui.ctx(), h * 0.28), acento());
+        p.galley(c - g.size() * 0.5, g, acento());
     }
 
     #[derive(Clone, Copy)]
@@ -14226,11 +15943,11 @@ mod ui {
         const ROW_PAD: i8 = 14;
         let outer_w = ui.available_width();
         let inner = egui::Frame::NONE
-            .fill(if selected { SELECTED } else { GLASS })
+            .fill(if selected { seleccionado() } else { GLASS })
             .stroke(egui::Stroke::new(
                 1.0_f32,
                 if selected {
-                    Color32::from_rgba_unmultiplied(255, 61, 146, 150)
+                    acento_a(150)
                 } else {
                     EDGE
                 },
@@ -14265,7 +15982,7 @@ mod ui {
                 egui::pos2(r.left() + 1.0, r.top() + 13.0),
                 egui::vec2(3.0, (r.height() - 26.0).max(4.0)),
             );
-            ui.painter().rect_filled(accent, 2.0, MAGENTA);
+            ui.painter().rect_filled(accent, 2.0, acento());
         }
         let resp = ui.interact(
             inner.response.rect,
@@ -14798,6 +16515,88 @@ mod tests {
     }
 
     #[test]
+    fn instances_save_and_load_preserves_the_event_instance() {
+        let base = std::env::temp_dir().join(format!("rustium-event-inst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("instances.txt");
+
+        let ev = instancia_evento_nueva(EVENTO_INSTANCIA_ID.to_string());
+        let mut normal = Instance::fresh(GameVersion::C0030S);
+        normal.name = "Normal".to_string();
+        save_instances_to(&file, &[ev.clone(), normal.clone()]);
+
+        let cargadas = load_instances_from(&file).unwrap();
+        assert_eq!(cargadas.len(), 2);
+        let a = &cargadas[0];
+        assert_eq!(a.id, EVENTO_INSTANCIA_ID);
+        assert_eq!(a.name, EVENTO_NOMBRE);
+        assert_eq!(a.game, GameVersion::C0030S);
+        assert!(a.evento);
+        assert!(!cargadas[1].evento);
+
+        // Un archivo anterior (sin la ultima columna) sigue leyendo las filas normales.
+        let viejo = base.join("viejo.txt");
+        std::fs::write(
+            &viejo,
+            "rd-132211|Viejo|rd-132211|1|1|1|0||0|0||0\n",
+        )
+        .unwrap();
+        let leido = load_instances_from(&viejo).unwrap();
+        assert_eq!(leido.len(), 1);
+        assert!(!leido[0].evento);
+        assert_eq!(leido[0].name, "Viejo");
+
+        // Marcar evento en otra build no vale: solo 0.30-s es la exclusiva.
+        let raro = base.join("raro.txt");
+        std::fs::write(
+            &raro,
+            "raro|Raro|c0.0.11a|1|1|1|0||0|0||0|1\n",
+        )
+        .unwrap();
+        let leido = load_instances_from(&raro).unwrap();
+        assert_eq!(leido.len(), 1);
+        assert!(!leido[0].evento);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn el_evento_crea_una_instancia_fija_y_la_reutiliza() {
+        let mut lista = vec![Instance::fresh(GameVersion::Rd132211)];
+        let i = asegurar_instancia_evento(&mut lista);
+        assert_eq!(lista.len(), 2);
+        let ev = lista[i].clone();
+        assert_eq!(ev.id, EVENTO_INSTANCIA_ID);
+        assert_eq!(ev.name, EVENTO_NOMBRE);
+        assert_eq!(ev.game, GameVersion::C0030S);
+        assert!(ev.evento);
+
+        // Abrir el .rustium otra vez reutiliza la misma fila.
+        let j = asegurar_instancia_evento(&mut lista);
+        assert_eq!(i, j);
+        assert_eq!(lista.len(), 2);
+
+        assert_eq!(
+            version_instancia(&ev),
+            format!("0.30-s · {EVENTO_ETIQUETA}")
+        );
+        let normal = Instance::fresh(GameVersion::C0030S);
+        assert_eq!(
+            version_instancia(&normal),
+            version_display(GameVersion::C0030S)
+        );
+
+        // Si otra instancia ya tiene el id fijo, la del evento usa otro id.
+        let mut ocupada = vec![Instance::fresh(GameVersion::Rd132211)];
+        ocupada[0].id = EVENTO_INSTANCIA_ID.to_string();
+        let k = asegurar_instancia_evento(&mut ocupada);
+        assert_eq!(ocupada.len(), 2);
+        assert_eq!(ocupada[k].id, format!("{EVENTO_INSTANCIA_ID}-2"));
+        assert!(!ocupada[0].evento);
+    }
+
+    #[test]
     fn a_new_instance_never_takes_the_folder_of_a_deleted_one() {
         let root = std::env::temp_dir().join(format!("rustium-ids-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -15110,5 +16909,275 @@ Esta versión lleva el launcher a la página de instancias.\n\n\
         assert_eq!(leidos[0].nombre, "192.168.1.9:45731");
         assert_eq!(leidos[1].nombre, "Repetido");
         assert!(parse_servers("").is_empty());
+    }
+
+    #[test]
+    fn un_rustium_normal_aplica_servidor_sin_activar_el_evento() {
+        let a = parse_rustium(
+            "# Rustium\nmodo=unirse\nip=192.168.1.20\npuerto=45731\n",
+        );
+        assert_eq!(a.modo, "join");
+        assert_eq!(a.ip, "192.168.1.20");
+        assert_eq!(a.puerto, "45731");
+        assert!(!a.es_evento());
+
+        // Sin modo pero con IP: se entiende que es para unirse.
+        let a = parse_rustium("host=mi-servidor.net\n");
+        assert_eq!((a.modo.as_str(), a.ip.as_str(), a.puerto.as_str()), ("join", "mi-servidor.net", ""));
+        assert!(!a.es_evento());
+
+        // `host:puerto` en la IP se separa; JSON plano tambien vale.
+        let a = parse_rustium("{\"modo\": \"host\", \"ip\": \"10.0.0.7:46000\"}");
+        assert_eq!((a.modo.as_str(), a.ip.as_str(), a.puerto.as_str()), ("host", "10.0.0.7", "46000"));
+        assert!(!a.es_evento());
+
+        // Cualquier otro id o tipo no dispara el evento.
+        let a = parse_rustium("modo=join\nip=10.0.0.7\nevento=otro-evento\n");
+        assert!(!a.es_evento());
+        let a = parse_rustium("modo=join\ntipo=evento-030s\n");
+        assert!(!a.es_evento());
+        // Vacio: nada de red ni evento.
+        let a = parse_rustium("");
+        assert_eq!(a, ArchivoRustium::default());
+        assert!(!a.es_evento());
+    }
+
+    #[test]
+    fn solo_el_rustium_del_evento_activa_la_version_exclusiva() {
+        let evento = format!(
+            "# Evento\nmodo=join\nip=192.168.1.50\npuerto=45731\nevento={}\n",
+            EVENTO_RUSTIUM_ID
+        );
+        let a = parse_rustium(&evento);
+        assert!(a.es_evento());
+        assert_eq!(a.modo, "join");
+        assert_eq!(a.ip, "192.168.1.50");
+        // El identificador del evento no es una palabra generica.
+        assert!(EVENTO_RUSTIUM_ID.len() >= 16);
+        // Nombre de version y etiqueta que pide el evento.
+        assert_eq!(EVENTO_NOMBRE, "Evento 0.30s Classic");
+        assert_eq!(EVENTO_ETIQUETA, "Versión Exclusiva");
+        // El archivo del evento de prueba que se reparte lleva el id.
+        let muestra = format!(
+            "# Rustium - archivo del evento 0.30s Classic\nmodo=join\nip=192.168.1.50\npuerto=45731\nevento={}\n",
+            EVENTO_RUSTIUM_ID
+        );
+        let m = parse_rustium(&muestra);
+        assert!(m.es_evento());
+        assert_eq!(m.modo, "join");
+        assert!(!m.ip.is_empty());
+    }
+
+    #[test]
+    fn el_archivo_rustium_del_evento_no_toca_nombre_ni_skin() {
+        let txt = "modo=host\nservidor=10.0.0.7\npuerto=5000\nnombre=Ajeno\nskin=otra.png\n";
+        let a = parse_rustium(txt);
+        assert_eq!(a.modo, "host");
+        assert_eq!(a.ip, "10.0.0.7");
+        assert_eq!(a.puerto, "5000");
+        // Claves desconocidas (nombre/skin) se ignoran: las pone el jugador.
+        assert!(a.evento.is_empty());
+        assert!(!a.es_evento());
+    }
+
+    fn archivo_pe_minimo() -> Vec<u8> {
+        let mut b = vec![0u8; 0x80];
+        b[0] = b'M';
+        b[1] = b'Z';
+        b[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        b[0x40..0x44].copy_from_slice(b"PE\0\0");
+        b
+    }
+
+    fn zip_rustium(manifiesto: &str, entradas: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut escritor = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opt = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        escritor.start_file("rustium.txt", opt).unwrap();
+        escritor.write_all(manifiesto.as_bytes()).unwrap();
+        for (nombre, bytes) in entradas {
+            escritor.start_file(*nombre, opt).unwrap();
+            escritor.write_all(bytes).unwrap();
+        }
+        escritor.finish().unwrap().into_inner()
+    }
+
+    fn carpeta_temporal(etiqueta: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("rustium-{etiqueta}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn un_rustium_zip_lee_manifiesto_y_exe_embebido() {
+        let base = carpeta_temporal("rustium-zip-ok");
+        let path = base.join("Evento.rustium");
+        let pe = archivo_pe_minimo();
+        let manifiesto = format!(
+            "modo=join\nip=192.168.1.50\npuerto=45730\nevento={EVENTO_RUSTIUM_ID}\ngame=0.30-s\nexe=RUSTIUM_EVENTO.EXE\n"
+        );
+        std::fs::write(&path, zip_rustium(&manifiesto, &[(EXE_EVENTO, pe.as_slice())])).unwrap();
+
+        let a = leer_rustium(&path).expect("el zip autocontenido se tiene que leer");
+        assert_eq!(a.modo, "join");
+        assert_eq!(a.ip, "192.168.1.50");
+        assert_eq!(a.puerto, "45730");
+        assert!(a.es_evento());
+        assert_eq!(a.game, "0.30-s");
+        // El nombre declarado se normaliza al fijo y los bytes quedan listos.
+        assert_eq!(a.exe, EXE_EVENTO);
+        assert_eq!(a.exe_bytes.as_deref(), Some(pe.as_slice()));
+        assert_eq!(GameVersion::from_id(&a.game), Some(GameVersion::C0030S));
+
+        // Un manifiesto con `exe=` vacio se acepta sin bytes para que el
+        // lanzador use el ejecutable que ya este al alcance.
+        let sin_exe = base.join("sin-exe.rustium");
+        std::fs::write(
+            &sin_exe,
+            zip_rustium("modo=join\nip=192.168.1.50\npuerto=45730\nexe=\n", &[]),
+        )
+        .unwrap();
+        let a = leer_rustium(&sin_exe).unwrap();
+        assert_eq!(a.modo, "join");
+        assert!(a.exe.is_empty());
+        assert_eq!(a.exe_bytes, None);
+        assert!(!a.es_evento());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn un_rustium_zip_rechaza_exe_invalido_o_nombre_inseguro() {
+        let base = carpeta_temporal("rustium-zip-bad");
+        let pe = archivo_pe_minimo();
+
+        // Nombres que no son exactamente el ejecutable fijo se rechazan.
+        for (i, nombre) in [
+            "../rustium_evento.exe",
+            "sub/rustium_evento.exe",
+            "sub\\rustium_evento.exe",
+            "otro.exe",
+            "C:rustium_evento.exe",
+            "rustium_evento.exe\0",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let path = base.join(format!("nombre-{i}.rustium"));
+            let manifiesto = format!("modo=join\nip=10.0.0.7\nexe={nombre}\n");
+            std::fs::write(
+                &path,
+                zip_rustium(&manifiesto, &[(EXE_EVENTO, pe.as_slice())]),
+            )
+            .unwrap();
+            assert!(leer_rustium(&path).is_none(), "nombre aceptado: {nombre:?}");
+        }
+
+        // PE invalido: basura, o MZ con e_lfanew fuera de rango.
+        for (i, bytes) in [
+            b"no es un ejecutable".as_slice(),
+            &{
+                let mut malo = archivo_pe_minimo();
+                malo[0x3C..0x40].copy_from_slice(&0x1000u32.to_le_bytes());
+                malo
+            }[..],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let path = base.join(format!("pe-{i}.rustium"));
+            std::fs::write(
+                &path,
+                zip_rustium("modo=join\nip=10.0.0.7\nexe=rustium_evento.exe\n", &[(EXE_EVENTO, bytes)]),
+            )
+            .unwrap();
+            assert!(leer_rustium(&path).is_none());
+        }
+
+        // Manifiesto que declara el exe pero el ZIP no lo trae.
+        let sin_entrada = base.join("sin-entrada.rustium");
+        std::fs::write(
+            &sin_entrada,
+            zip_rustium("modo=join\nip=10.0.0.7\nexe=rustium_evento.exe\n", &[]),
+        )
+        .unwrap();
+        assert!(leer_rustium(&sin_entrada).is_none());
+
+        // ZIP roto, sin manifiesto, manifiesto vacio o sin campos conocidos.
+        let casos: Vec<(&str, Vec<u8>)> = vec![
+            ("roto.rustium", b"PK\x03\x04roto".to_vec()),
+            ("sin-manifiesto.rustium", zip_rustium("", &[("otro.txt", b"x")])),
+            ("vacio.rustium", zip_rustium("", &[])),
+            ("ajeno.rustium", zip_rustium("nombre=x\nskin=y.png\n", &[])),
+        ];
+        for (nombre, data) in casos {
+            let path = base.join(nombre);
+            std::fs::write(&path, data).unwrap();
+            assert!(leer_rustium(&path).is_none(), "aceptado: {nombre}");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn leer_rustium_conserva_el_texto_plano() {
+        let base = carpeta_temporal("rustium-texto");
+        let path = base.join("normal.rustium");
+        std::fs::write(
+            &path,
+            "# Rustium\nmodo=unirse\nip=192.168.1.20\npuerto=45731\n",
+        )
+        .unwrap();
+        let a = leer_rustium(&path).unwrap();
+        assert_eq!(
+            (a.modo.as_str(), a.ip.as_str(), a.puerto.as_str()),
+            ("join", "192.168.1.20", "45731")
+        );
+        assert_eq!(a.exe_bytes, None);
+        assert!(!a.es_evento());
+        assert!(leer_rustium(&base.join("normal.txt")).is_none());
+        let zip = base.join("zip.txt");
+        std::fs::write(&zip, zip_rustium("modo=join\nip=10.0.0.7\n", &[])).unwrap();
+        assert!(leer_rustium(&zip).is_none());
+        let roto = base.join("roto.rustium");
+        std::fs::write(&roto, [0xff, 0xfe, 0xfd]).unwrap();
+        assert!(leer_rustium(&roto).is_none());
+        // Texto sin ningun campo conocido tampoco vale.
+        for (nombre, txt) in [
+            ("vacio.rustium", ""),
+            ("ajeno.rustium", "hola\nnombre=x\n"),
+            ("comentario.rustium", "# solo un comentario\n"),
+        ] {
+            let p = base.join(nombre);
+            std::fs::write(&p, txt).unwrap();
+            assert!(leer_rustium(&p).is_none(), "aceptado: {nombre}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn instalar_el_exe_del_evento_no_reescribe_si_es_identico() {
+        let base = carpeta_temporal("rustium-instalar");
+        let destino = base.join(EXE_EVENTO);
+        let pe = archivo_pe_minimo();
+
+        assert!(escribir_exe_evento(&destino, &pe).unwrap());
+        assert_eq!(std::fs::read(&destino).unwrap(), pe);
+        assert!(!destino.with_extension("tmp").exists());
+
+        // Mismo contenido: no se toca el archivo.
+        assert!(!escribir_exe_evento(&destino, &pe).unwrap());
+        assert_eq!(std::fs::read(&destino).unwrap(), pe);
+
+        // Contenido distinto: se reemplaza via .tmp sin dejar temporales.
+        let mut otro = pe.clone();
+        otro.push(0xAA);
+        assert!(escribir_exe_evento(&destino, &otro).unwrap());
+        assert_eq!(std::fs::read(&destino).unwrap(), otro);
+        assert!(!destino.with_extension("tmp").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
