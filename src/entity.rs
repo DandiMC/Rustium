@@ -122,7 +122,13 @@ impl Cube {
     // Cube.addBox del original. Coordenadas de modelo: x derecha, y arriba, z
     // hacia atras; luego se rotan y se escala todo junto.
     pub fn add_box(&mut self, x0: f32, y0: f32, z0: f32, w: i32, h: i32, d: i32, x_tex: f32, y_tex: f32) {
-        self.add_box_ext(x0, y0, z0, w as f32, h as f32, d as f32, 0.0, x_tex, y_tex);
+        self.add_box_ext(x0, y0, z0, w as f32, h as f32, d as f32, 0.0, x_tex, y_tex, false);
+    }
+
+    /// addBox con `mirror` de ModelRenderer: intercambia x0/x1 tras aplicar
+    /// `grow` y deja las UV iguales, como el jar para brazo y pierna izquierdos.
+    pub fn add_box_espejo(&mut self, x0: f32, y0: f32, z0: f32, w: i32, h: i32, d: i32, x_tex: f32, y_tex: f32) {
+        self.add_box_ext(x0, y0, z0, w as f32, h as f32, d as f32, 0.0, x_tex, y_tex, true);
     }
 
     /// ModelPart.addBox con `grow`: la caja crece hacia fuera sin tocar las UV,
@@ -133,7 +139,16 @@ impl Cube {
         w: i32, h: i32, d: i32,
         grow: f32, x_tex: f32, y_tex: f32,
     ) {
-        self.add_box_ext(x0, y0, z0, w as f32, h as f32, d as f32, grow, x_tex, y_tex);
+        self.add_box_ext(x0, y0, z0, w as f32, h as f32, d as f32, grow, x_tex, y_tex, false);
+    }
+
+    pub fn add_box_inflado_espejo(
+        &mut self,
+        x0: f32, y0: f32, z0: f32,
+        w: i32, h: i32, d: i32,
+        grow: f32, x_tex: f32, y_tex: f32,
+    ) {
+        self.add_box_ext(x0, y0, z0, w as f32, h as f32, d as f32, grow, x_tex, y_tex, true);
     }
 
     fn add_box_ext(
@@ -141,9 +156,13 @@ impl Cube {
         x0: f32, y0: f32, z0: f32,
         wf: f32, hf: f32, df: f32,
         grow: f32, x_tex: f32, y_tex: f32,
+        espejo: bool,
     ) {
-        let (x0, y0, z0) = (x0 - grow, y0 - grow, z0 - grow);
-        let (x1, y1, z1) = (x0 + wf + grow * 2.0, y0 + hf + grow * 2.0, z0 + df + grow * 2.0);
+        let (mut x0, y0, z0) = (x0 - grow, y0 - grow, z0 - grow);
+        let (mut x1, y1, z1) = (x0 + wf + grow * 2.0, y0 + hf + grow * 2.0, z0 + df + grow * 2.0);
+        if espejo {
+            std::mem::swap(&mut x0, &mut x1);
+        }
         let u0 = Vertex::new(x0, y0, z0, 0.0, 0.0);
         let u1 = Vertex::new(x1, y0, z0, 0.0, 8.0);
         let u2 = Vertex::new(x1, y1, z0, 8.0, 8.0);
@@ -446,6 +465,9 @@ pub enum TipoMob {
     Cerdo,
     Arana,
     Oveja,
+    /// Jugador remoto: mismo esqueleto humanoide que el jugador local, con
+    /// los brazos colgando y balanceo al caminar (no la pose de zombi).
+    Jugador,
 }
 
 pub struct Zombie {
@@ -495,6 +517,9 @@ pub struct Zombie {
     pub helmet: bool,
     pub armor: bool,
     pub armadura: Vec<Cube>,
+    /// Capas exteriores del jugador 64x64: sombrero, chaqueta, manga
+    /// derecha, manga izquierda, pantalon derecho y pantalon izquierdo.
+    pub capas: Vec<Cube>,
     // Giro fijo del cuerpo (el del cerdo va tumbado en el original).
     pub cuerpo_xr: f32,
     // --- Mob.tick del jar (0.24/0.25) ---
@@ -562,6 +587,29 @@ fn caja(x: f32, y: f32, z: f32, w: i32, h: i32, d: i32, tx: f32, ty: f32) -> Cub
     let mut c = Cube::new(tx, ty);
     c.add_box(x, y, z, w, h, d, tx, ty);
     c
+}
+
+/// Capas exteriores de ModelBiped 1.8: sombrero (32,0 grow 0.5), chaqueta
+/// (16,32), manga derecha (40,32), manga izquierda (48,48 espejo), pantalon
+/// derecho (0,32) y pantalon izquierdo (0,48 espejo), estas cuatro con 0.25.
+fn capas_jugador() -> Vec<Cube> {
+    let mut sombrero = Cube::new(32.0, 0.0);
+    sombrero.add_box_inflado(-4.0, -8.0, -4.0, 8, 8, 8, 0.5, 32.0, 0.0);
+    let mut chaqueta = Cube::new(16.0, 32.0);
+    chaqueta.add_box_inflado(-4.0, 0.0, -2.0, 8, 12, 4, 0.25, 16.0, 32.0);
+    let mut manga_der = Cube::new(40.0, 32.0);
+    manga_der.add_box_inflado(-3.0, -2.0, -2.0, 4, 12, 4, 0.25, 40.0, 32.0);
+    manga_der.set_pos(-5.0, 2.0, 0.0);
+    let mut manga_izq = Cube::new(48.0, 48.0);
+    manga_izq.add_box_inflado_espejo(-1.0, -2.0, -2.0, 4, 12, 4, 0.25, 48.0, 48.0);
+    manga_izq.set_pos(5.0, 2.0, 0.0);
+    let mut pant_der = Cube::new(0.0, 32.0);
+    pant_der.add_box_inflado(-2.0, 0.0, -2.0, 4, 12, 4, 0.25, 0.0, 32.0);
+    pant_der.set_pos(-2.0, 12.0, 0.0);
+    let mut pant_izq = Cube::new(0.0, 48.0);
+    pant_izq.add_box_inflado_espejo(-2.0, 0.0, -2.0, 4, 12, 4, 0.25, 0.0, 48.0);
+    pant_izq.set_pos(2.0, 12.0, 0.0);
+    vec![sombrero, chaqueta, manga_der, manga_izq, pant_der, pant_izq]
 }
 
 /// Modelo `humanoid.armor` del jar (`a/k` con grow 1.0): cabeza, cuerpo y los
@@ -645,6 +693,7 @@ impl Zombie {
             helmet: false,
             armor: false,
             armadura: Vec::new(),
+            capas: Vec::new(),
             cuerpo_xr: 0.0,
             anim_step: 0.0,
             anim_step_o: 0.0,
@@ -723,6 +772,12 @@ impl Zombie {
                 z.damage = 0;
                 z.default_look_angle = 0.0;
             }
+            TipoMob::Jugador => {
+                // Remoto: caja humana 0.6x1.8, sin IA ni dano de mob.
+                z.run_speed = 0.0;
+                z.damage = 0;
+                z.default_look_angle = 0.0;
+            }
         }
         // Orden de la tira que empaqueta legacy/juego.rs: char.png, mob/zombie.png,
         // mob/skeleton.png, mob/creeper.png y mob/pig.png.
@@ -733,11 +788,13 @@ impl Zombie {
             TipoMob::Cerdo => 256.0,
             TipoMob::Arana => 320.0,
             TipoMob::Oveja => 384.0,
+            TipoMob::Jugador => 0.0,
         };
         z.piel_fur = if tipo == TipoMob::Oveja { 448.0 } else { 0.0 };
         z.extra.clear();
         z.torax = None;
         z.armadura.clear();
+        z.capas.clear();
         // HumanoidMob: dos tiradas independientes de Math.random() < 0.2, una
         // para el casco y otra para el peto. Zombie y Skeleton heredan de ahi;
         // el creeper, el cerdo y la arana no llevan armadura.
@@ -747,6 +804,19 @@ impl Zombie {
             z.armadura = armadura_humanoide(z.helmet, z.armor);
         }
         match tipo {
+            TipoMob::Jugador => {
+                // Layout 64x64: brazo y pierna izquierdos usan UVs propias
+                // espejadas; el resto de piezas base ya sirve tal cual.
+                let mut arm1 = Cube::new(32.0, 48.0);
+                arm1.add_box_espejo(-1.0, -2.0, -2.0, 4, 12, 4, 32.0, 48.0);
+                arm1.set_pos(5.0, 2.0, 0.0);
+                z.arm1 = arm1;
+                let mut leg1 = Cube::new(16.0, 48.0);
+                leg1.add_box_espejo(-2.0, 0.0, -2.0, 4, 12, 4, 16.0, 48.0);
+                leg1.set_pos(2.0, 12.0, 0.0);
+                z.leg1 = leg1;
+                z.capas = capas_jugador();
+            }
             TipoMob::Zombi => {}
             TipoMob::Esqueleto => {
                 // Esqueleto: mismo esqueleto humanoide, pero brazos y piernas
@@ -1269,6 +1339,27 @@ impl Zombie {
         let piel_fur = self.piel_fur;
         let piel_arm = piel_armadura();
         match self.tipo {
+            TipoMob::Jugador => {
+                // Pose del jugador local: brazos colgando con balanceo
+                // contrario a las piernas, sin inclinacion de ataque.
+                let fase = (anim * 0.6662).cos() * 1.4 * run;
+                let brazo0 = (giro((anim * 0.6662 + pi).cos() * 1.4 * run * 0.5), 0.0, 0.0);
+                let brazo1 = (giro((anim * 0.6662).cos() * 1.4 * run * 0.5), 0.0, 0.0);
+                meter!(&self.head, cabeza, piel);
+                meter!(&self.body, (self.cuerpo_xr, 0.0, 0.0), piel);
+                meter!(&self.arm0, brazo0, piel);
+                meter!(&self.arm1, brazo1, piel);
+                meter!(&self.leg0, (giro(fase), 0.0, 0.0), piel);
+                meter!(&self.leg1, (giro((anim * 0.6662 + pi).cos() * 1.4 * run), 0.0, 0.0), piel);
+                if self.capas.len() == 6 {
+                    meter!(&self.capas[0], cabeza, piel);
+                    meter!(&self.capas[1], (self.cuerpo_xr, 0.0, 0.0), piel);
+                    meter!(&self.capas[2], brazo0, piel);
+                    meter!(&self.capas[3], brazo1, piel);
+                    meter!(&self.capas[4], (giro(fase), 0.0, 0.0), piel);
+                    meter!(&self.capas[5], (giro((anim * 0.6662 + pi).cos() * 1.4 * run), 0.0, 0.0), piel);
+                }
+            }
             TipoMob::Zombi | TipoMob::Esqueleto => {
                 // d/d: brazos al frente; `a` es attackTime/5.
                 let s1 = (ataque * pi).sin();
@@ -1419,7 +1510,7 @@ impl Zombie {
                         pz + su,
                         py + rd,
                         (v.u + piel) * inv_ancho,
-                        v.v / 32.0,
+                        v.v / 64.0,
                         brillo,
                     ]);
                 }
@@ -1506,7 +1597,7 @@ impl Zombie {
                     let su = -(my + yy) * size;
                     let rx = sx * cr + sd * sr;
                     let rd = -sx * sr + sd * cr;
-                    out.push([px + rx, pz + su, py + rd, (v.u + self.piel) / ancho_piel, v.v / 32.0, 1.0]);
+                    out.push([px + rx, pz + su, py + rd, (v.u + self.piel) / ancho_piel, v.v / 64.0, 1.0]);
                 }
             }
         }

@@ -12,15 +12,20 @@ use crate::render::cargar_png_de_bytes;
 /// Textura RGBA decodificada, en el mismo formato que las del jar.
 pub type Piel = (u32, u32, Vec<u8>);
 
-/// Tamano del trozo de piel de jugador que viaja por la red: 64x32 RGBA,
-/// el formato clasico que muestran todos los modelos del jar.
+/// Tamano del trozo de piel de jugador que viaja por la red: 64x64 RGBA,
+/// con las capas exteriores (sombrero, chaqueta, mangas y pantalones).
 pub const PIEL_RED_ANCHO: u32 = 64;
-pub const PIEL_RED_ALTO: u32 = 32;
+pub const PIEL_RED_ALTO: u32 = 64;
 pub const PIEL_RED_BYTES: usize = (PIEL_RED_ANCHO * PIEL_RED_ALTO * 4) as usize;
 
-/// Recorta una piel decodificada (64x32 o 64x64) al trozo clasico 64x32 RGBA
-/// que comparten todos los jugadores en la tira y que viaja por la red.
-pub fn piel_a_red(piel: &Piel) -> Vec<u8> {
+/// Formato clasico 64x32 que todavia mandan clientes antiguos.
+pub const PIEL_RED_ALTO_LEGADO: u32 = 32;
+pub const PIEL_RED_BYTES_LEGADO: usize = (PIEL_RED_ANCHO * PIEL_RED_ALTO_LEGADO * 4) as usize;
+
+/// Normaliza cualquier piel decodificada (64x32 o 64x64) a 64x64 RGBA con el
+/// layout moderno. Las zonas de la mitad inferior que falten se rellenan
+/// espejando brazo y pierna derechos solo si la izquierda esta transparente.
+pub fn piel_normalizada(piel: &Piel) -> Piel {
     let (pw, ph, px) = (piel.0, piel.1, &piel.2);
     let mut out = vec![0u8; PIEL_RED_BYTES];
     let w = pw.min(PIEL_RED_ANCHO);
@@ -32,15 +37,56 @@ pub fn piel_a_red(piel: &Piel) -> Vec<u8> {
             out[dst..dst + 4].copy_from_slice(&px[src..src + 4]);
         }
     }
-    out
+    // La piel del usuario trae left_leg_base/left_arm_base opacas y se
+    // conservan; solo las legacy o incompletas reciben el espejo.
+    if region_vacia(&out, 16, 48, 16, 16) {
+        espejar_region(&mut out, 0, 16, 16, 48);
+    }
+    if region_vacia(&out, 32, 48, 16, 16) {
+        espejar_region(&mut out, 40, 16, 32, 48);
+    }
+    (PIEL_RED_ANCHO, PIEL_RED_ALTO, out)
 }
 
-/// Vuelve a montar una `Piel` desde los bytes RGBA 64x32 que llegan por red.
-pub fn piel_desde_red(rgba: Vec<u8>) -> Option<Piel> {
-    if rgba.len() != PIEL_RED_BYTES {
-        return None;
+fn region_vacia(rgba: &[u8], x0: u32, y0: u32, w: u32, h: u32) -> bool {
+    for y in y0..y0 + h {
+        for x in x0..x0 + w {
+            let i = ((y * PIEL_RED_ANCHO + x) * 4 + 3) as usize;
+            if rgba[i] != 0 {
+                return false;
+            }
+        }
     }
-    Some((PIEL_RED_ANCHO, PIEL_RED_ALTO, rgba))
+    true
+}
+
+fn espejar_region(dst: &mut [u8], src_x: u32, src_y: u32, dst_x: u32, dst_y: u32) {
+    for y in 0..16u32 {
+        for x in 0..16u32 {
+            let s = (((src_y + y) * PIEL_RED_ANCHO + (src_x + x)) * 4) as usize;
+            let d = (((dst_y + y) * PIEL_RED_ANCHO + (dst_x + (15 - x))) * 4) as usize;
+            let px = [dst[s], dst[s + 1], dst[s + 2], dst[s + 3]];
+            dst[d..d + 4].copy_from_slice(&px);
+        }
+    }
+}
+
+/// Devuelve la piel normalizada a 64x64 RGBA lista para viajar por la red.
+pub fn piel_a_red(piel: &Piel) -> Vec<u8> {
+    piel_normalizada(piel).2
+}
+
+/// Vuelve a montar una `Piel` desde los bytes RGBA que llegan por red: acepta
+/// el tamano actual 64x64 y el clasico 64x32, que se expande a 64x64.
+pub fn piel_desde_red(rgba: Vec<u8>) -> Option<Piel> {
+    if rgba.len() == PIEL_RED_BYTES {
+        return Some((PIEL_RED_ANCHO, PIEL_RED_ALTO, rgba));
+    }
+    if rgba.len() == PIEL_RED_BYTES_LEGADO {
+        let legado = (PIEL_RED_ANCHO, PIEL_RED_ALTO_LEGADO, rgba);
+        return Some(piel_normalizada(&legado));
+    }
+    None
 }
 
 /// Placeholder original de Rustium (64x32, formato clasico). Va dentro del
@@ -97,6 +143,53 @@ pub fn placeholder_rustium() -> Piel {
 /// Textura de respaldo del jugador cuando no hay jar ni skin elegida.
 pub fn piel_jugador_respaldo() -> Piel {
     placeholder_rustium()
+}
+
+fn hsl_a_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
+    let h = h.rem_euclid(360.0) / 60.0;
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    [
+        ((r + m).clamp(0.0, 1.0) * 255.0) as u8,
+        ((g + m).clamp(0.0, 1.0) * 255.0) as u8,
+        ((b + m).clamp(0.0, 1.0) * 255.0) as u8,
+    ]
+}
+
+/// Paleta estable a partir del id: mismo jugador, misma piel en todos los
+/// clientes y partidas, sin depender de `RD_SKIN` ni del `char.png`.
+fn paleta_jugador(id: u32) -> [[u8; 3]; 8] {
+    let h = mezcla(id, 0x51ED, 0xA11CE);
+    let h1 = (h % 360) as f32;
+    let h2 = (h1 + 120.0 + ((h >> 9) % 120) as f32) % 360.0;
+    let sat = 0.55 + ((h >> 17) % 25) as f32 / 100.0;
+    let sat_piel = 0.35 + ((h >> 23) % 20) as f32 / 100.0;
+    [
+        hsl_a_rgb(h1, sat, 0.55),
+        hsl_a_rgb(h1, sat, 0.65),
+        hsl_a_rgb(h1, sat * 0.7, 0.78),
+        hsl_a_rgb(h1, 0.25, 0.94),
+        hsl_a_rgb(h2, sat * 0.8, 0.34),
+        hsl_a_rgb(h2, sat * 0.8, 0.20),
+        hsl_a_rgb(h1 + 20.0, sat_piel, 0.86),
+        hsl_a_rgb(h1 + 20.0, sat_piel, 0.72),
+    ]
+}
+
+/// Piel determinista por id de jugador: placeholder Rustium recoloreado con
+/// una paleta derivada del id. Evita que todos los jugadores sin skin custom
+/// (incluidos bots y movil) se vean como el mismo Steve.
+pub fn piel_jugador_por_id(id: u32) -> Piel {
+    recolorear(&placeholder_rustium(), &paleta_jugador(id))
 }
 
 /// Humanoide sin textura en el jar: variante zombi del placeholder.
@@ -336,7 +429,7 @@ pub fn piel_mob_respaldo(nombre: &str) -> Option<Piel> {
     }
 }
 
-/// Arma la tira horizontal de pieles (un trozo de 64x32 por nombre).
+/// Arma la tira horizontal de pieles (un trozo de 64x64 por nombre).
 ///
 /// El indice 0 es el jugador: `propia` (RD_SKIN) manda; si no hay, se usa la
 /// textura que devuelva `pedir` (el jar) y, si tampoco esta, el placeholder
@@ -363,18 +456,17 @@ pub fn construir_tira(
 }
 
 /// Arma la tira horizontal a partir de una textura ya resuelta por trozo
-/// (64x32 cada una). Un `None` deja ese trozo en transparente.
+/// (64x64 normalizado cada una). Un `None` deja ese trozo en transparente.
 pub fn construir_tira_de_pieles(pieles: &[Option<Piel>]) -> (u32, Vec<u8>) {
     let ancho = 64 * pieles.len() as u32;
-    let mut tira = vec![0u8; (ancho * 32 * 4) as usize];
+    let mut tira = vec![0u8; (ancho * 64 * 4) as usize];
     for (i, piel) in pieles.iter().enumerate() {
-        let Some((pw, ph, px)) = piel else { continue };
-        for y in 0..32u32.min(*ph) {
-            for x in 0..64u32.min(*pw) {
-                let src = ((y * *pw + x) * 4) as usize;
-                let dst = ((y * ancho + i as u32 * 64 + x) * 4) as usize;
-                tira[dst..dst + 4].copy_from_slice(&px[src..src + 4]);
-            }
+        let Some(piel) = piel else { continue };
+        let norm = piel_normalizada(piel);
+        for y in 0..64u32 {
+            let src = (y * 64 * 4) as usize;
+            let dst = ((y * ancho + i as u32 * 64) * 4) as usize;
+            tira[dst..dst + 64 * 4].copy_from_slice(&norm.2[src..src + 64 * 4]);
         }
     }
     (ancho, tira)
@@ -402,8 +494,8 @@ mod tests {
     }
 
     fn trozo(tira: &[u8], ancho: u32, i: u32) -> Vec<u8> {
-        let mut out = Vec::with_capacity(64 * 32 * 4);
-        for y in 0..32u32 {
+        let mut out = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64u32 {
             let ini = ((y * ancho + i * 64) * 4) as usize;
             out.extend_from_slice(&tira[ini..ini + 64 * 4]);
         }
@@ -411,11 +503,11 @@ mod tests {
     }
 
     fn solida(c: [u8; 3]) -> Piel {
-        let mut rgba = Vec::with_capacity(64 * 32 * 4);
-        for _ in 0..64 * 32 {
+        let mut rgba = Vec::with_capacity(64 * 64 * 4);
+        for _ in 0..64 * 64 {
             rgba.extend_from_slice(&[c[0], c[1], c[2], 255]);
         }
-        (64, 32, rgba)
+        (64, 64, rgba)
     }
 
     fn es_de_un_solo_color(trozo: &[u8], c: [u8; 3]) -> bool {
@@ -461,10 +553,10 @@ mod tests {
 
     #[test]
     fn sin_jar_ni_skin_el_jugador_usa_el_placeholder_y_cada_mob_el_suyo() {
-        let placeholder = placeholder_rustium();
+        let placeholder = piel_normalizada(&placeholder_rustium());
         let (ancho, tira) = construir_tira(&NOMBRES_030S, None, &|_| None);
         assert_eq!(ancho, 64 * NOMBRES_030S.len() as u32);
-        assert_eq!(tira.len(), ancho as usize * 32 * 4);
+        assert_eq!(tira.len(), ancho as usize * 64 * 4);
         assert_eq!(trozo(&tira, ancho, 0), placeholder.2);
 
         let mut vistos: Vec<(usize, Vec<u8>)> = Vec::new();
@@ -494,9 +586,13 @@ mod tests {
         assert_eq!(&oveja[((10 * 64 + 8) * 4) as usize..][..4], &[12, 10, 10, 255]);
         assert_eq!(&oveja[((12 * 64 + 10) * 4) as usize..][..4], &[255, 181, 181, 255]);
         let lana = trozo(&tira, ancho, 7);
-        assert!(lana.chunks_exact(4).all(|p| p[0] >= 214 && p[1] >= 214 && p[2] >= 214 && p[3] == 255));
+        assert!(lana[..64 * 32 * 4]
+            .chunks_exact(4)
+            .all(|p| p[0] >= 214 && p[1] >= 214 && p[2] >= 214 && p[3] == 255));
         let armadura = trozo(&tira, ancho, 8);
-        assert!(armadura.chunks_exact(4).all(|p| p[0] >= 88 && p[0] <= 224 && p[3] == 255));
+        assert!(armadura[..64 * 32 * 4]
+            .chunks_exact(4)
+            .all(|p| p[0] >= 88 && p[0] <= 224 && p[3] == 255));
     }
 
     #[test]
@@ -504,10 +600,10 @@ mod tests {
         let cyan = [0, 220, 240];
         let propia = solida(cyan);
         let (ancho, tira) = construir_tira(&NOMBRES_030S, Some(propia.clone()), &|_| None);
-        assert_eq!(trozo(&tira, ancho, 0), propia.2);
+        assert_eq!(trozo(&tira, ancho, 0), piel_normalizada(&propia).2);
         for i in 1..NOMBRES_030S.len() {
             let t = trozo(&tira, ancho, i as u32);
-            assert_ne!(t, propia.2, "{} recibio la skin del jugador", NOMBRES_030S[i]);
+            assert_ne!(t, piel_normalizada(&propia).2, "{} recibio la skin del jugador", NOMBRES_030S[i]);
             assert!(!es_de_un_solo_color(&t, cyan), "{} copio la skin del jugador", NOMBRES_030S[i]);
         }
     }
@@ -547,8 +643,12 @@ mod tests {
         assert!(es_de_un_solo_color(&trozo(&tira, ancho, 6), [180, 190, 200]));
         assert!(es_de_un_solo_color(&trozo(&tira, ancho, 7), [210, 220, 230]));
         let armadura = trozo(&tira, ancho, 8);
-        assert!(armadura.chunks_exact(4).all(|p| p[0] >= 88 && p[0] <= 224 && p[3] == 255));
-        assert!(!armadura.chunks_exact(4).any(|p| p == [240, 10, 20, 255]));
+        assert!(armadura[..64 * 32 * 4]
+            .chunks_exact(4)
+            .all(|p| p[0] >= 88 && p[0] <= 224 && p[3] == 255));
+        assert!(!armadura[..64 * 32 * 4]
+            .chunks_exact(4)
+            .any(|p| p == [240, 10, 20, 255]));
     }
 
     #[test]
@@ -561,7 +661,7 @@ mod tests {
             }
         };
         let (ancho, tira) = construir_tira(&NOMBRES_030S, None, &pedir);
-        assert_eq!(trozo(&tira, ancho, 0), placeholder_rustium().2);
+        assert_eq!(trozo(&tira, ancho, 0), piel_normalizada(&placeholder_rustium()).2);
         for i in 1..NOMBRES_030S.len() {
             assert!(
                 es_de_un_solo_color(&trozo(&tira, ancho, i as u32), [40, 50, 60]),
@@ -572,16 +672,46 @@ mod tests {
     }
 
     #[test]
-    fn la_piel_de_red_es_64x32_y_los_trozos_extra_conservan_su_sitio() {
-        // Una piel 64x64 se recorta al formato clasico que usa el modelo.
+    fn la_piel_de_red_es_64x64_y_acepta_el_legado_64x32() {
+        // Una piel 64x64 conserva su mitad inferior y sus capas al viajar.
         let mut px = vec![0u8; 64 * 64 * 4];
         px[((8 * 64 + 8) * 4)..((8 * 64 + 8) * 4 + 4)].copy_from_slice(&[9, 8, 7, 255]);
+        // Capa del sombrero (32,0) y pierna izquierda (16,48) opacas.
+        px[((0 * 64 + 40) * 4)..((0 * 64 + 40) * 4 + 4)].copy_from_slice(&[1, 2, 3, 200]);
+        px[((48 * 64 + 20) * 4)..((48 * 64 + 20) * 4 + 4)].copy_from_slice(&[4, 5, 6, 255]);
         let piel64 = (64, 64, px);
         let red = piel_a_red(&piel64);
         assert_eq!(red.len(), PIEL_RED_BYTES);
         assert_eq!(&red[((8 * 64 + 8) * 4)..][..4], &[9, 8, 7, 255]);
-        assert_eq!(piel_desde_red(red).map(|p| (p.0, p.1)), Some((64, 32)));
+        assert_eq!(&red[((0 * 64 + 40) * 4)..][..4], &[1, 2, 3, 200]);
+        assert_eq!(&red[((48 * 64 + 20) * 4)..][..4], &[4, 5, 6, 255]);
+        assert_eq!(piel_desde_red(red).map(|p| (p.0, p.1)), Some((64, 64)));
         assert!(piel_desde_red(vec![0; 10]).is_none());
+
+        // Un 64x32 legacy se expande a 64x64 espejando brazo y pierna.
+        let mut legado = vec![0u8; 64 * 32 * 4];
+        // Pierna derecha (0,16) y brazo derecho (40,16), con marcas asimetricas.
+        legado[((16 * 64 + 0) * 4)..((16 * 64 + 0) * 4 + 4)].copy_from_slice(&[10, 20, 30, 255]);
+        legado[((16 * 64 + 15) * 4)..((16 * 64 + 15) * 4 + 4)].copy_from_slice(&[40, 50, 60, 255]);
+        legado[((16 * 64 + 40) * 4)..((16 * 64 + 40) * 4 + 4)].copy_from_slice(&[70, 80, 90, 255]);
+        let expandida = piel_desde_red(legado).expect("64x32 aceptado");
+        assert_eq!((expandida.0, expandida.1), (64, 64));
+        // La pierna izquierda (16,48) es el espejo horizontal de la derecha.
+        assert_eq!(color(&expandida, 16 + 15, 48), [10, 20, 30, 255]);
+        assert_eq!(color(&expandida, 16 + 0, 48), [40, 50, 60, 255]);
+        // El brazo izquierdo (32,48) es el espejo horizontal del derecho.
+        assert_eq!(color(&expandida, 32 + 15, 48), [70, 80, 90, 255]);
+
+        // Si la piel 64x64 ya trae la izquierda pintada, NO se pisa.
+        let mut completa = vec![0u8; 64 * 64 * 4];
+        completa[((16 * 64 + 0) * 4)..((16 * 64 + 0) * 4 + 4)].copy_from_slice(&[10, 20, 30, 255]);
+        completa[((48 * 64 + 20) * 4)..((48 * 64 + 20) * 4 + 4)].copy_from_slice(&[99, 98, 97, 255]);
+        completa[((16 * 64 + 45) * 4)..((16 * 64 + 45) * 4 + 4)].copy_from_slice(&[1, 1, 1, 255]);
+        completa[((48 * 64 + 40) * 4)..((48 * 64 + 40) * 4 + 4)].copy_from_slice(&[2, 2, 2, 255]);
+        let norm = piel_normalizada(&(64, 64, completa));
+        assert_eq!(color(&norm, 20, 48), [99, 98, 97, 255]);
+        assert_eq!(color(&norm, 40, 48), [2, 2, 2, 255]);
+        assert_eq!(color(&norm, 16 + 15, 48), [0, 0, 0, 0]);
 
         // La tira base resuelve jugador y mobs; los trozos extra van detras y
         // no pisan a los mobs.
@@ -599,5 +729,26 @@ mod tests {
         assert!(es_de_un_solo_color(&trozo(&tira, ancho, 2), [7, 8, 9]));
         assert!(es_de_un_solo_color(&trozo(&tira, ancho, 3), [20, 21, 22]));
         assert!(es_de_un_solo_color(&trozo(&tira, ancho, 4), [30, 31, 32]));
+    }
+
+    #[test]
+    fn la_piel_por_id_es_estable_y_distinta_entre_jugadores() {
+        let a = piel_jugador_por_id(7);
+        let b = piel_jugador_por_id(7);
+        let c = piel_jugador_por_id(42);
+        assert_eq!(a, b, "el mismo id debe dar siempre la misma piel");
+        assert_ne!(a.2, c.2, "ids distintos deben verse distintos");
+        assert_ne!(a.2, placeholder_rustium().2);
+        assert!((64, 32) == (a.0, a.1));
+        assert_eq!(a.2.len(), 64 * 32 * 4);
+        // Siguen siendo humanoides validos: las caras opacas del modelo.
+        for (rx, ry, rw, rh) in [(8u32, 0u32, 16, 8), (0, 8, 32, 8), (16, 20, 24, 12)] {
+            for y in ry..ry + rh {
+                for x in rx..rx + rw {
+                    let i = ((y * 64 + x) * 4 + 3) as usize;
+                    assert_eq!(a.2[i], 255, "alfa 0 en ({x},{y})");
+                }
+            }
+        }
     }
 }

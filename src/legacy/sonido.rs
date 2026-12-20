@@ -308,7 +308,17 @@ fn pcm_volumen_tono(datos: &[i16], volumen: f32, tono: f32) -> Vec<i16> {
 #[cfg(windows)]
 fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> bool {
     use std::ffi::c_void;
+    use std::sync::Mutex;
     type Hwaveout = *mut c_void;
+
+    // winmm/wdmaud no tolera dos waveOutOpen/waveOutClose a la vez en el mismo
+    // proceso (el crash de pantalla completa caia dentro de wdmaud.drv). El
+    // cerrojo cubre solo abrir y cerrar; la reproduccion en si puede solaparse.
+    static WINMM_LOCK: Mutex<()> = Mutex::new(());
+
+    if datos.is_empty() || canales == 0 || canales > 2 || hz == 0 {
+        return false;
+    }
 
     #[repr(C)]
     struct WaveFormatEx {
@@ -345,12 +355,14 @@ fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> 
         ) -> u32;
         fn waveOutPrepareHeader(h: Hwaveout, cab: *mut WaveHdr, tam: u32) -> u32;
         fn waveOutWrite(h: Hwaveout, cab: *mut WaveHdr, tam: u32) -> u32;
+        fn waveOutReset(h: Hwaveout) -> u32;
         fn waveOutUnprepareHeader(h: Hwaveout, cab: *mut WaveHdr, tam: u32) -> u32;
         fn waveOutClose(h: Hwaveout) -> u32;
     }
 
     const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
     const WHDR_DONE: u32 = 0x0000_0001;
+    const WAVERR_STILLPLAYING: u32 = 33;
 
     let mut pcm = pcm_volumen_tono(datos, volumen, tono);
     let fmt = WaveFormatEx {
@@ -364,18 +376,24 @@ fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> 
     };
     let mut h: Hwaveout = std::ptr::null_mut();
     unsafe {
-        // waveOut es exclusivo por momento: si otro sonido lo tiene, reintentar
-        // un poco antes de darlo por perdido (antes se perdia en silencio).
-        let mut abierto = false;
-        for _ in 0..6 {
-            if waveOutOpen(&mut h, WAVE_MAPPER, &fmt, 0, 0, 0) == 0 {
-                abierto = true;
-                break;
+        // Abrir y cerrar se serializan por el driver; el resto del sample
+        // puede solaparse con otros sonidos en sus propios hilos.
+        {
+            let _guard = match WINMM_LOCK.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            let mut abierto = false;
+            for _ in 0..8 {
+                if waveOutOpen(&mut h, WAVE_MAPPER, &fmt, 0, 0, 0) == 0 {
+                    abierto = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(4));
             }
-            std::thread::sleep(std::time::Duration::from_millis(3));
-        }
-        if !abierto {
-            return false;
+            if !abierto {
+                return false;
+            }
         }
         let mut cab = WaveHdr {
             data: pcm.as_mut_ptr() as *mut u8,
@@ -389,23 +407,66 @@ fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> 
         };
         let tam = std::mem::size_of::<WaveHdr>() as u32;
         if waveOutPrepareHeader(h, &mut cab, tam) != 0 {
+            let _guard = match WINMM_LOCK.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
             waveOutClose(h);
             return false;
         }
         let mut termino = false;
         if waveOutWrite(h, &mut cab, tam) == 0 {
-            // Esperar a que termine el sample (los pasos duran <0.3 s).
-            for _ in 0..200 {
-                if cab.flags & WHDR_DONE != 0 {
+            // Duracion del sample mas margen; nunca dejar el header vivo fuera
+            // de esta funcion aunque el driver se atrase (cambio de foco,
+            // pantalla completa o cambio de dispositivo).
+            let ms = ((pcm.len() as f32 / (hz as f32 * canales as f32)) * 1000.0) as u64;
+            let espera = ms + 500;
+            let limite = std::time::Instant::now() + std::time::Duration::from_millis(espera);
+            loop {
+                if std::ptr::read_volatile(&cab.flags) & WHDR_DONE != 0 {
                     termino = true;
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                if std::time::Instant::now() >= limite {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(4));
             }
         }
-        waveOutUnprepareHeader(h, &mut cab, tam);
-        waveOutClose(h);
-        termino
+        // Cortar y esperar a que el driver suelte el header antes de liberar
+        // el PCM del stack. Si no esta DONE, reset y reintentar unprepare.
+        let _guard = match WINMM_LOCK.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        waveOutReset(h);
+        let mut unpreparado = false;
+        for _ in 0..100 {
+            let r = waveOutUnprepareHeader(h, &mut cab, tam);
+            if r == 0 {
+                unpreparado = true;
+                break;
+            }
+            if r != WAVERR_STILLPLAYING {
+                break;
+            }
+            waveOutReset(h);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let mut cerrado = false;
+        for _ in 0..100 {
+            let r = waveOutClose(h);
+            if r == 0 {
+                cerrado = true;
+                break;
+            }
+            if r != WAVERR_STILLPLAYING {
+                break;
+            }
+            waveOutReset(h);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        unpreparado && cerrado && termino
     }
 }
 

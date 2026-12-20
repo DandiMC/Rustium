@@ -42,8 +42,14 @@ const MAX_LINEA: u64 = 4096;
 /// Tope del mundo comprimido o descomprimido que se acepta por el cable.
 /// El nivel mas grande del juego (Huge, 512x512x64) son 16 MiB.
 const MAX_MUNDO: usize = 64 * 1024 * 1024;
-/// Tamano de la piel RGBA 64x32 que viaja por el cable.
+/// Tamano de la piel RGBA 64x64 que viaja por el cable, y el clasico 64x32
+/// que siguen mandando clientes antiguos.
 const TAM_PIEL: usize = super::pieles::PIEL_RED_BYTES;
+const TAM_PIEL_LEGADO: usize = super::pieles::PIEL_RED_BYTES_LEGADO;
+
+fn tam_piel_valido(tam: usize) -> bool {
+    tam == 0 || tam == TAM_PIEL || tam == TAM_PIEL_LEGADO
+}
 /// Tope de caracteres de un mensaje de chat (la entrada del juego ya corta en 100).
 const MAX_CHAT: usize = 100;
 
@@ -92,7 +98,7 @@ pub enum Evento {
     NuevoNivel(u32),
     /// Un cliente pidio al anfitrion cargar su level.dat.
     CargarNivel,
-    /// Piel de un jugador: RGBA 64x32 en crudo. Vacio = skin por defecto.
+    /// Piel de un jugador: RGBA 64x64 (o 64x32 clasico) en crudo. Vacio = skin por defecto.
     Piel { id: u32, rgba: Vec<u8> },
     /// Mensaje de chat de un jugador (el anfitrion lo reenvia a todos).
     Chat { id: u32, texto: String },
@@ -330,7 +336,7 @@ impl Sesion {
                                     remsg("anfitrion: PIEL mal formado".to_string());
                                     continue;
                                 };
-                                if tam != 0 && tam != TAM_PIEL {
+                                if !tam_piel_valido(tam) {
                                     fin = format!("piel de tamano raro: {tam}");
                                     break;
                                 }
@@ -558,7 +564,7 @@ impl Sesion {
                             remsg("cliente: PIEL mal formado".to_string());
                             continue;
                         };
-                        if tam != 0 && tam != TAM_PIEL {
+                        if !tam_piel_valido(tam) {
                             fin = format!("piel de tamano raro: {tam}");
                             break;
                         }
@@ -760,7 +766,7 @@ impl Sesion {
     /// clientes, incluido el que la mando, para que el propio jugador tambien
     /// la aplique si cambia. `rgba` vacio vuelve a la skin por defecto.
     pub fn piel(&self, id: u32, rgba: &[u8]) {
-        if !rgba.is_empty() && rgba.len() != TAM_PIEL {
+        if !tam_piel_valido(rgba.len()) {
             return;
         }
         match self.rol {

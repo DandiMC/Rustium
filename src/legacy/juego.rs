@@ -2669,6 +2669,7 @@ impl App {
                     TipoMob::Cerdo => 3,
                     TipoMob::Arana => 4,
                     TipoMob::Oveja => 5,
+                    TipoMob::Jugador => 0,
                 }] += 1;
             }
             println!(
@@ -3981,31 +3982,38 @@ impl App {
     }
 
     /// Arma la tira completa: jugador local en el trozo 0, los mobs de la
-    /// version detras y, al final, un trozo por jugador remoto. Los remotos
-    /// sin piel custom usan la skin por defecto del jugador (nunca la propia).
+    /// version detras y, al final, un trozo por jugador remoto. Sin piel
+    /// custom cada jugador usa `piel_jugador_por_id` (nunca el Steve del jar
+    /// ni la piel de otro).
     fn tira_de_piel(
         base: &PielBase,
         propia: Option<&Piel>,
+        id_local: u32,
         slots: &HashMap<u32, usize>,
         remotas: &HashMap<u32, Piel>,
     ) -> (u32, Vec<u8>) {
         let mut pieles: Vec<Option<Piel>> = base.fijas.iter().cloned().map(Some).collect();
-        if let Some(p) = propia {
-            if let Some(slot0) = pieles.first_mut() {
-                *slot0 = Some(p.clone());
-            }
+        let slot0 = match propia {
+            Some(p) => p.clone(),
+            None => super::pieles::piel_jugador_por_id(id_local),
+        };
+        if let Some(slot) = pieles.first_mut() {
+            *slot = Some(slot0);
+        } else {
+            pieles.push(Some(slot0));
         }
         if let Some(max_rel) = slots.values().copied().max() {
             let por_rel: HashMap<usize, u32> =
                 slots.iter().map(|(&id, &rel)| (rel, id)).collect();
-            let defecto = base.fijas.first().cloned();
             for rel in 0..=max_rel {
-                let piel = por_rel
-                    .get(&rel)
-                    .and_then(|id| remotas.get(id))
-                    .cloned()
-                    .or_else(|| defecto.clone());
-                pieles.push(piel);
+                let piel = match por_rel.get(&rel) {
+                    Some(id) => remotas
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| super::pieles::piel_jugador_por_id(*id)),
+                    None => super::pieles::piel_jugador_por_id(0),
+                };
+                pieles.push(Some(piel));
             }
         }
         let (ancho, mut tira) = super::pieles::construir_tira_de_pieles(&pieles);
@@ -4022,8 +4030,14 @@ impl App {
         (ancho, tira)
     }
 
+    /// Id del jugador local en la sesion de red (0 si se juega en solitario).
+    fn id_local_red(&self) -> u32 {
+        self.red.as_ref().map(|r| r.id).unwrap_or(0)
+    }
+
     /// Vuelve a subir la tira de pieles a la GPU tras un cambio de piel.
     fn refrescar_tira_piel(&mut self) {
+        let id_local = self.id_local_red();
         let Some(base) = &self.piel_base else { return };
         if self.renderer.is_none() {
             return;
@@ -4031,11 +4045,12 @@ impl App {
         let (ancho, tira) = Self::tira_de_piel(
             base,
             self.piel_propia.as_ref(),
+            id_local,
             &self.piel_slots,
             &self.pieles_remotas,
         );
         if let Some(r) = &mut self.renderer {
-            r.pon_piel(ancho, 32, &tira);
+            r.pon_piel(ancho, 64, &tira);
             crate::entity::fijar_ancho_piel(ancho);
         }
     }
@@ -4155,7 +4170,13 @@ impl App {
                     }
                     let rel = self.slot_remoto_para(j.id);
                     let trozo = self.slot_absoluto(rel);
-                    let mut z = crate::entity::Zombie::new(&self.nivel, j.x, j.y, j.z - 1.62);
+                    let mut z = crate::entity::Zombie::new_tipo(
+                        &self.nivel,
+                        j.x,
+                        j.y,
+                        j.z - 1.62,
+                        TipoMob::Jugador,
+                    );
                     z.cabeza_fija = !es_supervivencia(self.version);
                     // Cada remoto tiene su trozo: el 0 es la piel del jugador
                     // local y no debe verse en los demas.
@@ -5889,6 +5910,7 @@ impl App {
                 TipoMob::Arana => arana,
                 // Sheep.die: awardKillScore(this, 10).
                 TipoMob::Oveja => 10,
+                TipoMob::Jugador => 0,
             };
         }
         // Pig.die solo suelta setas desde 0.25; en 0.24_03 moria sin drop.
@@ -7888,14 +7910,16 @@ impl ApplicationHandler for App {
             None
         };
         let piel_base = PielBase { fijas, mobs_alt };
+        let id_local = self.id_local_red();
         let (ancho, tira) = Self::tira_de_piel(
             &piel_base,
             self.piel_propia.as_ref(),
+            id_local,
             &self.piel_slots,
             &self.pieles_remotas,
         );
         self.piel_base = Some(piel_base);
-        renderer.pon_piel(ancho, 32, &tira);
+        renderer.pon_piel(ancho, 64, &tira);
         crate::entity::fijar_ancho_piel(ancho);
         if let Some(i) = armadura_piel {
             // Cada trozo de la tira mide 64 texels: el modelo de armadura
@@ -9843,7 +9867,7 @@ fn mano_brazo(
             let ry = vx * sr + vy * cr;
             let m = [rx, -(ry + 0.2), -vz];
             pos[i] = mano_a_mundo(cam.punto(m), eye, der, arr, fwd);
-            tex[i] = [v.u / ancho, v.v / 32.0];
+            tex[i] = [v.u / ancho, v.v / 64.0];
         }
         // Los dos sentidos: glScalef(1,-1,-1) voltea la cara y el pipeline
         // descarta las traseras.
@@ -12967,7 +12991,7 @@ mod tests_red {
         slots.insert(9u32, 2usize);
         let mut remotas = HashMap::new();
         remotas.insert(7u32, remota.clone());
-        let (ancho, tira) = App::tira_de_piel(&base, Some(&propia), &slots, &remotas);
+        let (ancho, tira) = App::tira_de_piel(&base, Some(&propia), 5, &slots, &remotas);
         assert_eq!(ancho, 64 * (base_len as u32 + 3));
         // El jugador local ocupa el trozo 0; los mobs no se mueven.
         assert_eq!(color_en_trozo(&tira, ancho, 0), [200, 10, 10, 255]);
@@ -12976,21 +13000,41 @@ mod tests_red {
             color_en_trozo(&tira, ancho, base_len as u32),
             [10, 200, 10, 255]
         );
-        // Un hueco sin piel usa la skin por defecto del jugador, no la propia.
+        // El hueco sin id usa la piel neutra por id 0, no la del jar.
+        let hueco = crate::legacy::pieles::piel_jugador_por_id(0);
         assert_eq!(
             color_en_trozo(&tira, ancho, base_len as u32 + 1),
-            [0, 0, 0, 255]
+            [hueco.2[0], hueco.2[1], hueco.2[2], hueco.2[3]]
         );
+        // El remoto sin piel custom usa la piel derivada de su id.
+        let rem9 = crate::legacy::pieles::piel_jugador_por_id(9);
         assert_eq!(
             color_en_trozo(&tira, ancho, base_len as u32 + 2),
-            [0, 0, 0, 255]
+            [rem9.2[0], rem9.2[1], rem9.2[2], rem9.2[3]]
         );
         // Al cambiar la piel propia se recoloca solo el trozo 0.
         let nueva = piel_solida([1, 2, 3]);
-        let (ancho2, tira2) = App::tira_de_piel(&base, Some(&nueva), &slots, &remotas);
+        let (ancho2, tira2) = App::tira_de_piel(&base, Some(&nueva), 5, &slots, &remotas);
         assert_eq!(ancho2, ancho);
         assert_eq!(color_en_trozo(&tira2, ancho2, 0), [1, 2, 3, 255]);
         assert_eq!(color_en_trozo(&tira2, ancho2, 1), [1, 0, 0, 255]);
+        // Sin piel propia el trozo 0 usa la piel por id, nunca la base (Steve).
+        let (ancho3, tira3) = App::tira_de_piel(&base, None, 5, &slots, &remotas);
+        let local5 = crate::legacy::pieles::piel_jugador_por_id(5);
+        assert_eq!(
+            color_en_trozo(&tira3, ancho3, 0),
+            [local5.2[0], local5.2[1], local5.2[2], local5.2[3]]
+        );
+        assert_ne!(color_en_trozo(&tira3, ancho3, 0), [0, 0, 0, 255]);
+        let (_, tira5) = App::tira_de_piel(&base, None, 5, &slots, &remotas);
+        let (_, tira6) = App::tira_de_piel(&base, None, 6, &slots, &remotas);
+        let p5 = crate::legacy::pieles::piel_jugador_por_id(5);
+        let p6 = crate::legacy::pieles::piel_jugador_por_id(6);
+        assert_ne!(
+            p5.2, p6.2,
+            "jugadores distintos sin skin propia deben verse distintos"
+        );
+        assert_ne!(tira5, tira6);
     }
 
     #[test]

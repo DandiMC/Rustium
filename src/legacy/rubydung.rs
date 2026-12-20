@@ -580,15 +580,16 @@ impl ApplicationHandler for App {
         if !self.zombis.is_empty() {
             match render::cargar_png_del_jar(self.version, "char.png") {
                 Some((w, h, rgba)) => {
-                    renderer.pon_piel(w, h, &rgba);
-                    crate::entity::fijar_ancho_piel(w);
-                    println!("piel char.png cargada: {w}x{h}");
+                    let piel = super::pieles::piel_normalizada(&(w, h, rgba));
+                    renderer.pon_piel(piel.0, piel.1, &piel.2);
+                    crate::entity::fijar_ancho_piel(piel.0);
+                    println!("piel char.png cargada: {}x{}", piel.0, piel.1);
                 }
                 None => {
                     // Sin jar no hay char.png: los zombis usan la variante
                     // zombi del placeholder Rustium (mismo modelo humanoide)
                     // en vez de quedarse sin textura.
-                    let piel = super::pieles::piel_zombi_respaldo();
+                    let piel = super::pieles::piel_normalizada(&super::pieles::piel_zombi_respaldo());
                     renderer.pon_piel(piel.0, piel.1, &piel.2);
                     crate::entity::fijar_ancho_piel(piel.0);
                     println!("piel de respaldo Rustium cargada: {}x{}", piel.0, piel.1);
