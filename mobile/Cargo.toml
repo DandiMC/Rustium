@@ -6,7 +6,7 @@
 name = "rustium-mobile"
 # La version que muestra el sistema en Ajustes > Apps. Va en la misma linea
 # que el paquete raiz (Cargo.toml) para que PC y movil compartan version.
-version = "0.5.4"
+version = "0.5.6"
 edition = "2021"
 publish = false
 
