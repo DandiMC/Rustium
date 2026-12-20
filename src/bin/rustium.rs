@@ -3549,92 +3549,9 @@ fn config_path() -> Option<PathBuf> {
     Some(data_dir()?.join("config.txt"))
 }
 
-/// Pistas del evento escondido. Solo viven en el launcher: no se publican en
-/// notas, README ni releases.
-const PISTAS_EVENTO: [&str; 5] = [
-    "esto no es un mundo para uno solo. si vienes acompañado, mejor.",
-    "el que rompe lo raro sube. el que rompe lo de siempre se queda abajo.",
-    "cada poco el mundo suelta algo. no lo llames trampa, llámalo boost.",
-    "hay algo esperando muy abajo. si lo encuentras, la partida se acaba antes de lo que crees.",
-    "hay una barra que sube mientras juegas y no es la de vida. y no sube igual con todo lo que rompes.",
-];
-
-/// `egg_clics`, `egg_pista` (la siguiente que toca) y `egg_ultima` (la que se
-/// mostró por última vez). Las tres son opcionales en config.txt.
-fn parse_egg(txt: &str) -> (u32, usize, Option<usize>) {
-    let mut clics = 0;
-    let mut pista = 0;
-    let mut ultima = None;
-    for linea in txt.lines() {
-        let linea = linea.trim();
-        if let Some(v) = linea.strip_prefix("egg_clics=") {
-            clics = v.trim().parse().unwrap_or(0);
-        } else if let Some(v) = linea.strip_prefix("egg_pista=") {
-            pista = v.trim().parse().unwrap_or(0);
-        } else if let Some(v) = linea.strip_prefix("egg_ultima=") {
-            ultima = v.trim().parse::<usize>().ok();
-        }
-    }
-    let n = PISTAS_EVENTO.len();
-    (clics, pista % n, ultima.filter(|i| *i < n))
-}
-
-fn egg_a_texto(
-    previo: &str,
-    clics: u32,
-    pista: usize,
-    ultima: Option<usize>,
-) -> String {
-    let mut lineas: Vec<String> = previo.lines().map(str::to_string).collect();
-    lineas.retain(|linea| {
-        let clave = linea.trim_start().split('=').next().unwrap_or("");
-        clave != "egg_clics" && clave != "egg_pista" && clave != "egg_ultima"
-    });
-    let n = PISTAS_EVENTO.len();
-    lineas.push(format!("egg_clics={clics}"));
-    lineas.push(format!("egg_pista={}", pista % n));
-    if let Some(i) = ultima {
-        lineas.push(format!("egg_ultima={}", i % n));
-    }
-    lineas.join("\n") + "\n"
-}
-
-fn cargar_egg() -> (u32, usize, Option<usize>) {
-    config_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|t| parse_egg(&t))
-        .unwrap_or((0, 0, None))
-}
-
-fn guardar_egg(clics: u32, pista: usize, ultima: Option<usize>) {
-    let Some(p) = config_path() else { return };
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let previo = std::fs::read_to_string(&p).unwrap_or_default();
-    escribir_atomico(&p, &egg_a_texto(&previo, clics, pista, ultima));
-}
-
-/// Un clic en el botón raro: cuenta hasta 255 y entonces enseña la siguiente
-/// pista. Devuelve el estado nuevo y la pista, si toca.
-fn egg_clic(
-    clics: u32,
-    pista: usize,
-    ultima: Option<usize>,
-) -> (u32, usize, Option<usize>, Option<&'static str>) {
-    let siguientes = clics.saturating_add(1);
-    let n = PISTAS_EVENTO.len();
-    if siguientes < 255 {
-        (siguientes, pista % n, ultima, None)
-    } else {
-        let i = pista % n;
-        (0, (i + 1) % n, Some(i), Some(PISTAS_EVENTO[i]))
-    }
-}
-
 /// Cinco clics en el logo abren el panel, pero solo a un ritmo de uno por
 /// segundo. Los clics demasiado rápidos no cuentan; una pausa de más de 1,5 s
-/// reinicia la cuenta. No toca el contador del botón `?????`.
+/// reinicia la cuenta.
 fn acceso_logo_clic(
     clics: u8,
     previo: Option<std::time::Instant>,
@@ -9309,12 +9226,6 @@ mod ui {
         logo_clics: u8,
         /// Momento del último clic que contó para abrir el panel.
         logo_ultimo: Option<std::time::Instant>,
-        /// Easter egg: clics acumulados, siguiente pista, ultima mostrada y su
-        /// texto, que se queda a la vista mientras el panel este abierto.
-        egg_clics: u32,
-        egg_pista: usize,
-        egg_ultima: Option<usize>,
-        egg_hint: Option<&'static str>,
         show_new: bool,
         skins: SkinStore,
         skin_add: Option<SkinAddDraft>,
@@ -9411,7 +9322,6 @@ mod ui {
             let status = det.summary(&t);
             let path = det.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
             let which = std::env::var("RUSTIUM_PANEL").unwrap_or_default();
-            let (egg_clics, egg_pista, egg_ultima) = cargar_egg();
             let red_modo_inicial = red_modo_valido(&opts.red_modo);
             let red_ip_inicial = limpiar_valor_config(&opts.red_ip);
             let red_puerto_inicial = limpiar_valor_config(&opts.red_puerto);
@@ -9641,10 +9551,6 @@ mod ui {
                 ip_local: ip_local(),
                 logo_clics: 0,
                 logo_ultimo: None,
-                egg_clics,
-                egg_pista,
-                egg_ultima,
-                egg_hint: egg_ultima.map(|i| PISTAS_EVENTO[i]),
                 show_new: matches!(std::env::var("RUSTIUM_PANTALLA").as_deref(), Ok("alta")),
                 skins,
                 skin_add: None,
@@ -10672,7 +10578,7 @@ mod ui {
 
         /// Panel oculto de multijugador. No tiene entrada en el rail: se abre
         /// con cinco clics en el logo, o con `RUSTIUM_PANEL=multi` para las
-        /// capturas. El boton `?????` de la esquina es el easter egg.
+        /// capturas.
         fn multi_panel(&mut self, ctx: &egui::Context) {
             if !self.show_multi {
                 return;
@@ -10701,67 +10607,6 @@ mod ui {
                         RichText::new("No hay servidores disponibles en esta versión.")
                             .size(11.0)
                             .color(MUTED),
-                    );
-                    if let Some(pista) = self.egg_hint {
-                        ui.add_space(10.0);
-                        egui::Frame::NONE
-                            .fill(acento_a(28))
-                            .stroke(egui::Stroke::new(
-                                1.0_f32,
-                                acento_a(90),
-                            ))
-                            .corner_radius(10)
-                            .inner_margin(egui::Margin::symmetric(14, 12))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.vertical_centered(|ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(pista)
-                                                .size(13.5)
-                                                .color(AMBER)
-                                                .italics(),
-                                        )
-                                        .wrap()
-                                        .halign(egui::Align::Center),
-                                    );
-                                });
-                            });
-                    }
-                    ui.add_space(18.0);
-                    // El boton raro: texto menudo y apagado, sin marco. No
-                    // parece un boton, y no lo es hasta que se pulsa 255 veces.
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::BOTTOM),
-                        |ui| {
-                            // Hitbox algo mayor que el texto para que el clic
-                            // no dependa de acertar una letra de 8 puntos.
-                            let (rect, r) = ui.allocate_exact_size(
-                                egui::vec2(48.0, 14.0),
-                                egui::Sense::click(),
-                            );
-                            ui.painter().text(
-                                rect.right_center(),
-                                egui::Align2::RIGHT_CENTER,
-                                "?????",
-                                egui::FontId::proportional(8.5),
-                                Color32::from_rgb(126, 112, 126),
-                            );
-                            if r.clicked() {
-                                let (clics, pista, ultima, nueva) = egg_clic(
-                                    self.egg_clics,
-                                    self.egg_pista,
-                                    self.egg_ultima,
-                                );
-                                self.egg_clics = clics;
-                                self.egg_pista = pista;
-                                self.egg_ultima = ultima;
-                                if let Some(nueva) = nueva {
-                                    self.egg_hint = Some(nueva);
-                                }
-                                guardar_egg(self.egg_clics, self.egg_pista, self.egg_ultima);
-                            }
-                        },
                     );
                 });
             if !abierto {
@@ -12302,68 +12147,42 @@ mod ui {
                         }
                     }
 
-                    // Píldora AVISO PRO con halo y estrellas laterales.
+                    // Chip sobrio con la etiqueta del evento.
                     let pill_k = ease((t - 1.72) / 0.34);
                     if pill_k > 0.0 {
                         let y_pill = ey + radio * 3.00;
-                        let pop = 0.88 + 0.12 * ease_back((t - 1.72) / 0.42);
-                        let ancho_p = (radio * 2.55).max(150.0) * pop;
-                        let alto_p = (sub_pts * 1.95).max(24.0) * pop;
+                        let pop = 0.92 + 0.08 * ease_back((t - 1.72) / 0.42);
+                        let etiqueta = EVENTO_ETIQUETA.to_uppercase();
+                        let f_pill = egui::FontId::new(
+                            (sub_pts * 0.56).clamp(9.0, 12.5),
+                            egui::FontFamily::Proportional,
+                        );
+                        let pa = pill_k * o;
+                        let txt_a = con_alfa(Color32::from_rgb(255, 226, 160), 230.0 * pa);
+                        let gal = p.layout_no_wrap(etiqueta.clone(), f_pill.clone(), txt_a);
+                        let tw = gal.size().x;
+                        let ancho_p = (tw + 34.0).max(132.0) * pop;
+                        let alto_p = (sub_pts * 1.78).max(22.0) * pop;
                         let centro_p = egui::pos2(cx, y_pill);
                         let rect_p = egui::Rect::from_center_size(
                             centro_p,
                             egui::vec2(ancho_p, alto_p),
                         );
-                        let pa = pill_k * o;
-                        halo_radial(
-                            p,
-                            centro_p,
-                            ancho_p * 0.62,
-                            Color32::from_rgb(255, 190, 64),
-                            26.0 * pa,
-                        );
                         p.rect(
                             rect_p,
                             egui::CornerRadius::same((alto_p * 0.5).clamp(0.0, 255.0) as u8),
-                            con_alfa(Color32::from_rgba_unmultiplied(54, 39, 14, 235), 255.0 * pa),
+                            con_alfa(Color32::from_rgba_unmultiplied(30, 24, 14, 190), 255.0 * pa),
                             egui::Stroke::new(
-                                1.2_f32,
-                                con_alfa(Color32::from_rgb(255, 208, 100), 235.0 * pa),
+                                1.0_f32,
+                                con_alfa(Color32::from_rgb(255, 204, 110), 170.0 * pa),
                             ),
                             egui::StrokeKind::Inside,
                         );
-                        let txt_a = con_alfa(Color32::from_rgb(255, 232, 170), 255.0 * pa);
-                        let f_pill = egui::FontId::new(
-                            (sub_pts * 0.62).clamp(9.5, 14.0),
-                            egui::FontFamily::Proportional,
-                        );
-                        p.text(
-                            centro_p,
-                            egui::Align2::CENTER_CENTER,
-                            "AVISO PRO",
-                            f_pill.clone(),
+                        p.galley(
+                            centro_p - egui::vec2(tw, gal.size().y) * 0.5,
+                            gal,
                             txt_a,
                         );
-                        let tw = p
-                            .layout_no_wrap("AVISO PRO".to_string(), f_pill.clone(), txt_a)
-                            .size()
-                            .x;
-                        let r = alto_p * 0.16;
-                        let ds =
-                            con_alfa(Color32::from_rgb(255, 214, 126), 220.0 * pa);
-                        for s in [-1.0f32, 1.0] {
-                            let xr = centro_p.x + s * (tw * 0.5 + alto_p * 0.55);
-                            p.add(egui::Shape::convex_polygon(
-                                vec![
-                                    egui::pos2(xr, centro_p.y - r),
-                                    egui::pos2(xr + r, centro_p.y),
-                                    egui::pos2(xr, centro_p.y + r),
-                                    egui::pos2(xr - r, centro_p.y),
-                                ],
-                                ds,
-                                egui::Stroke::NONE,
-                            ));
-                        }
                     }
 
                     // Pista discreta para saltar la intro.
@@ -16397,21 +16216,6 @@ mod tests {
     }
 
     #[test]
-    fn el_easter_egg_cuenta_hasta_255_y_cambia_de_pista() {
-        // 254 clics solo suman: la pista sale en el 255 y el contador vuelve a 0.
-        let (c, p, u, h) = egg_clic(10, 1, Some(0));
-        assert_eq!((c, p, u, h), (11, 1, Some(0), None));
-        let (c, p, u, h) = egg_clic(254, 0, None);
-        assert_eq!((c, p, u), (0, 1, Some(0)));
-        assert_eq!(h, Some(PISTAS_EVENTO[0]));
-        // Al acabar la lista vuelve a la primera.
-        let (c, p, u, h) = egg_clic(254, PISTAS_EVENTO.len() - 1, Some(3));
-        assert_eq!((c, p), (0, 0));
-        assert_eq!(u, Some(PISTAS_EVENTO.len() - 1));
-        assert_eq!(h, Some(PISTAS_EVENTO[PISTAS_EVENTO.len() - 1]));
-    }
-
-    #[test]
     fn el_acceso_al_panel_pide_un_clic_por_segundo() {
         let t0 = std::time::Instant::now();
         let (c, p) = acceso_logo_clic(0, None, t0);
@@ -16427,24 +16231,6 @@ mod tests {
         // Una pausa larga vuelve a empezar.
         let (c4, _) = acceso_logo_clic(c3, p3, t0 + std::time::Duration::from_secs(4));
         assert_eq!(c4, 1);
-    }
-
-    #[test]
-    fn el_easter_egg_se_guarda_sin_perder_otras_claves() {
-        let previo = "lang=es\ngame=0.30-s\nnombre=Dani\n";
-        let texto = egg_a_texto(previo, 17, 2, Some(1));
-        assert!(texto.contains("lang=es\n"));
-        assert!(texto.contains("nombre=Dani\n"));
-        assert_eq!(texto.matches("egg_clics=").count(), 1);
-        assert_eq!(texto.matches("egg_pista=").count(), 1);
-        assert_eq!(parse_egg(&texto), (17, 2, Some(1)));
-        // Sin las claves, empieza de cero y sin pista.
-        assert_eq!(parse_egg("lang=en\n"), (0, 0, None));
-        // Al guardar sin pista se borra la ultima, pero no las otras claves.
-        let sin = egg_a_texto(&texto, 3, 0, None);
-        assert!(!sin.contains("egg_ultima="));
-        assert!(sin.contains("lang=es\n"));
-        assert_eq!(parse_egg(&sin), (3, 0, None));
     }
 
     #[test]
