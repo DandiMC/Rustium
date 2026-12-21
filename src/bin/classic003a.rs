@@ -5,6 +5,10 @@
 // velo blanco del bloque elegido y el cambio a 640x480; aqui no esta nada de
 // eso. Corre a 1024x768, el izquierdo coloca, el derecho rompe y Escape cierra.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

@@ -3,6 +3,10 @@
 // raton y que es la ultima version sin numero de version en pantalla; el resto
 // de cambios es desconocido. Sigue sin HUD, como las anteriores.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

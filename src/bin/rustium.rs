@@ -26,6 +26,10 @@
 #[path = "../crash.rs"]
 mod crash;
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 use flate2::read::GzDecoder;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -3549,6 +3553,28 @@ fn config_path() -> Option<PathBuf> {
     Some(data_dir()?.join("config.txt"))
 }
 
+/// Lee una clave `clave=valor` de config.txt.
+fn config_valor(clave: &str) -> Option<String> {
+    let txt = std::fs::read_to_string(config_path()?).ok()?;
+    let pref = format!("{clave}=");
+    txt.lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix(&pref).map(|v| v.trim().to_string()))
+}
+
+/// Guarda una clave en config.txt sin tocar las demas.
+fn guardar_clave_config(clave: &str, valor: &str) {
+    let Some(p) = config_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let previo = std::fs::read_to_string(&p).unwrap_or_default();
+    let mut lineas: Vec<String> = previo.lines().map(str::to_string).collect();
+    lineas.retain(|l| l.trim_start().split('=').next().unwrap_or("") != clave);
+    lineas.push(format!("{clave}={valor}"));
+    escribir_atomico(&p, &(lineas.join("\n") + "\n"));
+}
+
 /// Cinco clics en el logo abren el panel, pero solo a un ritmo de uno por
 /// segundo. Los clics demasiado rápidos no cuentan; una pausa de más de 1,5 s
 /// reinicia la cuenta.
@@ -5960,6 +5986,10 @@ fn version_file_ids(game: GameVersion) -> Vec<&'static str> {
 /// loose terrain.png). The rail uses it for the ready/replacement dot without
 /// decoding the jar every frame; `Window::new` fills the cache once.
 fn version_textures(base: &Path, game: GameVersion) -> bool {
+    // Un jar importado y activo ya da las texturas originales de esta build.
+    if importar::disponible(game.id()) {
+        return true;
+    }
     // rd-131655 no tuvo jar: sus texturas son las mismas de RubyDung que
     // trae rd-132211, asi que hereda su deteccion. 0.0.9a y 0.0.10a no se
     // conservan: sus texturas son las de c0.0.11a.
@@ -7278,6 +7308,122 @@ mod ui {
         Failed(String),
     }
 
+    enum JarMsg {
+        Hecho(usize, Result<importar::Informe, String>),
+    }
+
+    #[derive(Clone, Copy)]
+    enum JarAccion {
+        Descargar,
+        Abrir,
+        Quitar,
+    }
+
+    #[derive(Clone, Copy)]
+    struct ImportarTexts {
+        title: &'static str,
+        intro: &'static str,
+        usar: &'static str,
+        on: &'static str,
+        off: &'static str,
+        descargar: &'static str,
+        abrir: &'static str,
+        abrir_titulo: &'static str,
+        quitar: &'static str,
+        instalado: &'static str,
+        no_instalado: &'static str,
+        descargando: &'static str,
+        eula_title: &'static str,
+        eula_body: &'static str,
+        continuar: &'static str,
+        no_mostrar: &'static str,
+        cancelar: &'static str,
+        usando: &'static str,
+        incluye: &'static str,
+        era_pre: &'static str,
+        era_classic: &'static str,
+        era_indev: &'static str,
+        eula_guardado: &'static str,
+    }
+
+    fn importar_texts(l: Lang) -> ImportarTexts {
+        if matches!(l, Lang::Es) {
+            ImportarTexts {
+                title: "Importar JAR",
+                intro: "Descarga el jar original de una versión o abre uno que ya tengas. Las versiones con las mismas texturas comparten un solo jar.",
+                usar: "Usar texturas y sonidos importados",
+                on: "Encendido: el juego usa lo importado cuando existe.",
+                off: "Apagado: el juego usa las texturas y sonidos de Rustium.",
+                descargar: "Descargar",
+                abrir: "Abrir fichero JAR",
+                abrir_titulo: "Elige el jar original",
+                quitar: "Quitar",
+                instalado: "Instalado",
+                no_instalado: "No importado",
+                descargando: "Descargando…",
+                eula_title: "Aviso del EULA",
+                eula_body: "Los jars originales son contenido de Mojang y Microsoft. Al descargar uno desde el archivo público de Omniarchive aceptas la licencia de Minecraft y confirmas que tienes derecho a usarlo en tu equipo. Rustium no incluye ni redistribuye esos archivos: solo los guarda en tu carpeta de datos para leer sus texturas y sonidos.",
+                continuar: "Continuar",
+                no_mostrar: "No mostrar más",
+                cancelar: "Cancelar",
+                usando: "Jar importado:",
+                incluye: "Incluye:",
+                era_pre: "Preclásicas",
+                era_classic: "Classic",
+                era_indev: "Indev (0.28–0.30)",
+                eula_guardado: "Aviso del EULA desactivado.",
+            }
+        } else {
+            ImportarTexts {
+                title: "Import JAR",
+                intro: "Download the original jar of a version or open one you already have. Versions with the same textures share one jar.",
+                usar: "Use imported textures and sounds",
+                on: "On: the game uses the imported files when they exist.",
+                off: "Off: the game uses Rustium's own textures and sounds.",
+                descargar: "Download",
+                abrir: "Open JAR file",
+                abrir_titulo: "Choose the original jar",
+                quitar: "Remove",
+                instalado: "Installed",
+                no_instalado: "Not imported",
+                descargando: "Downloading…",
+                eula_title: "EULA notice",
+                eula_body: "Original jars are Mojang and Microsoft content. By downloading one from the public Omniarchive archive you accept the Minecraft licence and confirm you may use it on your computer. Rustium does not include or redistribute those files: it only stores them in your data folder to read their textures and sounds.",
+                continuar: "Continue",
+                no_mostrar: "Do not show again",
+                cancelar: "Cancel",
+                usando: "Imported jar:",
+                incluye: "Includes:",
+                era_pre: "Pre-classic",
+                era_classic: "Classic",
+                era_indev: "Indev (0.28–0.30)",
+                eula_guardado: "EULA notice turned off.",
+            }
+        }
+    }
+
+    /// Interruptor dibujado a mano, con el mismo vidrio y magenta del launcher.
+    fn jar_switch(ui: &mut egui::Ui, on: bool) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(48.0, 26.0), egui::Sense::click());
+        let t = ui.ctx().animate_bool_with_time(resp.id.with("sw"), on, 0.13);
+        let p = ui.painter();
+        let track_off = Color32::from_rgb(52, 44, 58);
+        let track_on = acento();
+        let track = mix(track_off, track_on, t);
+        p.rect_filled(rect, 13.0, track);
+        p.rect(
+            rect,
+            13.0,
+            Color32::TRANSPARENT,
+            egui::Stroke::new(1.0_f32, EDGE),
+            egui::StrokeKind::Inside,
+        );
+        let cx = egui::lerp((rect.left() + 13.0)..=(rect.right() - 13.0), t);
+        let knob = if on { Color32::WHITE } else { Color32::from_rgb(200, 188, 202) };
+        p.circle_filled(egui::pos2(cx, rect.center().y), 9.0, knob);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
     /// A benchmark run of the port: the game walks through four camera angles
     /// and prints one `BENCH step=… fps=…` line per angle.
     struct BenchRun {
@@ -7519,15 +7665,61 @@ mod ui {
         data_dir().map(|d| d.join("perfil.png"))
     }
 
-    /// PNG a ColorImage para el avatar, encogido a 512 px como mucho: una foto
-    /// de movil ocupa megas y el avatar solo mide 84 px.
+    /// PNG a ColorImage para el avatar: recorta al cuadrado central (la foto
+    /// no se deforma aunque sea rectangular), encoge a 256 px y hornea las
+    /// esquinas redondeadas en el alfa. El avatar se dibuja igual en la
+    /// cabecera, en el selector y en el dialogo, con el mismo radio que la
+    /// inicial.
     fn leer_foto(bytes: &[u8]) -> Option<egui::ColorImage> {
         let img = png_color_image(bytes)?;
-        if img.size[0] > 512 || img.size[1] > 512 {
-            Some(shrink_image(&img, 512, 512))
-        } else {
-            Some(img)
+        let [w, h] = img.size;
+        if w == 0 || h == 0 {
+            return None;
         }
+        let lado = w.min(h);
+        let (x0, y0) = ((w - lado) / 2, (h - lado) / 2);
+        let mut recorte = egui::ColorImage::new(
+            [lado, lado],
+            vec![Color32::TRANSPARENT; lado * lado],
+        );
+        for y in 0..lado {
+            for x in 0..lado {
+                recorte.pixels[y * lado + x] = img.pixels[(y + y0) * w + (x + x0)];
+            }
+        }
+        let mut small = if lado > 256 {
+            shrink_image(&recorte, 256, 256)
+        } else {
+            recorte
+        };
+        // Radio de esquina = 22 % del lado, igual que `paint_avatar`. El borde
+        // se suaviza con la distancia al rectangulo redondeado.
+        let [sw, sh] = small.size;
+        let (wf, hf) = (sw as f32, sh as f32);
+        let radio = wf.min(hf) * 0.22;
+        for y in 0..sh {
+            for x in 0..sw {
+                let dx = (x as f32 + 0.5 - wf * 0.5).abs() - (wf * 0.5 - radio);
+                let dy = (y as f32 + 0.5 - hf * 0.5).abs() - (hf * 0.5 - radio);
+                let sd = if dx > 0.0 && dy > 0.0 {
+                    (dx * dx + dy * dy).sqrt()
+                } else {
+                    dx.max(dy)
+                } - radio;
+                let cov = (0.5 - sd).clamp(0.0, 1.0);
+                if cov < 1.0 {
+                    let p = small.pixels[y * sw + x];
+                    let f = |c: u8| (c as f32 * cov).round() as u8;
+                    small.pixels[y * sw + x] = Color32::from_rgba_premultiplied(
+                        f(p.r()),
+                        f(p.g()),
+                        f(p.b()),
+                        f(p.a()),
+                    );
+                }
+            }
+        }
+        Some(small)
     }
 
     fn cargar_foto_perfil(ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -7649,10 +7841,11 @@ mod ui {
         }
     }
 
-    /// Window and taskbar icon for the selected build, decoded from the PNG
-    /// the repo already ships, so the launcher carries no baked raw copy.
-    fn app_icon(game: GameVersion) -> egui::IconData {
-        let bytes: &[u8] = icono_png_build(game);
+    /// Window and taskbar icon of the launcher: always its own logo, never
+    /// the icon of the selected build. The build icon belongs to the game
+    /// window (`render::icono_version`).
+    fn app_icon() -> egui::IconData {
+        let bytes: &[u8] = include_bytes!("../../assets/logo_256.png");
         if let Some(img) = png_color_image(bytes) {
             let mut rgba = Vec::with_capacity(img.pixels.len() * 4);
             for p in &img.pixels {
@@ -7665,18 +7858,6 @@ mod ui {
             };
         }
         egui::IconData { rgba: vec![255, 255, 255, 255], width: 1, height: 1 }
-    }
-
-    /// The build shown by the window before `Window::new` runs: same saved
-    /// instance selection as the constructor, so the first taskbar icon is
-    /// already the right one.
-    fn juego_inicial(opts: &Options) -> GameVersion {
-        let instances = load_instances();
-        let saved = saved_instance().or_else(|| saved_game().map(|g| g.id().to_string()));
-        let sel = saved
-            .and_then(|id| instances.iter().position(|i| i.id == id))
-            .unwrap_or(0);
-        instances.get(sel).map(|i| i.game).unwrap_or(opts.game)
     }
 
     fn load_fonts(ctx: &egui::Context) {
@@ -7963,6 +8144,35 @@ mod ui {
         visuals.window_fill = Color32::from_rgb(18, 17, 20);
     }
 
+    /// Boton suave en acento (fondo magenta translucido y borde que se
+    /// enciende): para la accion principal de una seccion sin competir con el
+    /// guardado.
+    fn soft_button(ui: &mut egui::Ui, text: &str, width: f32, height: f32) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+        let h = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
+        let down = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("down"), resp.is_pointer_button_down_on(), 0.06);
+        let p = ui.painter();
+        p.rect(
+            rect,
+            10.0,
+            mix(
+                mix(acento_a(26), acento_a(44), h),
+                acento_a(70),
+                down,
+            ),
+            egui::Stroke::new(1.0_f32, mix(acento_a(110), acento(), h)),
+            egui::StrokeKind::Inside,
+        );
+        let color = mix(TEXT, Color32::WHITE, h);
+        let galley = p.layout_no_wrap(text.to_owned(), display(14.0), color);
+        p.galley(rect.center() - galley.size() * 0.5, galley, color);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
     fn plain_button(ui: &mut egui::Ui, text: &str, width: f32, enabled: bool) -> egui::Response {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click());
         let hovered = enabled && resp.hovered();
@@ -8079,19 +8289,36 @@ mod ui {
         name: Option<&str>,
         foto: Option<&egui::TextureHandle>,
         size: f32,
-    ) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    ) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+        let h = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
         // Un halo magenta detras del avatar; la seccion del perfil gana cuerpo
-        // sin cambiar el resto de la ventana.
+        // sin cambiar el resto de la ventana. Al pasar el raton se enciende,
+        // porque el avatar tambien abre el selector de foto.
         let halo = rect.expand(6.0);
         ui.painter().rect(
             halo,
             (halo.width() * 0.26).round(),
-            acento_a(26),
-            egui::Stroke::new(1.0_f32, acento_a(70)),
+            mix(acento_a(24), acento_a(44), h),
+            egui::Stroke::new(1.0_f32, mix(acento_a(70), acento_a(170), h)),
             egui::StrokeKind::Inside,
         );
         paint_avatar(ui.painter(), rect, name, foto);
+        // Chapa de camara en la esquina: deja claro que la foto se cambia
+        // desde ahi.
+        let r = (size * 0.16).clamp(11.0, 16.0);
+        let c = egui::pos2(rect.right() - r * 0.45, rect.bottom() - r * 0.45);
+        let p = ui.painter();
+        p.circle_filled(c, r + 1.5, Color32::from_rgb(18, 17, 20));
+        p.circle_filled(c, r, mix(acento(), acento_hover(), h));
+        let ink = Color32::from_rgb(24, 10, 18);
+        let s = r * 0.42;
+        let g = egui::Stroke::new((r * 0.17).max(1.4), ink);
+        p.line_segment([c + egui::vec2(-s, 0.0), c + egui::vec2(s, 0.0)], g);
+        p.line_segment([c + egui::vec2(0.0, -s), c + egui::vec2(0.0, s)], g);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
     /// El glyph de una pestana del rail. Se dibuja con trazo, sin fuente de
@@ -8410,25 +8637,36 @@ mod ui {
         unnamed: &str,
     ) -> egui::Response {
         let shown = name.unwrap_or(unnamed).to_string();
-        let font = egui::FontId::new(12.5, egui::FontFamily::Proportional);
+        let font = egui::FontId::new(13.0, egui::FontFamily::Proportional);
         let galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), TEXT);
         let tw = galley.size().x.min(150.0);
         let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(52.0 + tw, 40.0), egui::Sense::click());
+            ui.allocate_exact_size(egui::vec2(62.0 + tw, 40.0), egui::Sense::click());
         let h = ui
             .ctx()
             .animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
         let p = ui.painter();
+        // Pastilla oscura con borde que se enciende en magenta al pasar por
+        // encima; el mismo lenguaje que las tarjetas del resto del launcher.
         p.rect(
             rect,
-            9,
-            mix(Color32::TRANSPARENT, GLASS, h),
-            egui::Stroke::new(1.0_f32, mix(Color32::TRANSPARENT, EDGE, h)),
+            12,
+            mix(GLASS, GLASS_HI, h),
+            egui::Stroke::new(1.0_f32, mix(EDGE, acento_a(150), h)),
             egui::StrokeKind::Inside,
         );
+        if h > 0.0 {
+            p.rect(
+                egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height() - 16.0)).translate(egui::vec2(0.0, 8.0)),
+                1.5,
+                acento_a((200.0 * h) as u8),
+                egui::Stroke::NONE,
+                egui::StrokeKind::Inside,
+            );
+        }
         let av = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + 6.0, rect.center().y - 13.0),
-            egui::vec2(26.0, 26.0),
+            egui::pos2(rect.left() + 8.0, rect.center().y - 14.0),
+            egui::vec2(28.0, 28.0),
         );
         paint_avatar(p, av, name, foto);
         let mut label = shown;
@@ -8436,21 +8674,22 @@ mod ui {
             label = label.chars().take(16).collect::<String>() + "…";
         }
         p.text(
-            egui::pos2(av.right() + 8.0, rect.center().y),
+            egui::pos2(av.right() + 9.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             &label,
             font,
             if name.is_some() { TEXT } else { SOFT },
         );
-        let cx = rect.right() - 13.0;
-        let cy = rect.center().y;
-        let ink = egui::Stroke::new(1.6_f32, MUTED);
+        // Flecha dentro de una moneda suave, como el boton de cuenta.
+        let cc = egui::pos2(rect.right() - 16.0, rect.center().y);
+        p.circle_filled(cc, 10.0, mix(GLASS_HI, acento_a(70), h));
+        let ink = egui::Stroke::new(1.7_f32, mix(MUTED, acento(), h));
         p.line_segment(
-            [egui::pos2(cx - 4.5, cy - 2.0), egui::pos2(cx, cy + 2.0)],
+            [egui::pos2(cc.x - 3.8, cc.y - 1.8), egui::pos2(cc.x, cc.y + 2.0)],
             ink,
         );
         p.line_segment(
-            [egui::pos2(cx, cy + 2.0), egui::pos2(cx + 4.5, cy - 2.0)],
+            [egui::pos2(cc.x, cc.y + 2.0), egui::pos2(cc.x + 3.8, cc.y - 1.8)],
             ink,
         );
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -8504,38 +8743,76 @@ mod ui {
         version: &str,
         open: bool,
         es_evento: bool,
+        game: GameVersion,
     ) -> egui::Response {
-        const W: f32 = 300.0;
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(W, 46.0), egui::Sense::click());
+        const W: f32 = 320.0;
+        const H: f32 = 52.0;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(W, H), egui::Sense::click());
         let h = ui
             .ctx()
             .animate_bool_with_time(resp.id.with("hover"), resp.hovered() || open, 0.12);
         let p = ui.painter();
         p.rect(
             rect,
-            10,
+            13,
             mix(GLASS, GLASS_HI, h),
             egui::Stroke::new(
                 1.0_f32,
                 if open {
                     acento()
                 } else {
-                    mix(
-                        EDGE,
-                        acento_a(110),
-                        h,
-                    )
+                    mix(EDGE, acento_a(130), h)
                 },
             ),
             egui::StrokeKind::Inside,
         );
+        // Filo magenta a la izquierda cuando la lista esta abierta: marca el
+        // selector activo sin recargar la caja.
+        if open || h > 0.0 {
+            let a = if open { 255.0 } else { 190.0 * h };
+            p.rect(
+                egui::Rect::from_min_size(
+                    rect.min + egui::vec2(0.0, 10.0),
+                    egui::vec2(3.0, rect.height() - 20.0),
+                ),
+                1.5,
+                acento_a(a as u8),
+                egui::Stroke::NONE,
+                egui::StrokeKind::Inside,
+            );
+        }
+        // El avatar es de la instancia, no del usuario: el icono por defecto de
+        // su version. La foto de perfil vive en la cabecera y en su dialogo.
+        let av = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 12.0, rect.center().y - 17.0),
+            egui::vec2(34.0, 34.0),
+        );
+        let ppp = ui.ctx().pixels_per_point().max(0.5);
+        let av_px = (av.width() * ppp).round().max(8.0) as usize;
+        if let Some(tex) = version_icon_tex(ui.ctx(), game, av_px) {
+            let side = av_px as f32 / ppp;
+            let dst = egui::Rect::from_min_size(
+                egui::pos2(
+                    ((av.center().x - side * 0.5) * ppp).round() / ppp,
+                    ((av.center().y - side * 0.5) * ppp).round() / ppp,
+                ),
+                egui::vec2(side, side),
+            );
+            ui.painter().image(
+                tex.id(),
+                dst,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
         let name_font = egui::FontId::new(13.5, egui::FontFamily::Proportional);
-        // La flecha vive en los ultimos 30 px: el nombre se corta antes de
+        // La flecha vive en los ultimos 36 px: el nombre se corta antes de
         // llegar a ella, para que nunca se solapen.
-        let room = W - 14.0 - 34.0;
+        let room = W - 12.0 - 34.0 - 10.0 - 40.0;
+        let x_txt = av.right() + 10.0;
         let shown = recorta(p, name, &name_font, room);
         p.text(
-            egui::pos2(rect.left() + 14.0, rect.center().y - 7.0),
+            egui::pos2(x_txt, rect.center().y - 7.5),
             egui::Align2::LEFT_CENTER,
             &shown,
             name_font,
@@ -8543,21 +8820,21 @@ mod ui {
         );
         let ver_font = egui::FontId::new(10.5, egui::FontFamily::Proportional);
         p.text(
-            egui::pos2(rect.left() + 14.0, rect.center().y + 9.0),
+            egui::pos2(x_txt, rect.center().y + 9.5),
             egui::Align2::LEFT_CENTER,
             recorta(p, version, &ver_font, room),
             ver_font,
-            if modo_evento() || es_evento { ORO } else { MUTED },
+            if modo_evento() || es_evento { ORO } else { SOFT },
         );
-        let cx = rect.right() - 16.0;
-        let cy = rect.center().y;
-        let ink = egui::Stroke::new(1.7_f32, if open { acento() } else { MUTED });
+        let c = egui::pos2(rect.right() - 20.0, rect.center().y);
+        p.circle_filled(c, 12.0, mix(GLASS_HI, acento_a(64), h));
+        let ink = egui::Stroke::new(1.8_f32, if open { acento() } else { mix(MUTED, acento(), h) });
         p.line_segment(
-            [egui::pos2(cx - 5.0, cy - 2.5), egui::pos2(cx, cy + 2.0)],
+            [egui::pos2(c.x - 5.0, c.y - 2.5), egui::pos2(c.x, c.y + 2.0)],
             ink,
         );
         p.line_segment(
-            [egui::pos2(cx, cy + 2.0), egui::pos2(cx + 5.0, cy - 2.5)],
+            [egui::pos2(c.x, c.y + 2.0), egui::pos2(c.x + 5.0, c.y - 2.5)],
             ink,
         );
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -8838,12 +9115,11 @@ mod ui {
             let (x, y) = v.split_once(',')?;
             Some([x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?])
         });
-        let juego_icono = juego_inicial(&opts);
         let mut viewport = egui::ViewportBuilder::default()
             .with_title(format!("{NAME} {}", env!("CARGO_PKG_VERSION")))
             .with_inner_size(tam.unwrap_or([1120.0, 680.0]))
             .with_min_inner_size([1000.0, 600.0])
-            .with_icon(app_icon(juego_icono))
+            .with_icon(app_icon())
             // Shown once the first frame is drawn, so the light background
             // Windows paints on a fresh window never flashes at the user.
             .with_visible(false);
@@ -9247,8 +9523,6 @@ mod ui {
         /// picking one in the rail feels like a change of scene.
         hero_fade: f32,
         hero_key: String,
-        /// Build whose PNG is on the window icon right now.
-        icono_game: GameVersion,
         shown_tab: Tab,
         /// Kept while the panel fades out, so it does not vanish mid-animation.
         panel_text: &'static str,
@@ -9312,6 +9586,19 @@ mod ui {
         evento_salto_hecho: bool,
         /// Momento de volver a Inicio despues de ensenar la pestana de servidores.
         evento_vuelta: Option<std::time::Instant>,
+        /// Pagina de importar jars originales (texturas y sonidos).
+        show_importar: bool,
+        /// Interruptor general de lo importado.
+        jar_activo: bool,
+        /// El aviso del EULA ya no se muestra.
+        jar_eula: bool,
+        /// Descarga en curso y grupo al que pertenece.
+        jar_dl: Option<Receiver<JarMsg>>,
+        jar_dl_grupo: Option<usize>,
+        /// Ultimo resultado de importar o quitar, y si es un error.
+        jar_msg: Option<(String, bool)>,
+        /// Grupo cuya descarga espera a que el jugador acepte el aviso.
+        jar_eula_pendiente: Option<usize>,
     }
 
     impl Window {
@@ -9419,6 +9706,26 @@ mod ui {
                 let _ = rtx.send(fetch_releases());
             });
 
+            // Arnes: importar un jar sin abrir el selector nativo.
+            // Formato: RUSTIUM_IMPORTAR_GRUPO=<id> y RUSTIUM_IMPORTAR_JAR=<ruta>.
+            let mut jar_arnes_err: Option<String> = None;
+            if let (Ok(g), Ok(r)) = (
+                std::env::var("RUSTIUM_IMPORTAR_GRUPO"),
+                std::env::var("RUSTIUM_IMPORTAR_JAR"),
+            ) {
+                match importar::importar_archivo(g.trim(), Path::new(r.trim())) {
+                    Ok(info) => println!(
+                        "JAR importado grupo={} imagenes={} sonidos={}",
+                        g.trim(),
+                        info.imagenes,
+                        info.sonidos
+                    ),
+                    Err(e) => {
+                        println!("JAR error grupo={} {e}", g.trim());
+                        jar_arnes_err = Some(e);
+                    }
+                }
+            }
             let version_ready = GameVersion::ALL
                 .iter()
                 .map(|v| version_textures(&opts.dir_minecraft, *v))
@@ -9426,6 +9733,9 @@ mod ui {
             let t_inst = std::time::Instant::now();
             let mut instances = load_instances();
             let mut log_inicial: Vec<String> = Vec::new();
+            if let Some(e) = jar_arnes_err {
+                log_inicial.push(format!("JAR: {e}"));
+            }
             let evento_sel = if evento_on {
                 // El .rustium del evento instala la version exclusiva y deja su
                 // instancia fija en la lista, seleccionada desde el primer cuadro.
@@ -9452,7 +9762,6 @@ mod ui {
             if evento_on {
                 save_config(lang, opts.game, &instances[sel].id);
             }
-            let icono_inicial = opts.game;
             let game_dir = instance_dir(&instances[sel]);
             let worlds = instances
                 .iter()
@@ -9564,7 +9873,6 @@ mod ui {
                 fade: 0.0,
                 hero_fade: 0.0,
                 hero_key: String::new(),
-                icono_game: icono_inicial,
                 shown_tab: Tab::Home,
                 panel_text: "",
                 t0: std::time::Instant::now(),
@@ -9626,6 +9934,16 @@ mod ui {
                 evento_inicio: evento_on.then(std::time::Instant::now),
                 evento_salto_hecho: false,
                 evento_vuelta: None,
+                show_importar: matches!(
+                    std::env::var("RUSTIUM_PANTALLA").as_deref(),
+                    Ok("importar")
+                ),
+                jar_activo: importar::activo(),
+                jar_eula: config_valor("jar_eula").as_deref() == Some("1"),
+                jar_dl: None,
+                jar_dl_grupo: None,
+                jar_msg: None,
+                jar_eula_pendiente: None,
             }
         }
 
@@ -10628,39 +10946,171 @@ mod ui {
             let pt = profile_texts(self.lang);
             let mut save = false;
             let mut close = false;
-            egui::Window::new(pt.title)
+            let mut pick_photo = false;
+            let mut clear_photo = false;
+            // Misma caja que las opciones de instancia: fondo casi negro,
+            // borde que insinua el acento y esquinas de 16.
+            egui::Window::new("##profile_window")
+                .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .frame(
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(18, 17, 20))
+                        .stroke(egui::Stroke::new(1.0_f32, acento_a(70)))
+                        .corner_radius(16)
+                        .inner_margin(egui::Margin::symmetric(26, 22)),
+                )
                 .show(ctx, |ui| {
-                    ui.set_width(540.0);
-                    // Same head as the account screen of the official launcher:
-                    // tile and name lead the window, and the field below is
-                    // plainly that name's editor. The tile follows the text so
-                    // typing already shows the name that will be saved.
+                    ui.set_width(480.0);
+                    launcher_controls(ui);
+                    // Cabecera propia: titulo a la izquierda y cerrar a la
+                    // derecha, sin la barra gris de egui.
+                    ui.horizontal(|ui| {
+                        ui.label(disp(pt.title, 24.0).color(TEXT));
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                // Aspa dibujada a mano: la fuente del launcher
+                                // no trae el glifo de cerrar y salia una caja.
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(30.0, 30.0),
+                                    egui::Sense::click(),
+                                );
+                                let h = ui.ctx().animate_bool_with_time(
+                                    resp.id.with("hover"),
+                                    resp.hovered(),
+                                    0.12,
+                                );
+                                let p = ui.painter();
+                                p.rect(
+                                    rect,
+                                    9,
+                                    mix(GLASS, acento_a(40), h),
+                                    egui::Stroke::new(1.0_f32, mix(EDGE, acento_a(140), h)),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let c = rect.center();
+                                let ink = egui::Stroke::new(1.6_f32, mix(MUTED, TEXT, h));
+                                let s = 4.2;
+                                p.line_segment(
+                                    [c + egui::vec2(-s, -s), c + egui::vec2(s, s)],
+                                    ink,
+                                );
+                                p.line_segment(
+                                    [c + egui::vec2(-s, s), c + egui::vec2(s, -s)],
+                                    ink,
+                                );
+                                if resp
+                                    .on_hover_text(pt.cancel)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    close = true;
+                                }
+                            },
+                        );
+                    });
+                    ui.add_space(14.0);
+                    // El avatar sigue al texto mientras se escribe, asi ya se
+                    // ve el nombre que se va a guardar. Al pulsarlo se abre el
+                    // selector de foto.
                     let typed = self.profile_text.trim().to_string();
                     let head = if typed.is_empty() {
                         None
                     } else {
                         Some(typed.as_str())
                     };
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = GAP_M;
-                        profile_avatar(ui, head, self.foto_perfil.as_ref(), 84.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            ui.add_space(GAP_S);
-                            match head {
-                                Some(n) => {
-                                    ui.label(disp(n, 26.0).color(TEXT).strong());
+                    let left = self
+                        .profile
+                        .as_ref()
+                        .map(|p| p.changes_left)
+                        .unwrap_or(3);
+                    egui::Frame::NONE
+                        .fill(GLASS)
+                        .stroke(egui::Stroke::new(1.0_f32, EDGE))
+                        .corner_radius(14)
+                        .inner_margin(egui::Margin::symmetric(16, 16))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 22.0;
+                                if profile_avatar(
+                                    ui,
+                                    head,
+                                    self.foto_perfil.as_ref(),
+                                    92.0,
+                                )
+                                .on_hover_text(pt.foto_choose)
+                                .clicked()
+                                {
+                                    pick_photo = true;
                                 }
-                                None => {
-                                    ui.label(disp(pt.no_name, 20.0).color(MUTED));
-                                }
-                            }
-                            ui.label(RichText::new(pt.intro).size(12.0).color(SOFT));
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    match head {
+                                        Some(n) => {
+                                            ui.label(disp(n, 30.0).color(TEXT));
+                                        }
+                                        None => {
+                                            ui.label(disp(pt.no_name, 22.0).color(MUTED));
+                                        }
+                                    }
+                                    ui.label(RichText::new(pt.intro).size(12.5).color(SOFT));
+                                    ui.add_space(6.0);
+                                    egui::Frame::NONE
+                                        .fill(acento_a(24))
+                                        .stroke(egui::Stroke::new(1.0_f32, acento_a(80)))
+                                        .corner_radius(8)
+                                        .inner_margin(egui::Margin::symmetric(9, 4))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(
+                                                    pt.changes.replace("{n}", &left.to_string()),
+                                                )
+                                                .size(10.5)
+                                                .color(SOFT),
+                                            );
+                                        });
+                                });
+                            });
                         });
+                    ui.add_space(GAP_M);
+                    // Foto de perfil: se elige desde el equipo y se guarda en
+                    // la carpeta de datos del launcher.
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(pt.foto_label).size(10.5).color(MUTED).strong());
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if self.foto_perfil.is_some() {
+                                    let quitar = egui::Button::new(
+                                        RichText::new(pt.foto_clear).size(11.5).color(SOFT),
+                                    )
+                                    .frame(false);
+                                    if ui
+                                        .add(quitar)
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        clear_photo = true;
+                                    }
+                                }
+                            },
+                        );
                     });
+                    ui.add_space(7.0);
+                    ui.horizontal(|ui| {
+                        if soft_button(ui, pt.foto_choose, 150.0, 36.0).clicked() {
+                            pick_photo = true;
+                        }
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(pt.foto_hint).size(10.0).color(MUTED));
+                    });
+                    if let Some(e) = self.foto_err.as_deref() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(e).size(10.5).color(AMBER));
+                    }
                     ui.add_space(GAP_M);
                     let (rule, _) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 1.0),
@@ -10668,24 +11118,7 @@ mod ui {
                     );
                     ui.painter().rect_filled(rule, 0.0, EDGE);
                     ui.add_space(GAP_M);
-                    let left = self
-                        .profile
-                        .as_ref()
-                        .map(|p| p.changes_left)
-                        .unwrap_or(3);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(pt.label).size(10.5).color(MUTED).strong());
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.label(
-                                    RichText::new(pt.changes.replace("{n}", &left.to_string()))
-                                        .size(10.5)
-                                        .color(MUTED),
-                                );
-                            },
-                        );
-                    });
+                    ui.label(RichText::new(pt.label).size(10.5).color(MUTED).strong());
                     ui.add_space(6.0);
                     framed_input_hint(
                         ui,
@@ -10700,58 +11133,6 @@ mod ui {
                     if let Some(e) = self.profile_err.as_deref() {
                         ui.add_space(4.0);
                         ui.label(RichText::new(e).size(11.0).color(AMBER));
-                    }
-                    ui.add_space(GAP_M);
-                    ui.label(RichText::new(pt.foto_label).size(10.5).color(MUTED).strong());
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if plain_button(ui, pt.foto_choose, 130.0, true).clicked() {
-                            if let Some(p) = elegir_skinn() {
-                                match std::fs::read(&p) {
-                                    Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 => {
-                                        match leer_foto(&bytes) {
-                                            Some(_) => match foto_perfil_path() {
-                                                Some(dst) => {
-                                                    if let Some(dir) = dst.parent() {
-                                                        let _ = std::fs::create_dir_all(dir);
-                                                    }
-                                                    match std::fs::write(&dst, &bytes) {
-                                                        Ok(_) => {
-                                                            self.foto_err = None;
-                                                            self.recargar_foto(ctx);
-                                                        }
-                                                        Err(_) => {
-                                                            self.foto_err =
-                                                                Some(pt.foto_bad.to_string())
-                                                        }
-                                                    }
-                                                }
-                                                None => {
-                                                    self.foto_err = Some(pt.foto_bad.to_string())
-                                                }
-                                            },
-                                            None => self.foto_err = Some(pt.foto_bad.to_string()),
-                                        }
-                                    }
-                                    _ => self.foto_err = Some(pt.foto_bad.to_string()),
-                                }
-                            }
-                        }
-                        if self.foto_perfil.is_some()
-                            && plain_button(ui, pt.foto_clear, 120.0, false).clicked()
-                        {
-                            if let Some(p) = foto_perfil_path() {
-                                let _ = std::fs::remove_file(p);
-                            }
-                            self.foto_perfil = None;
-                            self.foto_err = None;
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(pt.foto_hint).size(10.0).color(MUTED));
-                    if let Some(e) = self.foto_err.as_deref() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(e).size(10.5).color(AMBER));
                     }
                     ui.add_space(GAP_L);
                     ui.label(RichText::new(pt.disclaimer).size(10.0).color(MUTED));
@@ -10784,6 +11165,40 @@ mod ui {
                         },
                     );
                 });
+            if pick_photo {
+                if let Some(p) = elegir_skinn() {
+                    match std::fs::read(&p) {
+                        Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 => match leer_foto(&bytes) {
+                            Some(_) => match foto_perfil_path() {
+                                Some(dst) => {
+                                    if let Some(dir) = dst.parent() {
+                                        let _ = std::fs::create_dir_all(dir);
+                                    }
+                                    match std::fs::write(&dst, &bytes) {
+                                        Ok(_) => {
+                                            self.foto_err = None;
+                                            self.recargar_foto(ctx);
+                                        }
+                                        Err(_) => {
+                                            self.foto_err = Some(pt.foto_bad.to_string())
+                                        }
+                                    }
+                                }
+                                None => self.foto_err = Some(pt.foto_bad.to_string()),
+                            },
+                            None => self.foto_err = Some(pt.foto_bad.to_string()),
+                        },
+                        _ => self.foto_err = Some(pt.foto_bad.to_string()),
+                    }
+                }
+            }
+            if clear_photo {
+                if let Some(p) = foto_perfil_path() {
+                    let _ = std::fs::remove_file(p);
+                }
+                self.foto_perfil = None;
+                self.foto_err = None;
+            }
             if save {
                 self.save_profile();
             }
@@ -12334,6 +12749,28 @@ mod ui {
         }
 
         fn pump(&mut self) {
+            if let Some(rx) = self.jar_dl.take() {
+                match rx.try_recv() {
+                    Ok(JarMsg::Hecho(idx, res)) => {
+                        self.jar_dl_grupo = None;
+                        let nombre = importar::GRUPOS
+                            .get(idx)
+                            .map(|g| g.nombre)
+                            .unwrap_or("");
+                        match res {
+                            Ok(info) => {
+                                self.jar_msg =
+                                    Some((format!("{nombre} · {}", info.resumen()), false));
+                            }
+                            Err(e) => self.jar_msg = Some((e, true)),
+                        }
+                        self.refrescar_texturas();
+                        self.jar_activo = importar::activo();
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => self.jar_dl = Some(rx),
+                    Err(_) => self.jar_dl_grupo = None,
+                }
+            }
             if let Some(rx) = self.online_rx.take() {
                 match rx.try_recv() {
                     Ok(n) => self.online = n,
@@ -12603,18 +13040,21 @@ mod ui {
                 if top_account(ui, name.as_deref(), self.foto_perfil.as_ref(), pt.no_name).clicked() {
                     self.open_profile();
                 }
-                ui.add_space(16.0);
-                brand_mark(ui, 22.0);
-                ui.add_space(8.0);
+                ui.add_space(18.0);
+                brand_mark(ui, 26.0);
+                ui.add_space(10.0);
                 // Ruta secreta del panel oculto: cinco clics en el wordmark.
                 // Es un `Label` con sentido de clic para que egui lo trate
-                // como un widget mas y no se pierda ningun clic.
+                // como un widget mas y no se pierda ningun clic. La fuente
+                // pixel se pide en 24 px de dispositivo (multiplo de 8): los
+                // trazos caen en pixeles enteros y se leen nitidos.
                 let logo = ui.add(
                     egui::Label::new(
                         egui::RichText::new("RUSTIUM")
-                            .font(pixel(ui.ctx(), 14.0))
+                            .font(pixel(ui.ctx(), 24.0))
                             .color(Color32::from_rgb(250, 244, 250)),
                     )
+                    .selectable(false)
                     .sense(egui::Sense::click()),
                 );
                 if logo.clicked() {
@@ -12629,8 +13069,12 @@ mod ui {
                         self.show_multi = true;
                     }
                 }
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(format!("v{VERSION}")).size(9.5).color(MUTED));
+                ui.add_space(9.0);
+                ui.label(
+                    egui::RichText::new(format!("v{VERSION}"))
+                        .size(10.0)
+                        .color(MUTED),
+                );
                 if self.evento_activo()
                     || self
                         .instances
@@ -12698,6 +13142,7 @@ mod ui {
                 self.show_instances = !self.show_instances;
                 self.show_new = false;
                 self.show_instance = false;
+                self.show_importar = false;
                 self.profile_menu = false;
             }
         }
@@ -12732,12 +13177,18 @@ mod ui {
                 ui.vertical(|ui| {
                     ui.label(RichText::new(pt.title).size(9.5).color(MUTED).strong());
                     ui.add_space(3.0);
+                    let game_inst = self
+                        .instances
+                        .get(self.sel)
+                        .map(|i| i.game)
+                        .unwrap_or(self.opts.game);
                     let resp = profile_selector(
                         ui,
                         &title,
                         &version,
                         self.profile_menu,
                         es_evento_inst,
+                        game_inst,
                     );
                     selector = resp.rect;
                     if resp.clicked() {
@@ -12895,6 +13346,7 @@ mod ui {
             self.profile_menu = false;
             self.show_new = false;
             self.show_instances = false;
+            self.show_importar = false;
             self.show = None;
             if dest == Tab::Worlds {
                 self.confirm_delete = None;
@@ -12931,6 +13383,375 @@ mod ui {
 
         fn refresh_shots(&mut self) {
             self.shots = collect_all_shots(&self.instances);
+        }
+
+        /// Recalcula las texturas listas (el rail y la tarjeta de la Home)
+        /// despues de importar, quitar o cambiar el interruptor.
+        fn refrescar_texturas(&mut self) {
+            let t = texts(self.lang);
+            self.det = detect_atlas(&self.opts);
+            self.status = self.det.summary(&t);
+            self.version_ready = GameVersion::ALL
+                .iter()
+                .map(|v| version_textures(&self.opts.dir_minecraft, *v))
+                .collect();
+        }
+
+        /// Descarga el jar del grupo y lo importa, en un hilo aparte.
+        fn descargar_jar(&mut self, idx: usize) {
+            let Some(g) = importar::GRUPOS.get(idx).copied() else {
+                return;
+            };
+            let (tx, rx) = channel();
+            self.jar_dl = Some(rx);
+            self.jar_dl_grupo = Some(idx);
+            self.jar_msg = None;
+            let url = g.url();
+            let id = g.id.to_string();
+            let archivo = g.jar.to_string();
+            std::thread::spawn(move || {
+                let res = (|| -> Result<importar::Informe, String> {
+                    let resp = ureq::AgentBuilder::new()
+                        .timeout(std::time::Duration::from_secs(30))
+                        .build()
+                        .get(&url)
+                        .set("User-Agent", &format!("{NAME}/{VERSION}"))
+                        .call()
+                        .map_err(|e| format!("No se pudo descargar: {e}"))?;
+                    let mut bytes = Vec::new();
+                    resp.into_reader()
+                        .take((64 * 1024 * 1024 + 1) as u64)
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| format!("Descarga interrumpida: {e}"))?;
+                    if bytes.len() > 64 * 1024 * 1024 {
+                        return Err("El archivo descargado es demasiado grande".into());
+                    }
+                    importar::importar_bytes(&id, &bytes, &archivo)
+                })();
+                let _ = tx.send(JarMsg::Hecho(idx, res));
+            });
+        }
+
+        /// Abre un jar que el jugador ya tiene en el disco y lo importa.
+        fn abrir_jar(&mut self, idx: usize) {
+            let Some(g) = importar::GRUPOS.get(idx) else {
+                return;
+            };
+            let it = importar_texts(self.lang);
+            let Some(ruta) = rfd::FileDialog::new()
+                .add_filter("JAR", &["jar"])
+                .set_title(it.abrir_titulo)
+                .pick_file()
+            else {
+                return;
+            };
+            match importar::importar_archivo(g.id, &ruta) {
+                Ok(info) => {
+                    self.jar_msg = Some((format!("{} · {}", g.nombre, info.resumen()), false))
+                }
+                Err(e) => self.jar_msg = Some((e, true)),
+            }
+            self.refrescar_texturas();
+        }
+
+        /// Pagina nueva: importar jars originales por grupos de versiones.
+        fn importar_page(&mut self, ui: &mut egui::Ui) {
+            let it = importar_texts(self.lang);
+            let full = ui.max_rect();
+            ui.painter().rect_filled(full, 0.0, Color32::from_rgb(18, 17, 20));
+            let head_h = 54.0;
+            let head = egui::Rect::from_min_size(full.min, egui::vec2(full.width(), head_h));
+            ui.painter().text(
+                head.center(),
+                egui::Align2::CENTER_CENTER,
+                it.title,
+                egui::FontId::proportional(21.0),
+                TEXT,
+            );
+            let xr = egui::Rect::from_center_size(
+                egui::pos2(full.right() - 28.0, head.center().y),
+                egui::vec2(36.0, 36.0),
+            );
+            let x = ui.interact(xr, egui::Id::new("importar_close"), egui::Sense::click());
+            if x.hovered() {
+                ui.painter().circle_filled(
+                    xr.center(),
+                    15.0,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+                );
+            }
+            ui.painter().text(
+                xr.center(),
+                egui::Align2::CENTER_CENTER,
+                "X",
+                display(18.0),
+                if x.hovered() { TEXT } else { SOFT },
+            );
+            let mut cerrar = x.clicked();
+            ui.painter().hline(
+                full.x_range(),
+                head.bottom(),
+                egui::Stroke::new(1.0_f32, EDGE),
+            );
+            ui.allocate_space(egui::vec2(0.0, head_h + 12.0));
+
+            let col_w = 780.0_f32.min((ui.available_width() - 40.0).max(320.0));
+            let mut toggle: Option<bool> = None;
+            let mut accion: Option<(usize, JarAccion)> = None;
+            let mut eula_pendiente = self.jar_eula_pendiente;
+            let scroll_h = (ui.available_height() - 10.0).max(160.0);
+            egui::ScrollArea::vertical()
+                .id_salt("importar_scroll")
+                .max_height(scroll_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let side = ((ui.available_width() - col_w) * 0.5).max(0.0);
+                    ui.horizontal(|ui| {
+                        if side > 0.0 {
+                            ui.add_space(side);
+                        }
+                        ui.vertical(|ui| {
+                            ui.set_width(col_w);
+                            ui.label(RichText::new(it.intro).size(12.5).color(SOFT));
+                            ui.add_space(12.0);
+
+                            // Interruptor general: volver a las texturas de Rustium.
+                            panel(ui, col_w, egui::vec2(18.0, 12.0), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width((ui.available_width() - 70.0).max(120.0));
+                                        ui.label(
+                                            RichText::new(it.usar)
+                                                .size(14.5)
+                                                .strong()
+                                                .color(TEXT),
+                                        );
+                                        ui.add_space(3.0);
+                                        ui.label(
+                                            RichText::new(if self.jar_activo { it.on } else { it.off })
+                                                .size(11.5)
+                                                .color(if self.jar_activo { GREEN } else { MUTED }),
+                                        );
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if jar_switch(ui, self.jar_activo).clicked() {
+                                                toggle = Some(!self.jar_activo);
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                            ui.add_space(10.0);
+                            if let Some((txt, err)) = &self.jar_msg {
+                                let color = if *err { AMBER } else { GREEN };
+                                egui::Frame::NONE
+                                    .fill(Color32::from_rgba_unmultiplied(
+                                        color.r(), color.g(), color.b(), 18,
+                                    ))
+                                    .stroke(egui::Stroke::new(
+                                        1.0_f32,
+                                        Color32::from_rgba_unmultiplied(
+                                            color.r(), color.g(), color.b(), 90,
+                                        ),
+                                    ))
+                                    .corner_radius(10)
+                                    .inner_margin(egui::Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(txt).size(11.5).color(color));
+                                    });
+                                ui.add_space(10.0);
+                            }
+
+                            for (era, titulo) in [
+                                ("preclassic", it.era_pre),
+                                ("classic", it.era_classic),
+                                ("indev", it.era_indev),
+                            ] {
+                                ui.label(disp(titulo, 12.5).color(MUTED));
+                                ui.add_space(6.0);
+                                for (i, g) in importar::GRUPOS.iter().enumerate() {
+                                    if g.era != era {
+                                        continue;
+                                    }
+                                    let listo = importar::instalado(g.id);
+                                    let bajando =
+                                        self.jar_dl_grupo == Some(i) && self.jar_dl.is_some();
+                                    panel(ui, col_w, egui::vec2(16.0, 10.0), |ui| {
+                                        ui.horizontal(|ui| {
+                                            let btn_w = 110.0
+                                                + 148.0
+                                                + if listo { 86.0 } else { 0.0 }
+                                                + 16.0;
+                                            let text_w =
+                                                (ui.available_width() - btn_w).max(120.0);
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(text_w, 48.0),
+                                                egui::Layout::top_down(egui::Align::Min),
+                                                |ui| {
+                                                    ui.set_width(text_w);
+                                                    ui.horizontal(|ui| {
+                                                        let (dot, _) = ui.allocate_exact_size(
+                                                            egui::vec2(9.0, 9.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        ui.painter().circle_filled(
+                                                            dot.center(),
+                                                            4.0,
+                                                            if listo { GREEN } else { MUTED },
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(g.nombre)
+                                                                .size(14.0)
+                                                                .strong()
+                                                                .color(TEXT),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(if listo {
+                                                                it.instalado
+                                                            } else {
+                                                                it.no_instalado
+                                                            })
+                                                            .size(10.5)
+                                                            .color(if listo { GREEN } else { MUTED }),
+                                                        );
+                                                    });
+                                                    ui.add_space(1.0);
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{} {}",
+                                                            it.incluye,
+                                                            g.builds.join(", ")
+                                                        ))
+                                                        .size(10.5)
+                                                        .color(MUTED),
+                                                    );
+                                                    if let Some(m) = importar::manifiesto(g.id) {
+                                                        ui.label(
+                                                            RichText::new(m)
+                                                                .size(10.0)
+                                                                .color(SOFT),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(btn_w, 48.0),
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    if bajando {
+                                                        ui.label(
+                                                            RichText::new(it.descargando)
+                                                                .size(11.5)
+                                                                .color(AMBER),
+                                                        );
+                                                    } else if plain_button(
+                                                        ui,
+                                                        it.descargar,
+                                                        110.0,
+                                                        self.jar_dl.is_none(),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        accion =
+                                                            Some((i, JarAccion::Descargar));
+                                                    }
+                                                    if plain_button(ui, it.abrir, 148.0, true)
+                                                        .clicked()
+                                                    {
+                                                        accion = Some((i, JarAccion::Abrir));
+                                                    }
+                                                    if listo
+                                                        && plain_button(ui, it.quitar, 86.0, true)
+                                                            .clicked()
+                                                    {
+                                                        accion = Some((i, JarAccion::Quitar));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(7.0);
+                                }
+                                ui.add_space(8.0);
+                            }
+                        });
+                    });
+                });
+
+            if let Some(v) = toggle {
+                self.jar_activo = v;
+                importar::set_activo(v);
+                self.refrescar_texturas();
+            }
+            match accion {
+                Some((i, JarAccion::Descargar)) => {
+                    if self.jar_eula {
+                        self.descargar_jar(i);
+                    } else {
+                        eula_pendiente = Some(i);
+                    }
+                }
+                Some((i, JarAccion::Abrir)) => self.abrir_jar(i),
+                Some((i, JarAccion::Quitar)) => {
+                    if let Some(g) = importar::GRUPOS.get(i) {
+                        match importar::quitar(g.id) {
+                            Ok(()) => self.jar_msg = Some((format!("{} · {}", g.nombre, it.quitar), false)),
+                            Err(e) => self.jar_msg = Some((e, true)),
+                        }
+                    }
+                    self.refrescar_texturas();
+                }
+                None => {}
+            }
+            self.jar_eula_pendiente = eula_pendiente;
+
+            // Popup del EULA antes de descargar (si no se desactivo antes).
+            if let Some(idx) = self.jar_eula_pendiente {
+                let mut continuar = false;
+                let mut no_mostrar = false;
+                let mut cancelar = false;
+                egui::Window::new(it.eula_title)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .collapsible(false)
+                    .resizable(false)
+                    .order(egui::Order::Foreground)
+                    .show(ui.ctx(), |ui| {
+                        ui.set_max_width(480.0);
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(it.eula_body).size(12.5).color(SOFT));
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if plain_button(ui, it.cancelar, 110.0, true).clicked() {
+                                cancelar = true;
+                            }
+                            if plain_button(ui, it.no_mostrar, 160.0, true).clicked() {
+                                no_mostrar = true;
+                            }
+                            if plain_button(ui, it.continuar, 120.0, true).clicked() {
+                                continuar = true;
+                            }
+                        });
+                    });
+                if cancelar {
+                    self.jar_eula_pendiente = None;
+                } else if no_mostrar || continuar {
+                    if no_mostrar {
+                        self.jar_eula = true;
+                        guardar_clave_config("jar_eula", "1");
+                        self.jar_msg = Some((it.eula_guardado.to_string(), false));
+                    }
+                    self.jar_eula_pendiente = None;
+                    self.descargar_jar(idx);
+                }
+            }
+            if cerrar {
+                self.show_importar = false;
+            }
         }
 
         fn refresh_worlds(&mut self) {
@@ -13907,12 +14728,6 @@ mod ui {
                 self.hero_key = sel_id;
                 self.hero_fade = 0.0;
             }
-            if self.icono_game != self.opts.game {
-                self.icono_game = self.opts.game;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(
-                    app_icon(self.opts.game),
-                ))));
-            }
             if self.hero_fade < 1.0 {
                 self.hero_fade = (self.hero_fade + dt / 0.24).min(1.0);
                 ctx.request_repaint();
@@ -13921,6 +14736,7 @@ mod ui {
                 || self.profile_rx.is_some()
                 || self.upd_rx.is_some()
                 || self.dl_rx.is_some()
+                || self.jar_dl.is_some()
                 || self.online_rx.is_some()
                 || self.bench.is_some()
             {
@@ -14066,6 +14882,10 @@ mod ui {
                 .show(ctx, |ui| {
                     backdrop(ui);
                     ui.multiply_opacity(0.12 + 0.88 * self.fade);
+                    if self.show_importar {
+                        self.importar_page(ui);
+                        return;
+                    }
                     if self.show_instances {
                         self.instances_page(ui);
                         return;
@@ -14266,6 +15086,22 @@ mod ui {
                                                             Some(t.how_text)
                                                         };
                                                     }
+                                                    let it = importar_texts(self.lang);
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                disp(it.title, 14.5).color(acento()),
+                                                            )
+                                                            .frame(false),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.show_instances = false;
+                                                        self.show_new = false;
+                                                        self.show_instance = false;
+                                                        self.profile_menu = false;
+                                                        self.show_importar = true;
+                                                    }
                                                 });
                                             },
                                         );
@@ -14347,6 +15183,20 @@ mod ui {
                                         };
                                         ui.add_space(2.0);
                                         ui.label(RichText::new(&sub).size(11.5).color(SOFT));
+                                        if let Some(g) = importar::grupo_de(self.opts.game.id()) {
+                                            if importar::activo() && importar::instalado(g.id) {
+                                                ui.add_space(2.0);
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} {}",
+                                                        importar_texts(self.lang).usando,
+                                                        g.jar
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(GREEN),
+                                                );
+                                            }
+                                        }
                                         if self.opts.game == GameVersion::Rd132211 {
                                             ui.add_space(9.0);
                                             ui.label(
@@ -15222,11 +16072,69 @@ mod ui {
         Some(tex)
     }
 
+    /// Textura del icono reducida por areas desde el PNG de 512 px a la medida
+    /// exacta en pixeles fisicos. Escalar 512 -> 28 px con filtro lineal deja
+    /// el borde y la R temblorosos; con la copia a tamano real y dibujada en
+    /// pixeles enteros el icono queda nitido a cualquier DPI. Se guarda por
+    /// tamano para no repetir la reduccion.
+    fn brand_mark_tex(ctx: &egui::Context, px: usize) -> Option<egui::TextureHandle> {
+        let px = px.max(8);
+        let id = egui::Id::new(("rustium-mark-px", px));
+        if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+            return Some(t);
+        }
+        let bytes: &'static [u8] = include_bytes!("../../assets/logo.png");
+        let img = png_color_image(bytes)?;
+        let small = shrink_image(&img, px, px);
+        let tex = ctx.load_texture(
+            format!("rustium-mark-{px}"),
+            small,
+            egui::TextureOptions::LINEAR,
+        );
+        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+        Some(tex)
+    }
+
+    /// Textura del icono por defecto de una version, reducida por areas a la
+    /// medida exacta en pixeles fisicos y guardada por build y tamano. Se usa
+    /// en el selector del pie, donde el avatar es de la instancia.
+    fn version_icon_tex(
+        ctx: &egui::Context,
+        game: GameVersion,
+        px: usize,
+    ) -> Option<egui::TextureHandle> {
+        let px = px.max(8);
+        let id = egui::Id::new(("version-icon-px", game.id(), px));
+        if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+            return Some(t);
+        }
+        let img = png_color_image(icono_png_build(game))?;
+        let small = shrink_image(&img, px, px);
+        let tex = ctx.load_texture(
+            format!("version-icon-{}-{px}", game.id()),
+            small,
+            egui::TextureOptions::LINEAR,
+        );
+        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+        Some(tex)
+    }
+
     /// The launcher's mark: the same tile the taskbar shows, at any size.
-    fn brand_mark(ui: &mut egui::Ui, size: f32) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-        let bytes: &'static [u8] = include_bytes!("../../assets/logo_256.png");
-        if let Some(tex) = png_texture_colored(ui.ctx(), "rustium-mark", bytes) {
+    fn brand_mark(ui: &mut egui::Ui, size: f32) -> egui::Response {
+        let ppp = ui.ctx().pixels_per_point().max(0.5);
+        let px = (size * ppp).round().max(1.0);
+        let side = px / ppp;
+        let (alloc, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        // Centro en pixel fisico: los cuatro bordes caen en la rejilla y la
+        // textura se pinta texel a pixel, sin interpolacion.
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(
+                ((alloc.center().x - side * 0.5) * ppp).round() / ppp,
+                ((alloc.center().y - side * 0.5) * ppp).round() / ppp,
+            ),
+            egui::vec2(side, side),
+        );
+        if let Some(tex) = brand_mark_tex(ui.ctx(), px as usize) {
             ui.painter().image(
                 tex.id(),
                 rect,
@@ -15234,6 +16142,7 @@ mod ui {
                 Color32::WHITE,
             );
         }
+        resp
     }
 
     /// A PNG logo uploaded once, as a white silhouette, and kept in egui's temp

@@ -3,6 +3,10 @@
 // modo construir (ya presente), el contador de fps y chunk updates, el velo
 // blanco por todas las caras, la resolucion 640x480 y Escape cerrando el juego.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

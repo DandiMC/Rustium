@@ -3,6 +3,10 @@
 // invertir el eje del raton y cambio el movimiento del raton; el resto de
 // cambios es desconocido. Sigue sin numero de version en pantalla.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

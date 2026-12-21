@@ -3,6 +3,10 @@
 // de Minecraft: el izquierdo rompe o pinta segun el modo, el derecho lo cambia,
 // y el HUD enseña la version y los fps con los chunk updates.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

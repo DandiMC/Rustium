@@ -2,6 +2,10 @@
 // cadena, hierro, ladrillos, libreria y adoquin con musgo. Primera build de la
 // tanda con bloques nuevos.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

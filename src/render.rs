@@ -8070,6 +8070,9 @@ pub(crate) fn id_de_jar(version: &str) -> &str {
 }
 
 pub fn cargar_gif_del_jar(version: &str, nombre: &str) -> Option<Gif> {
+    if let Some(bytes) = crate::importar::recurso(version, nombre) {
+        return decode_gif(&bytes);
+    }
     let v = id_de_jar(version);
     let jar = carpeta_minecraft()?.join(format!("versions/{v}/{v}.jar"));
     let data = std::fs::read(&jar).ok()?;
@@ -8081,6 +8084,10 @@ pub fn cargar_gif_del_jar(version: &str, nombre: &str) -> Option<Gif> {
 }
 
 pub fn cargar_png_del_jar(version: &str, nombre: &str) -> Option<(u32, u32, Vec<u8>)> {
+    // Jar importado por el jugador (si el interruptor esta encendido).
+    if let Some(bytes) = crate::importar::recurso(version, nombre) {
+        return decodificar_png(&bytes);
+    }
     let v = id_de_jar(version);
     let jar = carpeta_minecraft()?.join(format!("versions/{v}/{v}.jar"));
     let data = std::fs::read(&jar).ok()?;
@@ -8110,29 +8117,77 @@ pub fn icono_version_png(png_bytes: &[u8]) -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(rgba, w, h).ok()
 }
 
-/// Icono de la ventana del juego para una build. Busca
-/// `iconos_version/<build>.png` junto al ejecutable (o en `RUSTIUM_ICON_DIR`,
-/// que pone el instalador al lado de los PNG) y, si no esta, usa el logo.
+/// Icono de cada build, empaquetado en el propio juego (256 px). Es el que
+/// lleva la ventana y la barra de tareas del juego al abrir una instancia,
+/// segun la version de esa instancia. Si faltara alguna, cae al logo.
+fn icono_png_version(version: &str) -> &'static [u8] {
+    match version {
+        "rd-131655" => include_bytes!("../assets/iconos_version/rd-131655.png"),
+        "rd-132211" => include_bytes!("../assets/iconos_version/rd-132211.png"),
+        "rd-132328" => include_bytes!("../assets/iconos_version/rd-132328.png"),
+        "rd-20090515" => include_bytes!("../assets/iconos_version/rd-20090515.png"),
+        "rd-160052" => include_bytes!("../assets/iconos_version/rd-160052.png"),
+        "rd-161348" => include_bytes!("../assets/iconos_version/rd-161348.png"),
+        "mc-161607" => include_bytes!("../assets/iconos_version/mc-161607.png"),
+        "mc-161616" => include_bytes!("../assets/iconos_version/mc-161616.png"),
+        "mc-161625" => include_bytes!("../assets/iconos_version/mc-161625.png"),
+        "mc-161648" => include_bytes!("../assets/iconos_version/mc-161648.png"),
+        "c0.0.3a" => include_bytes!("../assets/iconos_version/c0.0.3a.png"),
+        "c0.0.9a" => include_bytes!("../assets/iconos_version/c0.0.9a.png"),
+        "c0.0.10a" => include_bytes!("../assets/iconos_version/c0.0.10a.png"),
+        "c0.0.11a" => include_bytes!("../assets/iconos_version/c0.0.11a.png"),
+        "c0.0.12a" => include_bytes!("../assets/iconos_version/c0.0.12a.png"),
+        "c0.0.12a_01" => include_bytes!("../assets/iconos_version/c0.0.12a_01.png"),
+        "c0.0.12a_02" => include_bytes!("../assets/iconos_version/c0.0.12a_02.png"),
+        "c0.0.12a_03" => include_bytes!("../assets/iconos_version/c0.0.12a_03.png"),
+        "c0.0.13a" => include_bytes!("../assets/iconos_version/c0.0.13a.png"),
+        "c0.0.13a_03" => include_bytes!("../assets/iconos_version/c0.0.13a_03.png"),
+        "c0.0.14a" => include_bytes!("../assets/iconos_version/c0.0.14a.png"),
+        "c0.0.14a_08" => include_bytes!("../assets/iconos_version/c0.0.14a_08.png"),
+        "c0.0.15a" => include_bytes!("../assets/iconos_version/c0.0.15a.png"),
+        "c0.0.15a_01" => include_bytes!("../assets/iconos_version/c0.0.15a_01.png"),
+        "c0.0.15a_02" => include_bytes!("../assets/iconos_version/c0.0.15a_02.png"),
+        "c0.0.16a" => include_bytes!("../assets/iconos_version/c0.0.16a.png"),
+        "c0.0.16a_02" => include_bytes!("../assets/iconos_version/c0.0.16a_02.png"),
+        "c0.0.17a" => include_bytes!("../assets/iconos_version/c0.0.17a.png"),
+        "c0.0.18a" => include_bytes!("../assets/iconos_version/c0.0.18a.png"),
+        "c0.0.18a_02" => include_bytes!("../assets/iconos_version/c0.0.18a_02.png"),
+        "c0.0.19a" => include_bytes!("../assets/iconos_version/c0.0.19a.png"),
+        "c0.0.19a_06" => include_bytes!("../assets/iconos_version/c0.0.19a_06.png"),
+        "c0.0.20a" => include_bytes!("../assets/iconos_version/c0.0.20a.png"),
+        "c0.0.20a_02" => include_bytes!("../assets/iconos_version/c0.0.20a_02.png"),
+        "c0.0.21a" => include_bytes!("../assets/iconos_version/c0.0.21a.png"),
+        "c0.0.22a" => include_bytes!("../assets/iconos_version/c0.0.22a.png"),
+        "c0.0.23a" => include_bytes!("../assets/iconos_version/c0.0.23a.png"),
+        "0.24_SURVIVAL_TEST" => include_bytes!("../assets/iconos_version/0.24_SURVIVAL_TEST.png"),
+        "0.25_SURVIVAL_TEST" => include_bytes!("../assets/iconos_version/0.25_SURVIVAL_TEST.png"),
+        "0.26_SURVIVAL_TEST" => include_bytes!("../assets/iconos_version/0.26_SURVIVAL_TEST.png"),
+        "0.27_SURVIVAL_TEST" => include_bytes!("../assets/iconos_version/0.27_SURVIVAL_TEST.png"),
+        "0.28_01" => include_bytes!("../assets/iconos_version/0.28_01.png"),
+        "0.29" => include_bytes!("../assets/iconos_version/0.29.png"),
+        "0.29_01" => include_bytes!("../assets/iconos_version/0.29_01.png"),
+        "0.29_02" => include_bytes!("../assets/iconos_version/0.29_02.png"),
+        "0.30-c" => include_bytes!("../assets/iconos_version/0.30-c.png"),
+        "0.30-s" => include_bytes!("../assets/iconos_version/0.30-s.png"),
+        "0.30_01c" => include_bytes!("../assets/iconos_version/0.30_01c.png"),
+        _ => include_bytes!("../assets/logo_256.png"),
+    }
+}
+
+/// Icono de la ventana del juego para una build. Si `RUSTIUM_ICON_DIR` trae
+/// `iconos_version/<build>.png`, se usa ese; si no, el PNG empaquetado de la
+/// build; y si tampoco, el logo.
 /// En Android `set_window_icon` no hace nada, pero la API compila igual.
 pub fn icono_version(version: &str) -> Option<winit::window::Icon> {
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     if let Some(d) = std::env::var_os("RUSTIUM_ICON_DIR") {
-        dirs.push(d.into());
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(d) = exe.parent() {
-            dirs.push(d.join("iconos_version"));
-        }
-    }
-    for dir in dirs {
-        let ruta = dir.join(format!("{version}.png"));
+        let ruta = std::path::PathBuf::from(d).join(format!("{version}.png"));
         if let Ok(bytes) = std::fs::read(&ruta) {
             if let Some(icono) = icono_version_png(&bytes) {
                 return Some(icono);
             }
         }
     }
-    icono_version_png(include_bytes!("../assets/logo_256.png"))
+    icono_version_png(icono_png_version(version))
 }
 
 fn decodificar_png(png_bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {

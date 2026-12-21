@@ -2,6 +2,10 @@
 // un cambio pequeno: los mobs vuelven a reiniciarse al crear un nivel nuevo.
 // Comparte el mundo y el motor de c0.0.12a.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

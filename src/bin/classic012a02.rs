@@ -2,6 +2,10 @@
 // una mejora de rendimiento, sin cambios de juego. Comparte el mundo y el motor
 // de c0.0.12a.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

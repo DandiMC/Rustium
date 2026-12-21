@@ -2,6 +2,10 @@
 // (mismo sha1), asi que comparte motor; solo cambia el nombre que ensena el
 // juego y el fichero de mundo que guarda.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

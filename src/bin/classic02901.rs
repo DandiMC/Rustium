@@ -2,6 +2,10 @@
 // construccion a traves de jugadores y lluvia en creativo). En solitario el
 // mundo y el modo son los de 0.29.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

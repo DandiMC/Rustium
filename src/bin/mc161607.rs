@@ -5,6 +5,10 @@
 // version en pantalla, al contador de fps y al modo de construccion de 0.0.9a,
 // asi que va a 1024x768, el izquierdo coloca y el derecho rompe.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

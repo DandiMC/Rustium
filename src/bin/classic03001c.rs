@@ -1,6 +1,10 @@
 // 0.30_01c: reupload creativo de 0.30 (mismo GameMode d/a). El survival de
 // esta tanda es 0.30-s.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

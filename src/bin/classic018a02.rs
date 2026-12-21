@@ -1,6 +1,10 @@
 // c0.0.18a_02: la fuente admite \, |, @ y $; la consola de chat ya acepta esos
 // caracteres y el HUD los dibuja con la fuente del jar.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

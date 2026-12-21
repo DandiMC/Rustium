@@ -1,6 +1,10 @@
 // c0.0.19a_06: build de correccion del temporizador de 0.0.19a. Mantiene el
 // cristal, la esponja y la barra rapida, con el tick mas estable.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

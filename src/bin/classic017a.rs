@@ -1,6 +1,10 @@
 // c0.0.17a: /setspawn, el registro de chat al escribir y la lista de jugadores
 // con Tab. En solitario la lista muestra al unico jugador del mundo.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

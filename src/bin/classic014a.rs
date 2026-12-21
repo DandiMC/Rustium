@@ -6,6 +6,10 @@
 // exclusivos de _08 (copa en cruz, niebla blanca, sombras en agua/lava).
 // Mantiene la ventana de 854x480 de 0.0.13a.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

@@ -1,6 +1,10 @@
 // c0.0.19a: cristal, esponja, bloque de oro, barra rapida de nueve bloques,
 // animacion de liquidos y limite de 100 fps.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

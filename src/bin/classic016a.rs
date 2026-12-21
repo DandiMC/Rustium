@@ -3,6 +3,10 @@
 // chat (T): /broadcast escribe el mensaje en el registro y /kick explica que
 // no hay otros jugadores. El mundo sigue siendo el de 0.0.15a.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

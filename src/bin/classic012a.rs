@@ -4,6 +4,10 @@
 // texturas base salen de c0.0.11a y los tres tiles nuevos se importan de
 // c0.0.13a_03 si esta instalada, o los dibuja el port como fallback.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

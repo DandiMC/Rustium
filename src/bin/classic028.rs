@@ -1,6 +1,10 @@
 // 0.28_01: primer Late Classic. Creativo con obsidiana (id 49), pantalla de
 // seleccion de bloque y clic izquierdo que quita y derecho que pone.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

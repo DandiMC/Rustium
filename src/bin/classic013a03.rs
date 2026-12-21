@@ -4,6 +4,10 @@
 // del mar. Usa el level.dat con cabecera de 0.0.13a y acepta los guardados
 // crudos anteriores.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

@@ -3,6 +3,10 @@
 // arboles estrenan copa de roble pequeno y la lava fluye mas despacio y sale
 // mas brillante. Mantiene la ventana 854x480 y el atlas de 0.0.14a.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

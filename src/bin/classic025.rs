@@ -2,6 +2,10 @@
 // reaparicion de mobs, peleas entre monstruos, flechas moradas de esqueleto y
 // puntos en pantalla. Ultima build de esta tanda.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

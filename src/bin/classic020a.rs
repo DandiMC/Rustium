@@ -1,6 +1,10 @@
 // c0.0.20a: inventario con B, bloque de oro, dieciseis telas, dienteleones,
 // rosas, setas, /solid y bedrock irrompible.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

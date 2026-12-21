@@ -21,6 +21,8 @@ pub mod launcher;
 #[cfg(any(feature = "launcher", feature = "movil"))]
 pub mod online;
 pub mod versiones;
+// Jars originales importados por el jugador (texturas y sonidos).
+pub mod importar;
 // Estas tres las usan tambien los 39 ejecutables de cada version con `#[path]`,
 // asi que desde la biblioteca sobran funciones que si se usan alli.
 #[allow(dead_code)]

@@ -4,6 +4,10 @@
 // y las particulas. Conserva la tabla de puntos anterior a 0.27 (100/100/250) y
 // no tiene el cambio de texturas de lava/agua ni el brazo mas lento de 0.27.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

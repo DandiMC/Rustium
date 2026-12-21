@@ -4,6 +4,10 @@
 // level.dat con cabecera de 0.0.13a. El guardado con cuenta de la release
 // perdida no forma parte de esta build.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

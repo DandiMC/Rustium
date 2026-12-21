@@ -2,6 +2,10 @@
 // interpolacion del cliente; en el port, que juega en solitario, no cambia la
 // partida. Comparte mundo y reglas con 0.0.15a.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

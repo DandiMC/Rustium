@@ -1,6 +1,10 @@
 // 0.24_SURVIVAL_TEST: salud, flechas con Tab, creepers, cerdos, esqueletos y
 // zombis, drops, puntos y muerte sin respawn automatico.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

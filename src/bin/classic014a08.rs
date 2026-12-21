@@ -3,6 +3,10 @@
 // las superficies de agua y lava reciben sombra. Mantiene la ventana 854x480,
 // el atlas de 0.0.14a y el selector de nueve bloques.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

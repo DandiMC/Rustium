@@ -4,6 +4,10 @@
 // romper que traia se arreglo en c0.0.11a. Aqui va el motor de 0.0.11a con el
 // Escape de 0.0.10a.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]

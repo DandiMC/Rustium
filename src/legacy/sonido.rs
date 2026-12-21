@@ -105,6 +105,13 @@ fn atenuado(volumen: f32, distancia2: f32) -> f32 {
 }
 
 fn base_sonidos() -> PathBuf {
+    // Los sonidos de un jar importado mandan cuando el interruptor esta puesto.
+    let version = std::env::var("RUSTIUM_GAME_VERSION")
+        .or_else(|_| std::env::var("RD_ATLAS_VERSION"))
+        .unwrap_or_default();
+    if let Some(dir) = crate::importar::dir_sonidos(&version) {
+        return dir;
+    }
     if let Some(raiz) = crate::render::carpeta_minecraft() {
         for rel in [
             "assets/virtual/legacy/sound",

@@ -1,6 +1,10 @@
 // c0.0.23a: menu de opciones con Escape, controles configurables y distancia
 // de dibujado ajustable. Es la ultima Classic de construccion.
 
+#[path = "../importar.rs"]
+#[allow(dead_code)]
+mod importar;
+
 #[path = "../render.rs"]
 mod render;
 #[path = "../world.rs"]
