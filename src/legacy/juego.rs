@@ -1938,6 +1938,8 @@ pub struct App {
     /// RD_CAPTURA: lista de PNG con sus segundos (ver `capturas`).
     captura_t: f32,
     captura_pedida: bool,
+    /// Captura secreta de la primera entrada al mundo ya pedida.
+    captura_mundo_hecha: bool,
     /// RD_CAPTURA admite varias rutas separadas por comas: (segundos, ruta).
     capturas: Vec<(f32, String)>,
     captura_i: usize,
@@ -2484,6 +2486,7 @@ impl App {
             red_probado: false,
             captura_t: 0.0,
             captura_pedida: false,
+            captura_mundo_hecha: false,
             capturas: {
                 let rutas: Vec<String> = std::env::var("RD_CAPTURA")
                     .map(|v| {
@@ -9492,6 +9495,18 @@ impl App {
             };
             r.pedir_captura = self.pedir_captura;
             self.pedir_captura = false;
+            // Captura secreta de la primera entrada al mundo: a segundo y medio
+            // de empezar, si el mundo aun no tiene `screenshot.png` y no corre
+            // ningun arnes. El renderer la guarda sin aviso y sin pisar nada.
+            if !self.captura_mundo_hecha
+                && self.captura_t >= 1.5
+                && std::env::var_os("RD_CAPTURA").is_none()
+                && std::env::var_os("RD_SMOKE").is_none()
+                && std::env::var_os("RD_SMOKE_FRAMES").is_none()
+            {
+                self.captura_mundo_hecha = true;
+                r.captura_mundo = true;
+            }
             r.rayo = self.rayo_t;
             // RD_CAPTURA: uno o varios PNG a rutas fijas; se sale tras el ultimo.
             if self.captura_i < self.capturas.len() {

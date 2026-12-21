@@ -58,64 +58,64 @@ SOMBRA = (46, 6, 28)
 # `prestado` es la build de la que se copia el atlas cuando la build no tiene
 # jar propio (las `recon` de `src/versiones.rs`).
 # ---------------------------------------------------------------------------
+# Solo dos estilos de fondo, con la misma R:
+#   - preclasicas (rd-* y mc-*): hierba antigua (tile 0, hierba de arriba)
+#   - clasicas y posteriores: adoquin antiguo (tile 16)
+# `prestado` es la build de la que se copia el atlas cuando la build no tiene
+# jar propio (las `recon` de `src/versiones.rs`).
+HIERBA = 0
+ADOQUIN = 16
 ERAS = {
-    # RubyDung y los primeros tech tests: solo hay hierba y piedra en el atlas.
-    "rd-131655": (0, "rd-132211"),
-    "rd-132211": (0, None),
-    "rd-132328": (0, None),
-    "rd-20090515": (0, None),
-    "rd-160052": (0, None),
-    "rd-161348": (0, None),
-    # Pre-clasico reconstruido: la hierba lateral es lo mas reconocible.
-    "mc-161607": (3, "rd-161348"),
-    "mc-161616": (3, "rd-161348"),
-    "mc-161625": (3, "rd-161348"),
-    "mc-161648": (3, "rd-161348"),
-    # 0.0.3a-0.0.10a: piedra, que es el bloque de esas pruebas.
-    "c0.0.3a": (1, "c0.0.11a"),
-    "c0.0.9a": (1, "c0.0.11a"),
-    "c0.0.10a": (1, "c0.0.11a"),
-    # Classic con adoquin: el bloque que anadio 0.0.11a.
-    "c0.0.11a": (16, None),
-    "c0.0.12a": (16, "c0.0.12a_03"),
-    "c0.0.12a_01": (16, "c0.0.12a_03"),
-    "c0.0.12a_02": (16, "c0.0.12a_03"),
-    "c0.0.12a_03": (16, None),
-    "c0.0.13a": (3, "c0.0.13a_03"),
-    "c0.0.13a_03": (3, None),
-    # 0.0.14a abre el bosque: corteza.
-    "c0.0.14a": (20, "c0.0.14a_08"),
-    "c0.0.14a_08": (20, None),
-    "c0.0.15a": (22, "c0.0.15a-05311904"),
-    "c0.0.15a_01": (22, "c0.0.15a-05311904"),
-    "c0.0.15a_02": (22, "c0.0.15a-05311904"),
-    "c0.0.16a": (22, "c0.0.16a_02"),
-    "c0.0.16a_02": (22, None),
-    "c0.0.17a": (22, "c0.0.17a"),
-    "c0.0.18a": (22, "c0.0.18a_02"),
-    "c0.0.18a_02": (22, None),
-    # 0.0.19a: esponja y cristal, la esponja es el bloque nuevo que se ve.
-    "c0.0.19a": (48, "c0.0.19a_06"),
-    "c0.0.19a_06": (48, None),
-    # 0.0.20a: telas, oro y flores. La tela roja es la que da contraste a la R.
-    "c0.0.20a": (64, "c0.0.20a_02"),
-    "c0.0.20a_02": (64, None),
-    "c0.0.21a": (64, "c0.0.21a"),
-    "c0.0.22a": (64, "c0.0.22a"),
-    "c0.0.23a": (64, "c0.0.23a"),
-    # Survival Test: arena en 0.24/0.25 y TNT en 0.26/0.27.
-    "0.24_SURVIVAL_TEST": (18, "0.24_SURVIVAL_TEST"),
-    "0.25_SURVIVAL_TEST": (18, None),
-    "0.26_SURVIVAL_TEST": (8, "0.27_SURVIVAL_TEST"),
-    "0.27_SURVIVAL_TEST": (8, None),
-    # Late Classic: obsidiana, el bloque que cierra la era.
-    "0.28_01": (37, None),
-    "0.29": (37, None),
-    "0.29_01": (37, None),
-    "0.29_02": (37, None),
-    "0.30-c": (37, None),
-    "0.30-s": (37, None),
-    "0.30_01c": (37, None),
+    # Preclasicas: hierba antigua.
+    "rd-131655": (HIERBA, "rd-132211"),
+    "rd-132211": (HIERBA, None),
+    "rd-132328": (HIERBA, None),
+    "rd-20090515": (HIERBA, None),
+    "rd-160052": (HIERBA, None),
+    "rd-161348": (HIERBA, None),
+    "mc-161607": (HIERBA, "rd-161348"),
+    "mc-161616": (HIERBA, "rd-161348"),
+    "mc-161625": (HIERBA, "rd-161348"),
+    "mc-161648": (HIERBA, "rd-161348"),
+    # Classic y posteriores: adoquin antiguo.
+    "c0.0.3a": (ADOQUIN, "c0.0.11a"),
+    "c0.0.9a": (ADOQUIN, "c0.0.11a"),
+    "c0.0.10a": (ADOQUIN, "c0.0.11a"),
+    "c0.0.11a": (ADOQUIN, None),
+    "c0.0.12a": (ADOQUIN, "c0.0.12a_03"),
+    "c0.0.12a_01": (ADOQUIN, "c0.0.12a_03"),
+    "c0.0.12a_02": (ADOQUIN, "c0.0.12a_03"),
+    "c0.0.12a_03": (ADOQUIN, None),
+    "c0.0.13a": (ADOQUIN, "c0.0.13a_03"),
+    "c0.0.13a_03": (ADOQUIN, None),
+    "c0.0.14a": (ADOQUIN, "c0.0.14a_08"),
+    "c0.0.14a_08": (ADOQUIN, None),
+    "c0.0.15a": (ADOQUIN, "c0.0.15a-05311904"),
+    "c0.0.15a_01": (ADOQUIN, "c0.0.15a-05311904"),
+    "c0.0.15a_02": (ADOQUIN, "c0.0.15a-05311904"),
+    "c0.0.16a": (ADOQUIN, "c0.0.16a_02"),
+    "c0.0.16a_02": (ADOQUIN, None),
+    "c0.0.17a": (ADOQUIN, "c0.0.17a"),
+    "c0.0.18a": (ADOQUIN, "c0.0.18a_02"),
+    "c0.0.18a_02": (ADOQUIN, None),
+    "c0.0.19a": (ADOQUIN, "c0.0.19a_06"),
+    "c0.0.19a_06": (ADOQUIN, None),
+    "c0.0.20a": (ADOQUIN, "c0.0.20a_02"),
+    "c0.0.20a_02": (ADOQUIN, None),
+    "c0.0.21a": (ADOQUIN, "c0.0.21a"),
+    "c0.0.22a": (ADOQUIN, "c0.0.22a"),
+    "c0.0.23a": (ADOQUIN, "c0.0.23a"),
+    "0.24_SURVIVAL_TEST": (ADOQUIN, "0.24_SURVIVAL_TEST"),
+    "0.25_SURVIVAL_TEST": (ADOQUIN, None),
+    "0.26_SURVIVAL_TEST": (ADOQUIN, "0.27_SURVIVAL_TEST"),
+    "0.27_SURVIVAL_TEST": (ADOQUIN, None),
+    "0.28_01": (ADOQUIN, None),
+    "0.29": (ADOQUIN, None),
+    "0.29_01": (ADOQUIN, None),
+    "0.29_02": (ADOQUIN, None),
+    "0.30-c": (ADOQUIN, None),
+    "0.30-s": (ADOQUIN, None),
+    "0.30_01c": (ADOQUIN, None),
 }
 
 # Mismas carpetas que `render::id_de_jar`: varias builds se archivaron con otro

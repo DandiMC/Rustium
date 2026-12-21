@@ -30,6 +30,9 @@ mod crash;
 #[allow(dead_code)]
 mod importar;
 
+#[path = "../portadas_noticias.rs"]
+mod portadas_noticias;
+
 use flate2::read::GzDecoder;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -1603,8 +1606,8 @@ struct SkinTexts {
 struct ServerTexts {
     title: &'static str,
     intro: &'static str,
-    name_label: &'static str,
-    name_hint: &'static str,
+    player_label: &'static str,
+    player_from: &'static str,
     solo: &'static str,
     solo_hint: &'static str,
     host: &'static str,
@@ -1633,8 +1636,8 @@ fn server_texts(l: Lang) -> ServerTexts {
         Lang::En => ServerTexts {
             title: "Server",
             intro: "Pick how to play. The choice is saved and applied when you press Play.",
-            name_label: "YOUR NAME",
-            name_hint: "Jugador",
+            player_label: "PLAYER",
+            player_from: "Uses your profile account name.",
             solo: "Single player",
             solo_hint: "Play alone, no connection.",
             host: "Create server",
@@ -1660,8 +1663,8 @@ fn server_texts(l: Lang) -> ServerTexts {
         Lang::Es => ServerTexts {
             title: "Servidor",
             intro: "Elige como jugar. La opcion se guarda y se aplica al pulsar Play.",
-            name_label: "TU NOMBRE",
-            name_hint: "Jugador",
+            player_label: "JUGADOR",
+            player_from: "Se usa el nombre de tu cuenta de perfil.",
             solo: "Un jugador",
             solo_hint: "Juega solo, sin conexion.",
             host: "Crear servidor",
@@ -1687,8 +1690,8 @@ fn server_texts(l: Lang) -> ServerTexts {
         Lang::Pt => ServerTexts {
             title: "Servidor",
             intro: "Escolhe como jogar. A opcao fica guardada e aplica-se ao carregar em Jogar.",
-            name_label: "O TEU NOME",
-            name_hint: "Jugador",
+            player_label: "JOGADOR",
+            player_from: "Usa o nome da tua conta de perfil.",
             solo: "Um jogador",
             solo_hint: "Joga sozinho, sem ligacao.",
             host: "Criar servidor",
@@ -1714,8 +1717,8 @@ fn server_texts(l: Lang) -> ServerTexts {
         Lang::Fr => ServerTexts {
             title: "Serveur",
             intro: "Choisis comment jouer. Le choix est enregistre et applique au clic sur Jouer.",
-            name_label: "TON NOM",
-            name_hint: "Jugador",
+            player_label: "JOUEUR",
+            player_from: "Utilise le nom de ton compte de profil.",
             solo: "Solo",
             solo_hint: "Jouer seul, sans connexion.",
             host: "Creer un serveur",
@@ -1741,8 +1744,8 @@ fn server_texts(l: Lang) -> ServerTexts {
         Lang::De => ServerTexts {
             title: "Server",
             intro: "Wahle, wie du spielen willst. Die Wahl wird gespeichert und bei Play angewendet.",
-            name_label: "DEIN NAME",
-            name_hint: "Jugador",
+            player_label: "SPIELER",
+            player_from: "Nutzt den Namen deines Profilkontos.",
             solo: "Einzelspieler",
             solo_hint: "Allein spielen, ohne Verbindung.",
             host: "Server erstellen",
@@ -3096,7 +3099,7 @@ fn load_local_news() -> Vec<(String, String, String, String, String, String, usi
 fn ui_texts(l: Lang) -> UiTexts {
     match l {
         Lang::En => UiTexts {
-            sidebar_instances: "INSTANCES",
+            sidebar_instances: "Instances",
             play_setup: "INSTALLATION",
             instance_ready: "Ready",
             instance_replacement: "Replacement texture",
@@ -3178,7 +3181,7 @@ fn ui_texts(l: Lang) -> UiTexts {
             bench_locked: "This build has no FPS counter to measure. Pick another one; rd-132211 does work.",
         },
         Lang::Es => UiTexts {
-            sidebar_instances: "INSTANCIAS",
+            sidebar_instances: "Instancias",
             play_setup: "INSTALACIÓN",
             instance_ready: "Listo",
             instance_replacement: "Textura de reemplazo",
@@ -3260,7 +3263,7 @@ fn ui_texts(l: Lang) -> UiTexts {
             bench_locked: "Esta build no tiene contador de FPS que medir. Elige otra; la rd-132211 sí funciona.",
         },
         Lang::Pt => UiTexts {
-            sidebar_instances: "INSTÂNCIAS",
+            sidebar_instances: "Instâncias",
             play_setup: "INSTALAÇÃO",
             instance_ready: "Pronto",
             instance_replacement: "Textura substituta",
@@ -3342,7 +3345,7 @@ fn ui_texts(l: Lang) -> UiTexts {
             bench_locked: "Esta build não tem contador de FPS para medir. Escolhe outra; a rd-132211 funciona.",
         },
         Lang::Fr => UiTexts {
-            sidebar_instances: "INSTANCES",
+            sidebar_instances: "Instances",
             play_setup: "INSTALLATION",
             instance_ready: "Prêt",
             instance_replacement: "Texture de remplacement",
@@ -3424,7 +3427,7 @@ fn ui_texts(l: Lang) -> UiTexts {
             bench_locked: "Cette build n'a pas de compteur FPS à mesurer. Choisis-en une autre ; rd-132211 fonctionne.",
         },
         Lang::De => UiTexts {
-            sidebar_instances: "INSTANZEN",
+            sidebar_instances: "Instanzen",
             play_setup: "INSTALLATION",
             instance_ready: "Bereit",
             instance_replacement: "Ersatztextur",
@@ -6161,10 +6164,9 @@ fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, opts: &Opti
             alt_mobs: inst.alt_mobs && inst.game.supports_alt_mobs(),
             width: inst.width,
             height: inst.height,
-            // The shared library wins over the old per-instance picker.
+            // La skin activa de la pestana Skins es la unica que se aplica.
             skin: SkinStore::load()
                 .active_path()
-                .or_else(|| inst.skin.clone())
                 .filter(|_| inst.game.supports_skin()),
             red: RedOpts::from_opts(opts),
             evento,
@@ -8628,8 +8630,7 @@ mod ui {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
-    /// La esquina del jugador: avatar, nombre y la flecha que abre el perfil,
-    /// arriba a la derecha como la cuenta del launcher.
+    /// La esquina del jugador: avatar y nombre; el clic abre el perfil.
     fn top_account(
         ui: &mut egui::Ui,
         name: Option<&str>,
@@ -8641,7 +8642,7 @@ mod ui {
         let galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), TEXT);
         let tw = galley.size().x.min(150.0);
         let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(62.0 + tw, 40.0), egui::Sense::click());
+            ui.allocate_exact_size(egui::vec2(57.0 + tw, 40.0), egui::Sense::click());
         let h = ui
             .ctx()
             .animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
@@ -8679,18 +8680,6 @@ mod ui {
             &label,
             font,
             if name.is_some() { TEXT } else { SOFT },
-        );
-        // Flecha dentro de una moneda suave, como el boton de cuenta.
-        let cc = egui::pos2(rect.right() - 16.0, rect.center().y);
-        p.circle_filled(cc, 10.0, mix(GLASS_HI, acento_a(70), h));
-        let ink = egui::Stroke::new(1.7_f32, mix(MUTED, acento(), h));
-        p.line_segment(
-            [egui::pos2(cc.x - 3.8, cc.y - 1.8), egui::pos2(cc.x, cc.y + 2.0)],
-            ink,
-        );
-        p.line_segment(
-            [egui::pos2(cc.x, cc.y + 2.0), egui::pos2(cc.x + 3.8, cc.y - 1.8)],
-            ink,
         );
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
@@ -9116,7 +9105,7 @@ mod ui {
             Some([x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?])
         });
         let mut viewport = egui::ViewportBuilder::default()
-            .with_title(format!("{NAME} {}", env!("CARGO_PKG_VERSION")))
+            .with_title(NAME)
             .with_inner_size(tam.unwrap_or([1120.0, 680.0]))
             .with_min_inner_size([1000.0, 600.0])
             .with_icon(app_icon())
@@ -9368,6 +9357,21 @@ mod ui {
         out
     }
 
+    /// Nota en espanol para una release que en GitHub solo tiene ingles.
+    fn nota_especial(tag: &str) -> Option<&'static str> {
+        match tag {
+            "v0.1.0" => Some(
+                "Launcher y port en Rust de la primera versión de Minecraft (rd-132211).\n\n\
+                 - Instalador para Windows x64, se instala por usuario en `%LOCALAPPDATA%\\Rustium`, sin pedir permisos de administrador.\n\
+                 - Ejecuta el port de rd-132211 con las texturas de la copia que ya tengas en el PC, o con las suyas si no hay ninguna.\n\
+                 - Cinco idiomas: inglés, español, portugués, francés y alemán.\n\
+                 - Sin cuenta de Microsoft y sin descargar nada de Mojang.\n\n\
+                 El actualizador de la 0.1.0 lee el instalador de esta release junto con su `size` y su SHA-256 publicado, así que no se descarga ni se ejecuta nada si ambos no coinciden.",
+            ),
+            _ => None,
+        }
+    }
+
     /// Novedades del proyecto: las releases publicadas en GitHub. Sin red
     /// devuelve una lista vacia y la pestana usa el historial local.
     fn fetch_releases() -> Vec<ReleaseCard> {
@@ -9375,7 +9379,9 @@ mod ui {
         if std::env::var_os("RUSTIUM_SIN_RED").is_some() {
             return Vec::new();
         }
-        let url = "https://api.github.com/repos/DandiMC/Rustium/releases?per_page=12";
+        // Todas las releases publicadas, desde la primera (v0.1.0): asi las
+        // Novedades empiezan en el punto 0 y no en la dozaba mas reciente.
+        let url = "https://api.github.com/repos/DandiMC/Rustium/releases?per_page=100";
         let body = ureq::AgentBuilder::new()
             .timeout(std::time::Duration::from_secs(6))
             .build()
@@ -9397,6 +9403,12 @@ mod ui {
                 .unwrap_or_else(|| tag.clone());
             let date = fecha_release(&json_field(obj, "published_at").unwrap_or_default());
             let crudo = json_field(obj, "body").unwrap_or_default();
+            // Releases antiguas sin parte en espanol (v0.1.0 solo trae ingles):
+            // se usa su nota traducida para la tarjeta.
+            let crudo = match nota_especial(&tag) {
+                Some(es) => es.to_string(),
+                None => crudo,
+            };
             // La primera linea suele repetir el titulo de la release; la
             // tarjeta ya lo ensena, asi que no se repite en el cuerpo.
             let mut lineas = nota_espanola(&crudo);
@@ -10821,42 +10833,6 @@ mod ui {
                                     ui.end_row();
                                 }
                             });
-                        if d.game.supports_skin() {
-                        ui.add_space(6.0);
-                        let pt = profile_texts(self.lang);
-                        ui.horizontal(|ui| {
-                            let shown = d
-                                .skin
-                                .as_ref()
-                                .and_then(|p| p.file_name())
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_else(|| pt.skin_none.to_string());
-                            ui.label(
-                                RichText::new(shown)
-                                    .size(11.0)
-                                    .color(if d.skin.is_some() { TEXT } else { MUTED }),
-                            );
-                            if plain_button(ui, pt.skin_choose, 112.0, true).clicked() {
-                                if let Some(p) = elegir_skin() {
-                                    if skin_png_ok(&p) {
-                                        d.skin = Some(p);
-                                        skin_err = None;
-                                    } else {
-                                        skin_err = Some(pt.skin_bad);
-                                    }
-                                }
-                            }
-                            if d.skin.is_some()
-                                && plain_button(ui, pt.skin_clear, 108.0, false).clicked()
-                            {
-                                d.skin = None;
-                            }
-                        });
-                        ui.label(RichText::new(pt.skin_hint).size(10.0).color(MUTED));
-                        if let Some(e) = skin_err {
-                            ui.label(RichText::new(e).size(10.5).color(AMBER));
-                        }
-                        }
                     });
 
                     ui.add_space(12.0);
@@ -11436,54 +11412,6 @@ mod ui {
                     }
                     if inst.game.supports_alt_mobs() {
                         ui.checkbox(&mut inst.alt_mobs, u.extra_alt_mobs);
-                    }
-                    let skin_ok = inst.game.supports_skin();
-                    if skin_ok {
-                    ui.add_space(8.0);
-                    let pt = profile_texts(self.lang);
-                    ui.label(
-                        RichText::new(pt.skin_label)
-                            .size(10.5)
-                            .color(MUTED)
-                            .strong(),
-                    );
-                    ui.horizontal(|ui| {
-                        let shown = inst
-                            .skin
-                            .as_ref()
-                            .and_then(|p| p.file_name())
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| pt.skin_none.to_string());
-                        ui.label(
-                            RichText::new(shown)
-                                .size(11.5)
-                                .color(if inst.skin.is_some() { TEXT } else { MUTED }),
-                        );
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                if inst.skin.is_some()
-                                    && plain_button(ui, pt.skin_clear, 108.0, false).clicked()
-                                {
-                                    inst.skin = None;
-                                }
-                                if plain_button(ui, pt.skin_choose, 112.0, true).clicked() {
-                                    if let Some(p) = elegir_skin() {
-                                        if skin_png_ok(&p) {
-                                            inst.skin = Some(p);
-                                            skin_err = None;
-                                        } else {
-                                            skin_err = Some(pt.skin_bad);
-                                        }
-                                    }
-                                }
-                            },
-                        );
-                    });
-                    ui.label(RichText::new(pt.skin_hint).size(10.0).color(MUTED));
-                    if let Some(e) = skin_err {
-                        ui.label(RichText::new(e).size(10.5).color(AMBER));
-                    }
                     }
                     ui.add_space(6.0);
                     ui.label(RichText::new(u.instance_delete_hint).size(10.5).color(MUTED));
@@ -12664,16 +12592,16 @@ mod ui {
             opts.red_modo = red_modo_valido(&self.red_modo);
             opts.red_ip = limpiar_valor_config(&self.red_ip);
             opts.red_puerto = limpiar_valor_config(&self.red_puerto);
-            let nombre = limpiar_valor_config(&self.red_nombre);
-            opts.nombre = if nombre.is_empty() {
-                self.profile
-                    .as_ref()
-                    .and_then(|p| p.name.clone())
-                    .map(|n| limpiar_valor_config(&n))
-                    .unwrap_or_default()
-            } else {
-                nombre
-            };
+            // El nombre de jugador sale siempre de la cuenta de perfil; no hay
+            // campo de nombre en la pestana Servidor.
+            let nombre = self
+                .profile
+                .as_ref()
+                .and_then(|p| p.name.clone())
+                .map(|n| limpiar_valor_config(&n))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| limpiar_valor_config(&self.red_nombre));
+            opts.nombre = nombre;
             // La instancia elegida manda: la del evento lanza su build exclusiva
             // aunque los 90 minutos de la ventana ya hayan terminado.
             let inst = self.instances.get(self.sel).cloned();
@@ -13112,6 +13040,11 @@ mod ui {
             let u = ui_texts(self.lang);
             ui.spacing_mut().item_spacing.y = 6.0;
             let mut go: Option<Tab> = None;
+            // Solo se resalta la seccion activa: si la pagina de instancias
+            // tapa la pestana, ninguna pestana del rail queda encendida.
+            let en_instancias = self.show_instances && !self.show_new && !self.show_instance;
+            let pestana_visible =
+                !self.show_instances && !self.show_new && !self.show_instance && !self.show_importar;
             for (dest, icon, label) in [
                 (Tab::Home, NavIcon::Play, t.play),
                 (Tab::News, NavIcon::News, u.tab_news),
@@ -13120,7 +13053,7 @@ mod ui {
                 (Tab::Skins, NavIcon::Skins, skin_texts(self.lang).title),
                 (Tab::Server, NavIcon::Server, server_texts(self.lang).title),
             ] {
-                if rail_icon(ui, icon, label, self.tab == dest).clicked() {
+                if rail_icon(ui, icon, label, pestana_visible && self.tab == dest).clicked() {
                     go = Some(dest);
                 }
             }
@@ -13135,7 +13068,7 @@ mod ui {
                 ui,
                 NavIcon::Instances,
                 u.sidebar_instances,
-                self.show_instances,
+                en_instancias,
             )
             .clicked()
             {
@@ -13790,108 +13723,150 @@ mod ui {
                 .max_height(h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for (i, row) in self.worlds.iter().enumerate() {
-                        let confirm = self.confirm_delete.as_deref() == Some(row.id.as_str());
-                        let meta = match (row.size, row.modified) {
-                            (Some(n), Some(m)) => format!("{} · {}", bytes_txt(n), fecha_txt(m)),
-                            (Some(n), None) => bytes_txt(n),
-                            _ => u.world_none.to_string(),
-                        };
-                        let shown = instance_title(self.lang, &row.name, row.game);
-                        let dir = row.dir.display().to_string();
-                        // The actions keep their own cell on the right, so a
-                        // long name never pushes Play past the card edge.
-                        let mut btn_w = 86.0 + 120.0 + 12.0;
-                        if row.size.is_some() {
-                            btn_w += if confirm { 104.0 + 96.0 + 18.0 } else { 96.0 + 6.0 };
-                        }
-                        panel(ui, ui.available_width(), egui::vec2(18.0, 12.0), |ui| {
-                            let text_w = (ui.available_width() - btn_w - 12.0).max(100.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
+                    // Rejilla de tarjetas: miniatura del mundo (o el icono de
+                    // su build sobre el fondo de su epoca) y debajo los datos y
+                    // los botones ordenados.
+                    let aw = ui.available_width();
+                    let cols = if aw >= 860.0 {
+                        3
+                    } else if aw >= 580.0 {
+                        2
+                    } else {
+                        1
+                    };
+                    let gap = 12.0;
+                    let card_w = ((aw - gap * (cols - 1) as f32) / cols as f32).max(240.0);
+                    let mut idx = 0;
+                    while idx < self.worlds.len() {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for col in 0..cols {
+                                let i = idx + col;
+                                if i >= self.worlds.len() {
+                                    break;
+                                }
+                                let row = &self.worlds[i];
+                                let confirm = self.confirm_delete.as_deref() == Some(row.id.as_str());
+                                let meta = match (row.size, row.modified) {
+                                    (Some(n), Some(m)) => format!("{} · {}", bytes_txt(n), fecha_txt(m)),
+                                    (Some(n), None) => bytes_txt(n),
+                                    _ => u.world_none.to_string(),
+                                };
+                                let shown = instance_title(self.lang, &row.name, row.game);
+                                let dir = row.dir.display().to_string();
+                                let ver = version_instancia_de(row.game, row.evento);
                                 ui.allocate_ui_with_layout(
-                                    egui::vec2(text_w, 44.0),
-                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    egui::vec2(card_w, 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
                                     |ui| {
-                                        ui.set_width(text_w);
-                                        let (dot, _) = ui.allocate_exact_size(
-                                            egui::vec2(9.0, 9.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(
-                                            dot.center(),
-                                            4.0,
-                                            if row.size.is_some() { GREEN } else { MUTED },
-                                        );
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&shown)
-                                                    .size(14.0)
-                                                    .strong()
-                                                    .color(TEXT),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&shown);
-                                        ui.label(
-                                            RichText::new(version_instancia_de(
-                                                row.game, row.evento,
-                                            ))
-                                            .size(10.5)
-                                            .color(SOFT),
-                                        );
+                                        ui.set_width(card_w);
+                                        egui::Frame::NONE
+                                            .fill(GLASS)
+                                            .stroke(egui::Stroke::new(1.0_f32, EDGE))
+                                            .corner_radius(16)
+                                            .inner_margin(egui::Margin::symmetric(12, 12))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                let iw = ui.available_width();
+                                                let ih = (iw * 0.52).round().clamp(96.0, 150.0);
+                                                world_thumb(ui, row, iw, ih);
+                                                ui.add_space(9.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        disp(&shown, 15.5).color(TEXT),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(&shown);
+                                                ui.add_space(3.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    ui.label(
+                                                        RichText::new(&ver).size(10.5).color(SOFT),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new("·").size(10.5).color(MUTED),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&meta).size(10.5).color(
+                                                            if row.size.is_some() {
+                                                                SOFT
+                                                            } else {
+                                                                MUTED
+                                                            },
+                                                        ),
+                                                    );
+                                                });
+                                                ui.add_space(2.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&dir).size(9.5).color(MUTED),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(&dir);
+                                                ui.add_space(10.0);
+                                                let bw = ui.available_width();
+                                                if plain_button(ui, t.play, bw, true).clicked() {
+                                                    action = Some(WorldAction::Play(i));
+                                                }
+                                                ui.add_space(6.0);
+                                                let half = ((bw - 6.0) / 2.0).max(60.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    if row.size.is_some() {
+                                                        if confirm {
+                                                            if plain_button(
+                                                                ui,
+                                                                u.delete_sure,
+                                                                half,
+                                                                true,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                action = Some(WorldAction::Delete(i));
+                                                            }
+                                                            if plain_button(
+                                                                ui,
+                                                                u.cancel,
+                                                                half,
+                                                                true,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                action = Some(WorldAction::Cancel);
+                                                            }
+                                                        } else {
+                                                            if plain_button(ui, u.folder, half, true)
+                                                                .clicked()
+                                                            {
+                                                                action =
+                                                                    Some(WorldAction::OpenDir(i));
+                                                            }
+                                                            if plain_button(ui, u.delete, half, true)
+                                                                .clicked()
+                                                            {
+                                                                action = Some(WorldAction::Ask(i));
+                                                            }
+                                                        }
+                                                    } else if plain_button(ui, u.folder, bw, true)
+                                                        .clicked()
+                                                    {
+                                                        action = Some(WorldAction::OpenDir(i));
+                                                    }
+                                                });
+                                            });
                                     },
                                 );
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(btn_w, 44.0),
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        if plain_button(ui, t.play, 86.0, true).clicked() {
-                                            action = Some(WorldAction::Play(i));
-                                        }
-                                        if row.size.is_some() {
-                                            if confirm {
-                                                if plain_button(ui, u.delete_sure, 104.0, true)
-                                                    .clicked()
-                                                {
-                                                    action = Some(WorldAction::Delete(i));
-                                                }
-                                                if plain_button(ui, u.cancel, 96.0, true).clicked()
-                                                {
-                                                    action = Some(WorldAction::Cancel);
-                                                }
-                                            } else if plain_button(ui, u.delete, 96.0, true).clicked() {
-                                                action = Some(WorldAction::Ask(i));
-                                            }
-                                        }
-                                        if plain_button(ui, u.folder, 120.0, true).clicked() {
-                                            action = Some(WorldAction::OpenDir(i));
-                                        }
-                                    },
-                                );
-                            });
-                            ui.add_space(2.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(&meta).size(11.5).color(if row.size.is_some() {
-                                        SOFT
-                                    } else {
-                                        MUTED
-                                    }),
-                                );
-                                ui.add_space(8.0);
-                                ui.add(
-                                    egui::Label::new(RichText::new(&dir).size(10.0).color(MUTED))
-                                        .truncate(),
-                                )
-                                .on_hover_text(&dir);
-                            });
+                            }
                         });
-                        ui.add_space(8.0);
+                        idx += cols;
+                        if idx < self.worlds.len() {
+                            ui.add_space(gap);
+                        }
                     }
 
-                    ui.add_space(6.0);
+                    ui.add_space(10.0);
                     ui.label(disp(u.instances_title, 11.5).color(MUTED));
                     ui.label(RichText::new(u.instances_intro).size(12.0).color(SOFT));
                     ui.add_space(8.0);
@@ -14019,6 +13994,7 @@ mod ui {
             } else {
                 let skins = self.skins.skins.clone();
                 let active = self.skins.active.clone();
+                let dir = self.skins.dir.clone();
                 let mut use_file: Option<String> = None;
                 let mut delete_file: Option<String> = None;
                 let mut rename_file: Option<(String, String)> = None;
@@ -14028,63 +14004,196 @@ mod ui {
                     .max_height(h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for skin in skins {
-                            egui::Frame::NONE
-                                .fill(GLASS)
-                                .stroke(egui::Stroke::new(1.0_f32, EDGE))
-                                .corner_radius(RADIUS)
-                                .inner_margin(egui::Margin::symmetric(14, 10))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(&skin.name)
-                                                    .size(14.0)
-                                                    .strong()
-                                                    .color(TEXT),
-                                            );
-                                            let model = match skin.model {
-                                                SkinModel::Classic => t.classic,
-                                                SkinModel::Slim => t.slim,
-                                            };
-                                            ui.label(
-                                                RichText::new(model).size(10.5).color(MUTED),
-                                            );
-                                        });
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if plain_button(ui, t.delete, 82.0, false)
-                                                    .clicked()
-                                                {
-                                                    delete_file = Some(skin.file.clone());
-                                                }
-                                                if plain_button(ui, t.rename, 96.0, true)
-                                                    .clicked()
-                                                {
-                                                    rename_file = Some((
-                                                        skin.file.clone(),
-                                                        skin.name.clone(),
-                                                    ));
-                                                }
-                                                if active.as_deref() == Some(skin.file.as_str()) {
-                                                    ui.label(
-                                                        RichText::new(t.active)
-                                                            .size(10.0)
-                                                            .strong()
-                                                            .color(GREEN),
+                        // Tarjetas como el launcher oficial: vista previa 3D
+                        // del personaje (se gira arrastrando), nombre, modelo y
+                        // acciones.
+                        let aw = ui.available_width();
+                        let cols = if aw >= 900.0 {
+                            4
+                        } else if aw >= 680.0 {
+                            3
+                        } else if aw >= 450.0 {
+                            2
+                        } else {
+                            1
+                        };
+                        let gap = 12.0;
+                        let card_w =
+                            ((aw - gap * (cols - 1) as f32) / cols as f32).max(180.0);
+                        let mut idx = 0;
+                        while idx < skins.len() {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                for col in 0..cols {
+                                    let j = idx + col;
+                                    if j >= skins.len() {
+                                        break;
+                                    }
+                                    let skin = &skins[j];
+                                    let is_active = active.as_deref() == Some(skin.file.as_str());
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(card_w, 0.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(card_w);
+                                            egui::Frame::NONE
+                                                .fill(GLASS)
+                                                .stroke(egui::Stroke::new(
+                                                    if is_active { 1.5_f32 } else { 1.0_f32 },
+                                                    if is_active {
+                                                        acento_a(170)
+                                                    } else {
+                                                        EDGE
+                                                    },
+                                                ))
+                                                .corner_radius(16)
+                                                .inner_margin(egui::Margin::symmetric(12, 12))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    let iw = ui.available_width();
+                                                    let ph = (iw * 0.82).round().clamp(130.0, 178.0);
+                                                    skin_preview(
+                                                        ui,
+                                                        &dir,
+                                                        &skin.file,
+                                                        skin.model,
+                                                        iw,
+                                                        ph,
                                                     );
-                                                } else if plain_button(ui, t.use_skin, 76.0, true)
-                                                    .clicked()
-                                                {
-                                                    use_file = Some(skin.file.clone());
-                                                }
-                                            },
-                                        );
-                                    });
-                                });
-                            ui.add_space(8.0);
+                                                    ui.add_space(8.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            disp(&skin.name, 14.5)
+                                                                .color(TEXT),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(&skin.name);
+                                                    ui.add_space(3.0);
+                                                    ui.horizontal(|ui| {
+                                                        let model = match skin.model {
+                                                            SkinModel::Classic => t.classic,
+                                                            SkinModel::Slim => t.slim,
+                                                        };
+                                                        ui.label(
+                                                            RichText::new(model)
+                                                                .size(10.5)
+                                                                .color(MUTED),
+                                                        );
+                                                        if is_active {
+                                                            ui.with_layout(
+                                                                egui::Layout::right_to_left(
+                                                                    egui::Align::Center,
+                                                                ),
+                                                                |ui| {
+                                                                    egui::Frame::NONE
+                                                                        .fill(Color32::from_rgba_unmultiplied(
+                                                                            120, 220, 160, 26,
+                                                                        ))
+                                                                        .stroke(egui::Stroke::new(
+                                                                            1.0_f32,
+                                                                            Color32::from_rgba_unmultiplied(
+                                                                                120, 220, 160, 120,
+                                                                            ),
+                                                                        ))
+                                                                        .corner_radius(9)
+                                                                        .inner_margin(egui::Margin::symmetric(7, 2))
+                                                                        .show(ui, |ui| {
+                                                                            ui.label(
+                                                                                RichText::new(
+                                                                                    t.active,
+                                                                                )
+                                                                                .size(9.5)
+                                                                                .strong()
+                                                                                .color(GREEN),
+                                                                            );
+                                                                        });
+                                                                },
+                                                            );
+                                                        }
+                                                    });
+                                                    ui.add_space(8.0);
+                                                    let bw = ui.available_width();
+                                                    let half =
+                                                        ((bw - 6.0) / 2.0).max(60.0);
+                                                    if is_active {
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            if plain_button(
+                                                                ui,
+                                                                t.rename,
+                                                                half,
+                                                                true,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                rename_file = Some((
+                                                                    skin.file.clone(),
+                                                                    skin.name.clone(),
+                                                                ));
+                                                            }
+                                                            if plain_button(
+                                                                ui,
+                                                                t.delete,
+                                                                half,
+                                                                false,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                delete_file =
+                                                                    Some(skin.file.clone());
+                                                            }
+                                                        });
+                                                    } else {
+                                                        if plain_button(
+                                                            ui,
+                                                            t.use_skin,
+                                                            bw,
+                                                            true,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            use_file =
+                                                                Some(skin.file.clone());
+                                                        }
+                                                        ui.add_space(6.0);
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            if plain_button(
+                                                                ui,
+                                                                t.rename,
+                                                                half,
+                                                                true,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                rename_file = Some((
+                                                                    skin.file.clone(),
+                                                                    skin.name.clone(),
+                                                                ));
+                                                            }
+                                                            if plain_button(
+                                                                ui,
+                                                                t.delete,
+                                                                half,
+                                                                false,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                delete_file =
+                                                                    Some(skin.file.clone());
+                                                            }
+                                                        });
+                                                    }
+                                                });
+                                        },
+                                    );
+                                }
+                            });
+                            idx += cols;
+                            if idx < skins.len() {
+                                ui.add_space(gap);
+                            }
                         }
                     });
 
@@ -14125,19 +14234,25 @@ mod ui {
             ui.add_space(10.0);
 
             let mut cambio = false;
+            let jugador = self
+                .profile
+                .as_ref()
+                .and_then(|p| p.name.clone())
+                .or_else(|| Some(self.red_nombre.clone()).filter(|n| !n.trim().is_empty()))
+                .unwrap_or_default();
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(t.name_label).size(10.0).color(MUTED).strong());
+                ui.label(RichText::new(t.player_label).size(10.0).color(MUTED).strong());
                 ui.add_space(4.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.red_nombre)
-                        .char_limit(24)
-                        .hint_text(t.name_hint)
-                        .desired_width(320.0),
-                );
-                if resp.changed() {
-                    cambio = true;
-                }
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if jugador.is_empty() { "—" } else { &jugador })
+                            .size(15.0)
+                            .strong()
+                            .color(TEXT),
+                    );
+                    ui.label(RichText::new(t.player_from).size(10.5).color(MUTED));
+                });
             });
             ui.add_space(10.0);
 
@@ -14229,22 +14344,10 @@ mod ui {
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.srv_nombre)
-                                .char_limit(28)
-                                .hint_text(t.name_label)
-                                .desired_width(190.0),
-                        );
-                        ui.add_space(6.0);
                         if plain_button(ui, t.save, 200.0, true).clicked() {
                             match parse_destino(&self.red_ip, &self.red_puerto) {
                                 Ok(d) => {
-                                    let nombre = limpiar_valor_config(&self.srv_nombre);
-                                    let nombre = if nombre.is_empty() {
-                                        d.direccion()
-                                    } else {
-                                        nombre
-                                    };
+                                    let nombre = d.direccion();
                                     self.servidores.retain(|s| {
                                         !(s.host.eq_ignore_ascii_case(&d.host)
                                             && s.puerto == d.puerto)
@@ -14817,9 +14920,6 @@ mod ui {
                                             Some(t.legal)
                                         };
                                     }
-                                    ui.add_space(16.0);
-                                    ui.label(disp(format!("v{VERSION}"), 10.5).color(MUTED))
-                                        .on_hover_text(u.version_label);
                                 },
                             );
                         },
@@ -14923,56 +15023,73 @@ mod ui {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            let (rect, _) = ui.allocate_exact_size(
-                                                egui::vec2(9.0, 9.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            ui.painter().circle_filled(rect.center(), 4.0, GREEN);
-                                            ui.add_space(2.0);
-                                            ui.label(
-                                                RichText::new(fill(
-                                                    if n == 1 {
-                                                        u.online_players_one
-                                                    } else {
-                                                        u.online_players_many
-                                                    },
-                                                    "{n}",
-                                                    &n.to_string(),
+                                            let t = ui.input(|i| i.time) as f32;
+                                            let pulso = ((t * 2.4).sin() * 0.5 + 0.5) as f32;
+                                            let verde = Color32::from_rgb(88, 230, 152);
+                                            egui::Frame::NONE
+                                                .fill(Color32::from_rgba_unmultiplied(88, 230, 152, 22))
+                                                .stroke(egui::Stroke::new(
+                                                    1.0_f32,
+                                                    Color32::from_rgba_unmultiplied(88, 230, 152, 110),
                                                 ))
-                                                .size(12.5)
-                                                .color(GREEN),
+                                                .corner_radius(18)
+                                                .inner_margin(egui::Margin::symmetric(12, 6))
+                                                .show(ui, |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                                    // La pildora se dibuja de derecha a
+                                                    // izquierda: texto, numero y punto.
+                                                    let full = fill(
+                                                        if n == 1 {
+                                                            u.online_players_one
+                                                        } else {
+                                                            u.online_players_many
+                                                        },
+                                                        "{n}",
+                                                        &n.to_string(),
+                                                    );
+                                                    let texto = full
+                                                        .replacen(&n.to_string(), "", 1)
+                                                        .trim()
+                                                        .to_string();
+                                                    ui.label(
+                                                        RichText::new(texto)
+                                                            .size(12.5)
+                                                            .strong()
+                                                            .color(Color32::from_rgb(
+                                                                232, 248, 238,
+                                                            )),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(n.to_string())
+                                                            .size(15.0)
+                                                            .strong()
+                                                            .color(verde),
+                                                    );
+                                                    let (rect, _) = ui.allocate_exact_size(
+                                                        egui::vec2(14.0, 14.0),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    let c = rect.center();
+                                                    ui.painter().circle_filled(
+                                                        c,
+                                                        4.0 + 3.0 * pulso,
+                                                        Color32::from_rgba_unmultiplied(
+                                                            88,
+                                                            230,
+                                                            152,
+                                                            (90.0 * (1.0 - pulso)) as u8,
+                                                        ),
+                                                    );
+                                                    ui.painter().circle_filled(c, 3.8, verde);
+                                                });
+                                            ui.ctx().request_repaint_after(
+                                                std::time::Duration::from_millis(40),
                                             );
                                         },
                                     );
                                 }
                             });
                             ui.add_space(GAP_M);
-                            if tab == Tab::News {
-                                ui.add_space(6.0);
-                                egui::Frame::NONE
-                                    .fill(Color32::from_rgba_unmultiplied(255, 176, 64, 16))
-                                    .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 176, 64, 90)))
-                                    .corner_radius(10)
-                                    .inner_margin(egui::Margin::symmetric(12, 8))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(
-                                                RichText::new("BETA")
-                                                    .size(10.5)
-                                                    .strong()
-                                                    .color(AMBER),
-                                            );
-                                            ui.add_space(4.0);
-                                            ui.label(
-                                                RichText::new(beta_note(self.lang))
-                                                    .size(11.0)
-                                                    .color(SOFT),
-                                            );
-                                        });
-                                    });
-                                ui.add_space(GAP_XS);
-                            }
                             ui.add_space(10.0);
 
                             self.update_banner(ui, ctx);
@@ -15386,7 +15503,16 @@ mod ui {
                                 // instead of pushing the footer off the window.
                                 let h = (ui.available_height() - 46.0).max(140.0);
                                 let mut go_tab = None;
-                                egui::ScrollArea::vertical()
+                                // Arnes: `RUSTIUM_NEWS_SCROLL=<px>` abre la lista ya
+                                // desplazada para las capturas de las ultimas tarjetas.
+                                let mut news_scroll = egui::ScrollArea::vertical();
+                                if let Some(y) = std::env::var("RUSTIUM_NEWS_SCROLL")
+                                    .ok()
+                                    .and_then(|v| v.parse::<f32>().ok())
+                                {
+                                    news_scroll = news_scroll.vertical_scroll_offset(y);
+                                }
+                                news_scroll
                                     .max_height(h)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
@@ -15512,7 +15638,11 @@ mod ui {
                                                 r.body.clone(),
                                                 r.tag.clone(),
                                                 None,
-                                                Some(art_release(idx)),
+                                                if portadas_noticias::portada(&r.tag).is_some() {
+                                                    None
+                                                } else {
+                                                    Some(art_release(idx))
+                                                },
                                             ));
                                         }
                                         for (i, item) in version_news(self.lang).iter().enumerate() {
@@ -15622,13 +15752,20 @@ mod ui {
                                             self.news_open.resize(cards.len(), false);
                                         }
                                         let mut open_flags = std::mem::take(&mut self.news_open);
-                                        let cols = if ui.available_width() >= 780.0 { 2 } else { 1 };
-                                        let gap = 12.0;
-                                        let card_w = if cols == 2 {
-                                            ((ui.available_width() - gap) / 2.0).max(260.0)
+                                        // Tarjetas verticales tipo tienda: 4 columnas en
+                                        // escritorio y menos segun se estrecha la ventana.
+                                        let aw = ui.available_width();
+                                        let cols = if aw >= 860.0 {
+                                            4
+                                        } else if aw >= 640.0 {
+                                            3
+                                        } else if aw >= 430.0 {
+                                            2
                                         } else {
-                                            ui.available_width()
+                                            1
                                         };
+                                        let gap = 12.0;
+                                        let card_w = ((aw - gap * (cols - 1) as f32) / cols as f32).max(230.0);
                                         let mut idx = 0;
                                         while idx < cards.len() {
                                             ui.horizontal_top(|ui| {
@@ -16382,6 +16519,457 @@ mod ui {
         }
     }
 
+    /// Color de acento por epoca del juego, para el fondo de la miniatura de
+    /// un mundo cuando no hay captura.
+    fn era_color(game: GameVersion) -> (u8, u8, u8) {
+        let id = game.id();
+        if id.starts_with("0.28") || id.starts_with("0.29") || id.starts_with("0.30") {
+            (176, 38, 124)
+        } else if id.starts_with("0.24")
+            || id.starts_with("0.25")
+            || id.starts_with("0.26")
+            || id.starts_with("0.27")
+        {
+            (196, 46, 96)
+        } else if let Some(rest) = id.strip_prefix("c0.0.") {
+            let n = rest.chars().take_while(|c| c.is_ascii_digit()).collect::<String>();
+            if n.parse::<u32>().ok().is_some_and(|n| n >= 11) {
+                (178, 82, 34)
+            } else {
+                (92, 52, 168)
+            }
+        } else if id.starts_with("mc-") {
+            (92, 52, 168)
+        } else {
+            (26, 122, 116)
+        }
+    }
+
+    /// Textura desde un PNG del disco (capturas de mundo, skins), guardada en
+    /// egui y rehecha si el archivo cambia.
+    fn disk_tex(
+        ctx: &egui::Context,
+        path: &Path,
+        nearest: bool,
+    ) -> Option<egui::TextureHandle> {
+        let meta = std::fs::metadata(path).ok()?;
+        let stamp = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let key = format!("{}|{}", path.to_string_lossy(), stamp);
+        let id = egui::Id::new(("disk-tex", key.clone()));
+        if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+            return Some(t);
+        }
+        let bytes = std::fs::read(path).ok()?;
+        let img = png_color_image(&bytes)?;
+        let opts = if nearest {
+            egui::TextureOptions::NEAREST
+        } else {
+            egui::TextureOptions::LINEAR
+        };
+        let tex = ctx.load_texture(key, img, opts);
+        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+        Some(tex)
+    }
+
+    /// Miniatura de la tarjeta de un mundo: su captura (screenshot.png, que el
+    /// juego guarda al entrar por primera vez) o, si no la hay, el icono de su
+    /// build sobre el fondo de su epoca.
+    fn world_thumb(ui: &mut egui::Ui, row: &WorldRow, w: f32, h: f32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+        let p = ui.painter().with_clip_rect(rect);
+        let (er, eg, eb) = era_color(row.game);
+        p.rect_filled(
+            rect,
+            12.0,
+            Color32::from_rgb(er / 5 + 16, eg / 5 + 13, eb / 5 + 18),
+        );
+        p.circle_filled(
+            rect.right_top() + egui::vec2(-w * 0.14, h * 0.22),
+            w * 0.34,
+            Color32::from_rgba_unmultiplied(er, eg, eb, 46),
+        );
+        p.circle_filled(
+            rect.right_top() + egui::vec2(-w * 0.10, h * 0.18),
+            w * 0.22,
+            Color32::from_rgba_unmultiplied(er, eg, eb, 54),
+        );
+        let mut pintada = false;
+        for nombre in ["screenshot.png", "captura.png", "thumb.png"] {
+            let ruta = row.dir.join(nombre);
+            if ruta.is_file() {
+                if let Some(tex) = disk_tex(ui.ctx(), &ruta, false) {
+                    let s = tex.size_vec2();
+                    if s.x > 0.0 && s.y > 0.0 {
+                        let e = (w / s.x).max(h / s.y);
+                        let sw = s.x * e;
+                        let sh = s.y * e;
+                        let uv = egui::Rect::from_center_size(
+                            egui::pos2(0.5, 0.5),
+                            egui::vec2((w / sw).min(1.0), (h / sh).min(1.0)),
+                        );
+                        p.image(tex.id(), rect, uv, Color32::WHITE);
+                    }
+                    pintada = true;
+                }
+                break;
+            }
+        }
+        if !pintada {
+            let ppp = ui.ctx().pixels_per_point().max(0.5);
+            let px = ((h * 0.66 * ppp).round() as usize).max(16);
+            if let Some(tex) = version_icon_tex(ui.ctx(), row.game, px) {
+                let side = px as f32 / ppp;
+                let dst = egui::Rect::from_center_size(rect.center(), egui::vec2(side, side));
+                p.image(
+                    tex.id(),
+                    dst,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+        }
+        p.rect_stroke(
+            rect,
+            12.0,
+            egui::Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    /// Vista previa 3D de una skin, como el Minecraft Launcher: un muneco de
+    /// cubos (cabeza, torso, brazos y piernas) texturados con el PNG, con
+    /// sombreado, animacion de reposo y giro arrastrando con el raton. El
+    /// modelo slim usa brazos de 3 px de ancho; las pieles antiguas de 64x32
+    /// espejan el brazo y la pierna izquierdos.
+    fn skin_preview(
+        ui: &mut egui::Ui,
+        dir: &Path,
+        file: &str,
+        model: SkinModel,
+        w: f32,
+        h: f32,
+    ) {
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
+        let ctx = ui.ctx().clone();
+        // Giro (yaw, pitch) guardado por skin. Arrastrar con el raton lo mueve.
+        let key = egui::Id::new(("skin-view", file));
+        // RUSTIUM_SKIN_YAW / RUSTIUM_SKIN_PITCH solo fijan el angulo inicial
+        // para las capturas del arnes; el jugador gira arrastrando.
+        let inicial = || {
+            let num = |k: &str, d: f32| {
+                std::env::var(k)
+                    .ok()
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .unwrap_or(d)
+            };
+            (
+                num("RUSTIUM_SKIN_YAW", 0.55f32),
+                num("RUSTIUM_SKIN_PITCH", 0.0f32),
+            )
+        };
+        let mut ang = ctx
+            .data(|d| d.get_temp::<(f32, f32)>(key))
+            .unwrap_or_else(inicial);
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            // Horizontal: el personaje gira en el mismo sentido que el arrastre.
+            ang.0 += d.x * 0.011;
+            ang.1 = (ang.1 + d.y * 0.008).clamp(-0.5, 0.75);
+            ctx.data_mut(|d| d.insert_temp(key, ang));
+        }
+        if resp.hovered() {
+            ctx.set_cursor_icon(if resp.dragged() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
+        }
+        // La animacion de reposo corre mientras la tarjeta esta visible.
+        ctx.request_repaint();
+        let p = ui.painter().with_clip_rect(rect);
+        // Fondo a juego con el launcher: panel oscuro, resplandor magenta
+        // detras del muneco y una luz suave de suelo.
+        p.rect_filled(rect, 10.0, Color32::from_rgb(24, 17, 30));
+        let c = rect.center();
+        p.circle_filled(
+            c + egui::vec2(0.0, -h * 0.06),
+            w * 0.44,
+            Color32::from_rgba_unmultiplied(172, 40, 128, 18),
+        );
+        p.circle_filled(
+            c + egui::vec2(0.0, -h * 0.06),
+            w * 0.30,
+            Color32::from_rgba_unmultiplied(255, 61, 146, 16),
+        );
+        p.circle_filled(
+            c + egui::vec2(0.0, h * 0.36),
+            w * 0.24,
+            Color32::from_rgba_unmultiplied(8, 5, 12, 46),
+        );
+        p.circle_filled(
+            c + egui::vec2(0.0, h * 0.36),
+            w * 0.15,
+            Color32::from_rgba_unmultiplied(8, 5, 12, 52),
+        );
+
+        let ruta = dir.join(file);
+        if let Some(tex) = disk_tex(&ctx, &ruta, true) {
+            let size = tex.size_vec2();
+            let legacy = size.y <= 32.5;
+            let aw = if matches!(model, SkinModel::Slim) { 3.0 } else { 4.0 };
+            let t = ui.input(|i| i.time) as f32;
+            // Angulos: el giro del jugador mas un vaiven de reposo.
+            let yaw = ang.0 + (t * 0.55).sin() * 0.075;
+            let pitch = ang.1 + 0.05 + (t * 0.40).sin() * 0.012;
+            // Animacion de reposo: respiracion, brazos y cabeza.
+            let resp_y = (t * 1.5).sin() * 0.11;
+            let cabeza_yaw = (t * 0.52).sin() * 0.11;
+            let cabeza_pitch = (t * 0.74).sin() * 0.035;
+            let brazo = (t * 1.30).sin() * 0.055;
+            let escala = ((h * 0.82) / 32.0).min((w * 0.60) / 18.0);
+
+            let (sy, cy) = yaw.sin_cos();
+            let (sp, cp) = pitch.sin_cos();
+            let girar = |q: [f32; 3]| -> [f32; 3] {
+                let (x, y, z) = (q[0], q[1] - 16.0, q[2]);
+                let x1 = x * cy + z * sy;
+                let z1 = -x * sy + z * cy;
+                let y2 = y * cp - z1 * sp;
+                let z2 = y * sp + z1 * cp;
+                [x1, y2, z2]
+            };
+            let girar_normal = |n: [f32; 3]| -> [f32; 3] {
+                let x1 = n[0] * cy + n[2] * sy;
+                let z1 = -n[0] * sy + n[2] * cy;
+                let y2 = n[1] * cp - z1 * sp;
+                let z2 = n[1] * sp + z1 * cp;
+                [x1, y2, z2]
+            };
+            let cam_d = 56.0f32;
+            let proyectar = |q: [f32; 3]| -> egui::Pos2 {
+                let f = cam_d / (cam_d - q[2]);
+                egui::pos2(
+                    rect.center().x + q[0] * f * escala,
+                    rect.center().y - q[1] * f * escala,
+                )
+            };
+            // Pivotes: la cabeza en el cuello y los brazos en el hombro.
+            let ch = cabeza_yaw.sin_cos();
+            let cpitch = cabeza_pitch.sin_cos();
+            let mut mover = |pt: [f32; 3], part: u8| -> [f32; 3] {
+                let (mut x, mut y, mut z) = (pt[0], pt[1], pt[2]);
+                match part {
+                    1 => {
+                        let xr = x * ch.1 + z * ch.0;
+                        let zr = -x * ch.0 + z * ch.1;
+                        let yy = y - 24.0;
+                        let y2 = yy * cpitch.1 - zr * cpitch.0;
+                        let z2 = yy * cpitch.0 + zr * cpitch.1;
+                        x = xr;
+                        y = 24.0 + y2 + resp_y;
+                        z = z2;
+                    }
+                    2 | 3 => {
+                        let a = if part == 2 { -brazo } else { brazo };
+                        let (s, c) = a.sin_cos();
+                        let yy = y - 23.5;
+                        let y2 = yy * c - z * s;
+                        let z2 = yy * s + z * c;
+                        y = 23.5 + y2 + resp_y;
+                        z = z2;
+                    }
+                    0 => {
+                        y += resp_y;
+                    }
+                    _ => {}
+                }
+                [x, y, z]
+            };
+
+            // Cajas: (u, v, ancho, alto, fondo, x0, x1, y0, y1, z0, z1,
+            //          holgura, espejo, parte).
+            let mut cajas: Vec<(f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, bool, u8)> =
+                Vec::with_capacity(12);
+            // Base.
+            cajas.push((0.0, 0.0, 8.0, 8.0, 8.0, -4.0, 4.0, 24.0, 32.0, -4.0, 4.0, 0.0, false, 1));
+            cajas.push((16.0, 16.0, 8.0, 12.0, 4.0, -4.0, 4.0, 12.0, 24.0, -2.0, 2.0, 0.0, false, 0));
+            cajas.push((40.0, 16.0, aw, 12.0, 4.0, -4.0 - aw, -4.0, 12.0, 24.0, -2.0, 2.0, 0.0, false, 2));
+            if legacy {
+                cajas.push((40.0, 16.0, aw, 12.0, 4.0, 4.0, 4.0 + aw, 12.0, 24.0, -2.0, 2.0, 0.0, true, 3));
+                cajas.push((0.0, 16.0, 4.0, 12.0, 4.0, -4.0, 0.0, 0.0, 12.0, -2.0, 2.0, 0.0, false, 4));
+                cajas.push((0.0, 16.0, 4.0, 12.0, 4.0, 0.0, 4.0, 0.0, 12.0, -2.0, 2.0, 0.0, true, 5));
+            } else {
+                cajas.push((32.0, 48.0, aw, 12.0, 4.0, 4.0, 4.0 + aw, 12.0, 24.0, -2.0, 2.0, 0.0, false, 3));
+                cajas.push((0.0, 16.0, 4.0, 12.0, 4.0, -4.0, 0.0, 0.0, 12.0, -2.0, 2.0, 0.0, false, 4));
+                cajas.push((16.0, 48.0, 4.0, 12.0, 4.0, 0.0, 4.0, 0.0, 12.0, -2.0, 2.0, 0.0, false, 5));
+                // Segunda capa (sombrero, chaqueta, mangas y pantalon).
+                cajas.push((32.0, 0.0, 8.0, 8.0, 8.0, -4.0, 4.0, 24.0, 32.0, -4.0, 4.0, 0.5, false, 1));
+                cajas.push((16.0, 32.0, 8.0, 12.0, 4.0, -4.0, 4.0, 12.0, 24.0, -2.0, 2.0, 0.25, false, 0));
+                cajas.push((40.0, 32.0, aw, 12.0, 4.0, -4.0 - aw, -4.0, 12.0, 24.0, -2.0, 2.0, 0.25, false, 2));
+                cajas.push((48.0, 48.0, aw, 12.0, 4.0, 4.0, 4.0 + aw, 12.0, 24.0, -2.0, 2.0, 0.25, false, 3));
+                cajas.push((0.0, 32.0, 4.0, 12.0, 4.0, -4.0, 0.0, 0.0, 12.0, -2.0, 2.0, 0.25, false, 4));
+                cajas.push((0.0, 48.0, 4.0, 12.0, 4.0, 0.0, 4.0, 0.0, 12.0, -2.0, 2.0, 0.25, false, 5));
+            }
+
+            // Luz desde arriba, delante y a la izquierda, atada a la camara.
+            let luz = {
+                let l = [-0.35f32, 0.65, 0.68];
+                let n = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
+                [l[0] / n, l[1] / n, l[2] / n]
+            };
+            struct Carta {
+                prof: f32,
+                pts: [egui::Pos2; 4],
+                uvs: [[f32; 2]; 4],
+                color: Color32,
+            }
+            let mut caras: Vec<Carta> = Vec::with_capacity(72);
+            for &(u0, v0, bw, bh, bd, x0, x1, y0, y1, z0, z1, holgura, espejo, part) in &cajas {
+                let (x0, x1, y0, y1, z0, z1) = (
+                    x0 - holgura,
+                    x1 + holgura,
+                    y0 - holgura,
+                    y1 + holgura,
+                    z0 - holgura,
+                    z1 + holgura,
+                );
+                // (rectangulo UV en pixeles de la textura, 4 esquinas, normal)
+                let rects: [((f32, f32, f32, f32), [[f32; 3]; 4], [f32; 3]); 6] = [
+                    // Frente (+z)
+                    (
+                        (u0 + bd, v0 + bd, bw, bh),
+                        [
+                            [x0, y1, z1],
+                            [x1, y1, z1],
+                            [x1, y0, z1],
+                            [x0, y0, z1],
+                        ],
+                        [0.0, 0.0, 1.0],
+                    ),
+                    // Espalda (-z)
+                    (
+                        (u0 + bd + bw + bd, v0 + bd, bw, bh),
+                        [
+                            [x1, y1, z0],
+                            [x0, y1, z0],
+                            [x0, y0, z0],
+                            [x1, y0, z0],
+                        ],
+                        [0.0, 0.0, -1.0],
+                    ),
+                    // Arriba (+y)
+                    (
+                        (u0 + bd, v0, bw, bd),
+                        [
+                            [x0, y1, z0],
+                            [x1, y1, z0],
+                            [x1, y1, z1],
+                            [x0, y1, z1],
+                        ],
+                        [0.0, 1.0, 0.0],
+                    ),
+                    // Abajo (-y)
+                    (
+                        (u0 + bd + bw, v0, bw, bd),
+                        [
+                            [x0, y0, z1],
+                            [x1, y0, z1],
+                            [x1, y0, z0],
+                            [x0, y0, z0],
+                        ],
+                        [0.0, -1.0, 0.0],
+                    ),
+                    // Lado derecho del muneco (-x)
+                    (
+                        (u0, v0 + bd, bd, bh),
+                        [
+                            [x0, y1, z0],
+                            [x0, y1, z1],
+                            [x0, y0, z1],
+                            [x0, y0, z0],
+                        ],
+                        [-1.0, 0.0, 0.0],
+                    ),
+                    // Lado izquierdo del muneco (+x)
+                    (
+                        (u0 + bd + bw, v0 + bd, bd, bh),
+                        [
+                            [x1, y1, z1],
+                            [x1, y1, z0],
+                            [x1, y0, z0],
+                            [x1, y0, z1],
+                        ],
+                        [1.0, 0.0, 0.0],
+                    ),
+                ];
+                for (rect_uv, corners, normal) in rects {
+                    let (ru, rv, rw, rh) = rect_uv;
+                    if ru + rw > size.x + 0.5 || rv + rh > size.y + 0.5 {
+                        continue;
+                    }
+                    let (ua, ub) = if espejo { (ru + rw, ru) } else { (ru, ru + rw) };
+                    let esquinas_uv = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+                    let mut pts = [egui::Pos2::ZERO; 4];
+                    let mut uvs = [[0.0f32; 2]; 4];
+                    let mut prof = 0.0f32;
+                    for i in 0..4 {
+                        let m = mover(corners[i], part);
+                        let g = girar(m);
+                        prof += g[2];
+                        pts[i] = proyectar(g);
+                        let (cu, cv) = esquinas_uv[i];
+                        let u = ua + (ub - ua) * cu;
+                        let v = rv + rh * cv;
+                        uvs[i] = [u / size.x, v / size.y];
+                    }
+                    let n = girar_normal(normal);
+                    let lambert = (n[0] * luz[0] + n[1] * luz[1] + n[2] * luz[2]).max(0.0);
+                    let brillo = (0.58 + 0.42 * lambert).clamp(0.45, 1.0);
+                    let s = (255.0 * brillo).round() as u8;
+                    caras.push(Carta {
+                        prof: prof * 0.25,
+                        pts,
+                        uvs,
+                        color: Color32::from_rgba_unmultiplied(s, s, s, 255),
+                    });
+                }
+            }
+            // Pintor del lejano al cercano.
+            caras.sort_by(|a, b| a.prof.partial_cmp(&b.prof).unwrap_or(std::cmp::Ordering::Equal));
+            let mut mesh = egui::Mesh::with_texture(tex.id());
+            for cara in &caras {
+                let base = mesh.vertices.len() as u32;
+                for i in 0..4 {
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: cara.pts[i],
+                        uv: egui::pos2(cara.uvs[i][0], cara.uvs[i][1]),
+                        color: cara.color,
+                    });
+                }
+                mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+            p.add(egui::Shape::mesh(mesh));
+        }
+        p.rect_stroke(
+            rect,
+            10.0,
+            egui::Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
+
     fn cover_image(ui: &mut egui::Ui, name: &'static str, bytes: &'static [u8], w: f32, h: f32) {
         let id = egui::Id::new(("cover", name));
         let tex = ui
@@ -16544,12 +17132,19 @@ mod ui {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let w = ui.available_width();
-                if let Some(art) = art {
+                // Cada release lleva su portada vertical (mas alta que ancha);
+                // el respaldo local sin red sigue con su captura de ancho.
+                if let Some((name, bytes)) = portadas_noticias::portada(version) {
+                    let ph = (w * 4.0 / 3.0).round();
+                    cover_image(ui, name, bytes, w, ph);
+                    ui.add_space(10.0);
+                } else if let Some(art) = art {
                     let h = (w * 9.0 / 16.0).clamp(112.0, 230.0);
                     art_thumb(ui, art, w, h);
                     ui.add_space(10.0);
                 }
-                ui.label(disp(title, 18.0).color(TEXT));
+                let titulo_tam = if w < 340.0 { 16.0 } else { 18.0 };
+                ui.label(disp(title, titulo_tam).color(TEXT));
                 ui.add_space(3.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(date).size(11.5).color(MUTED));
@@ -16569,20 +17164,6 @@ mod ui {
                                         .size(10.5)
                                         .strong()
                                         .color(kind_color),
-                                );
-                            });
-                    }
-                    if !version.is_empty() {
-                        egui::Frame::NONE
-                            .fill(GLASS_HI)
-                            .corner_radius(6)
-                            .inner_margin(egui::Margin::symmetric(6, 2))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(version)
-                                        .size(10.5)
-                                        .strong()
-                                        .color(MAGENTA),
                                 );
                             });
                     }

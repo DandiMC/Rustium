@@ -707,6 +707,16 @@ impl ApplicationHandler for App {
             // apagada, como en el original.
             r.mostrar_cruz = self.botones_tactiles;
             // RubyDung no inclina la camara al recibir dano: roll 0.
+            // Captura secreta de la primera entrada al mundo: a los 90 frames de
+            // empezar, si el mundo aun no tiene `screenshot.png` y no corre el
+            // banco ni un arnes. El renderer la guarda sin aviso y sin pisar.
+            if self.frame == 90
+                && std::env::var_os("RD_BENCH").is_none()
+                && std::env::var_os("RD_CAPTURA").is_none()
+                && std::env::var_os("RD_SMOKE").is_none()
+            {
+                r.captura_mundo = true;
+            }
             r.render([ex, ey, ez], yaw, pitch, 0.0, hit, fps, &[], &[], &[], &[]);
             w.request_redraw();
         }

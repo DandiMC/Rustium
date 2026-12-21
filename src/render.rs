@@ -3530,6 +3530,10 @@ pub struct Renderer {
     pub captura_ruta: Option<String>,
     /// Ya se guardo la captura de `captura_ruta`.
     pub captura_hecha: bool,
+    /// Captura secreta de la primera entrada al mundo: se guarda como
+    /// `screenshot.png` en la carpeta del mundo (el directorio actual) sin aviso
+    /// en pantalla y sin pisar una que ya exista.
+    pub captura_mundo: bool,
     /// Rayo del reinicio: 1 al reaparecer y baja a 0 en medio segundo.
     pub rayo: f32,
     /// Aviso de captura realizada: `Some` mientras corre la animacion.
@@ -5623,6 +5627,7 @@ impl Renderer {
             pedir_captura: false,
             captura_ruta: None,
             captura_hecha: false,
+            captura_mundo: false,
             rayo: 0.0,
             toast_inicio: None,
             toast_vbuf,
@@ -7453,8 +7458,10 @@ impl Renderer {
         // hace en el mismo thread porque el juego no vuelve a dibujar hasta
         // guardar el PNG; es un fotograma puntual, no una grabacion.
         let mut captura: Option<(wgpu::Buffer, u32, u32, u32)> = None;
-        if self.pedir_captura {
+        let secreta = self.captura_mundo;
+        if self.pedir_captura || self.captura_mundo {
             self.pedir_captura = false;
+            self.captura_mundo = false;
             let w = sz.width;
             let h = sz.height;
             let padded = (w * 4 + 255) & !255;
@@ -7505,13 +7512,14 @@ impl Renderer {
                     &data,
                     self.config.format,
                     self.captura_ruta.as_deref(),
+                    secreta,
                 )
             };
             buffer.unmap();
             if guardada {
-                // Las capturas del arnes (RD_CAPTURA) no llevan el aviso: el
-                // PNG tiene que salir limpio.
-                if self.captura_ruta.is_none() {
+                // Las capturas del arnes (RD_CAPTURA) y la captura secreta del
+                // mundo no llevan el aviso: el PNG tiene que salir limpio.
+                if self.captura_ruta.is_none() && !secreta {
                     self.toast_inicio = Some(std::time::Instant::now());
                 }
                 if self.captura_ruta.is_some() {
@@ -7532,6 +7540,7 @@ fn guardar_captura(
     data: &[u8],
     format: wgpu::TextureFormat,
     ruta: Option<&str>,
+    secreta: bool,
 ) -> bool {
     let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
@@ -7544,7 +7553,17 @@ fn guardar_captura(
             }
         }
     }
-    let path = match ruta {
+    let path = if secreta {
+        // Captura secreta del mundo: siempre `screenshot.png` en la carpeta del
+        // mundo, que es el directorio actual del juego.
+        let Ok(dir) = std::env::current_dir() else { return false };
+        let p = dir.join("screenshot.png");
+        if p.exists() {
+            return false;
+        }
+        p
+    } else {
+        match ruta {
         // Ruta exacta pedida (RD_CAPTURA): se crean sus carpetas.
         Some(r) => {
             let p = std::path::PathBuf::from(r);
@@ -7564,8 +7583,20 @@ fn guardar_captura(
                 .unwrap_or(0);
             dir.join(format!("shot-{ms}.png"))
         }
+        }
     };
-    let Ok(f) = std::fs::File::create(&path) else { return false };
+    let f = if secreta {
+        // create_new falla si la captura ya existe: nunca se pisa.
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => f,
+            Err(_) => return false,
+        }
+    } else {
+        match std::fs::File::create(&path) {
+            Ok(f) => f,
+            Err(_) => return false,
+        }
+    };
     let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
