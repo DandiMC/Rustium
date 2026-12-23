@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "rubydung-rs"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "eframe",
  "egui",

@@ -1,11 +1,10 @@
 //! Pieles de respaldo de Rustium.
 //!
-//! El jugador usa la piel elegida (`RD_SKIN`) o el `char.png` del jar; si no
-//! hay ninguna de las dos, cae en el placeholder propio de Rustium
-//! (`assets/skins/rustium.png`). Cada mob que se quede sin su PNG del jar recibe
-//! una textura de su tipo, nunca la piel del jugador: zombi y esqueleto salen
-//! del mismo patron humanoide del placeholder con su paleta, y el resto se
-//! dibuja aqui mismo sin depender de ningun recurso de Mojang.
+//! El jugador usa la piel elegida (`RD_SKIN`); si no hay ninguna, usa el Steve
+//! propio de Rustium (`assets/skins/steve.png`). Cada mob que se quede sin su
+//! PNG del jar recibe una textura de su tipo, nunca la piel del jugador: zombi
+//! y esqueleto salen del patron humanoide con su paleta, y el resto se dibuja
+//! aqui mismo sin depender de ningun recurso de Mojang.
 
 use crate::render::cargar_png_de_bytes;
 
@@ -140,56 +139,20 @@ pub fn placeholder_rustium() -> Piel {
     cargar_png_de_bytes(PIEL_RUSTIUM).expect("assets/skins/rustium.png debe ser un PNG valido")
 }
 
+/// Steve propio de Rustium (64x32): pelo castano, cara de piel, camiseta
+/// cian, pantalon azul y zapatos grises. Es la misma skin que enseña la vista
+/// previa del launcher cuando no hay una skin personalizada.
+pub const PIEL_STEVE: &[u8] = include_bytes!("../../assets/skins/steve.png");
+
+/// Steve de Rustium (64x32). Es la piel por defecto de los jugadores sin skin
+/// propia, tambien en las builds rd-* y en multijugador.
+pub fn piel_steve_respaldo() -> Piel {
+    cargar_png_de_bytes(PIEL_STEVE).expect("assets/skins/steve.png debe ser un PNG valido")
+}
+
 /// Textura de respaldo del jugador cuando no hay jar ni skin elegida.
 pub fn piel_jugador_respaldo() -> Piel {
-    placeholder_rustium()
-}
-
-fn hsl_a_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
-    let h = h.rem_euclid(360.0) / 60.0;
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
-    let (r, g, b) = match h as u32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    let m = l - c / 2.0;
-    [
-        ((r + m).clamp(0.0, 1.0) * 255.0) as u8,
-        ((g + m).clamp(0.0, 1.0) * 255.0) as u8,
-        ((b + m).clamp(0.0, 1.0) * 255.0) as u8,
-    ]
-}
-
-/// Paleta estable a partir del id: mismo jugador, misma piel en todos los
-/// clientes y partidas, sin depender de `RD_SKIN` ni del `char.png`.
-fn paleta_jugador(id: u32) -> [[u8; 3]; 8] {
-    let h = mezcla(id, 0x51ED, 0xA11CE);
-    let h1 = (h % 360) as f32;
-    let h2 = (h1 + 120.0 + ((h >> 9) % 120) as f32) % 360.0;
-    let sat = 0.55 + ((h >> 17) % 25) as f32 / 100.0;
-    let sat_piel = 0.35 + ((h >> 23) % 20) as f32 / 100.0;
-    [
-        hsl_a_rgb(h1, sat, 0.55),
-        hsl_a_rgb(h1, sat, 0.65),
-        hsl_a_rgb(h1, sat * 0.7, 0.78),
-        hsl_a_rgb(h1, 0.25, 0.94),
-        hsl_a_rgb(h2, sat * 0.8, 0.34),
-        hsl_a_rgb(h2, sat * 0.8, 0.20),
-        hsl_a_rgb(h1 + 20.0, sat_piel, 0.86),
-        hsl_a_rgb(h1 + 20.0, sat_piel, 0.72),
-    ]
-}
-
-/// Piel determinista por id de jugador: placeholder Rustium recoloreado con
-/// una paleta derivada del id. Evita que todos los jugadores sin skin custom
-/// (incluidos bots y movil) se vean como el mismo Steve.
-pub fn piel_jugador_por_id(id: u32) -> Piel {
-    recolorear(&placeholder_rustium(), &paleta_jugador(id))
+    piel_steve_respaldo()
 }
 
 /// Humanoide sin textura en el jar: variante zombi del placeholder.
@@ -416,7 +379,7 @@ pub fn piel_armadura_respaldo() -> Piel {
 /// mob tiene la suya y no se reutiliza la piel del jugador para ninguno.
 pub fn piel_mob_respaldo(nombre: &str) -> Option<Piel> {
     match nombre {
-        "char.png" => Some(piel_jugador_respaldo()),
+        "char.png" => Some(piel_steve_respaldo()),
         "mob/zombie.png" => Some(piel_zombi_respaldo()),
         "mob/skeleton.png" => Some(piel_esqueleto_respaldo()),
         "mob/creeper.png" => Some(piel_creeper_respaldo()),
@@ -432,7 +395,7 @@ pub fn piel_mob_respaldo(nombre: &str) -> Option<Piel> {
 /// Arma la tira horizontal de pieles (un trozo de 64x64 por nombre).
 ///
 /// El indice 0 es el jugador: `propia` (RD_SKIN) manda; si no hay, se usa la
-/// textura que devuelva `pedir` (el jar) y, si tampoco esta, el placeholder
+/// textura que devuelva `pedir` (el jar) y, si tampoco esta, el Steve de
 /// Rustium. Para los mobs solo cuenta `pedir`; si falta su textura se usa el
 /// respaldo de SU tipo. La skin del jugador nunca se copia a un mob.
 pub fn construir_tira(
@@ -552,16 +515,19 @@ mod tests {
     }
 
     #[test]
-    fn sin_jar_ni_skin_el_jugador_usa_el_placeholder_y_cada_mob_el_suyo() {
+    fn sin_jar_ni_skin_el_jugador_usa_steve_y_cada_mob_el_suyo() {
+        let steve = piel_normalizada(&piel_steve_respaldo());
         let placeholder = piel_normalizada(&placeholder_rustium());
         let (ancho, tira) = construir_tira(&NOMBRES_030S, None, &|_| None);
         assert_eq!(ancho, 64 * NOMBRES_030S.len() as u32);
         assert_eq!(tira.len(), ancho as usize * 64 * 4);
-        assert_eq!(trozo(&tira, ancho, 0), placeholder.2);
+        assert_eq!(trozo(&tira, ancho, 0), steve.2);
+        assert_ne!(trozo(&tira, ancho, 0), placeholder.2);
 
         let mut vistos: Vec<(usize, Vec<u8>)> = Vec::new();
         for i in 1..NOMBRES_030S.len() {
             let t = trozo(&tira, ancho, i as u32);
+            assert_ne!(t, steve.2, "{} usa la piel del jugador", NOMBRES_030S[i]);
             assert_ne!(t, placeholder.2, "{} usa el placeholder del jugador", NOMBRES_030S[i]);
             assert!(t.chunks_exact(4).any(|p| p[3] == 255), "{} salio transparente", NOMBRES_030S[i]);
             for (j, otro) in &vistos {
@@ -652,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn sin_char_en_el_jar_el_jugador_usa_el_placeholder_y_los_mobs_sus_texturas() {
+    fn sin_char_en_el_jar_el_jugador_usa_steve_y_los_mobs_sus_texturas() {
         let pedir = |nombre: &str| -> Option<Piel> {
             if nombre == "char.png" {
                 None
@@ -661,7 +627,7 @@ mod tests {
             }
         };
         let (ancho, tira) = construir_tira(&NOMBRES_030S, None, &pedir);
-        assert_eq!(trozo(&tira, ancho, 0), piel_normalizada(&placeholder_rustium()).2);
+        assert_eq!(trozo(&tira, ancho, 0), piel_normalizada(&piel_steve_respaldo()).2);
         for i in 1..NOMBRES_030S.len() {
             assert!(
                 es_de_un_solo_color(&trozo(&tira, ancho, i as u32), [40, 50, 60]),
@@ -731,24 +697,4 @@ mod tests {
         assert!(es_de_un_solo_color(&trozo(&tira, ancho, 4), [30, 31, 32]));
     }
 
-    #[test]
-    fn la_piel_por_id_es_estable_y_distinta_entre_jugadores() {
-        let a = piel_jugador_por_id(7);
-        let b = piel_jugador_por_id(7);
-        let c = piel_jugador_por_id(42);
-        assert_eq!(a, b, "el mismo id debe dar siempre la misma piel");
-        assert_ne!(a.2, c.2, "ids distintos deben verse distintos");
-        assert_ne!(a.2, placeholder_rustium().2);
-        assert!((64, 32) == (a.0, a.1));
-        assert_eq!(a.2.len(), 64 * 32 * 4);
-        // Siguen siendo humanoides validos: las caras opacas del modelo.
-        for (rx, ry, rw, rh) in [(8u32, 0u32, 16, 8), (0, 8, 32, 8), (16, 20, 24, 12)] {
-            for y in ry..ry + rh {
-                for x in rx..rx + rw {
-                    let i = ((y * 64 + x) * 4 + 3) as usize;
-                    assert_eq!(a.2[i], 255, "alfa 0 en ({x},{y})");
-                }
-            }
-        }
-    }
 }

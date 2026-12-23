@@ -6,6 +6,7 @@
 /// Byte PNG de la portada de una release, si la tiene.
 pub fn portada(tag: &str) -> Option<(&'static str, &'static [u8])> {
     Some(match tag {
+        "v0.5.8" => ("portada-v0.5.8", include_bytes!("../assets/portadas_noticias/v0.5.8.png")),
         "v0.5.7" => ("portada-v0.5.7", include_bytes!("../assets/portadas_noticias/v0.5.7.png")),
         "v0.5.6" => ("portada-v0.5.6", include_bytes!("../assets/portadas_noticias/v0.5.6.png")),
         "v0.5.4" => ("portada-v0.5.4", include_bytes!("../assets/portadas_noticias/v0.5.4.png")),

@@ -423,11 +423,7 @@ impl ApplicationHandler for App {
             render::tamano_inicial((1024, 768))
         };
         let version = std::env::var("RUSTIUM_GAME_VERSION").unwrap_or_else(|_| "rd-132211".into());
-        let icono = if version == "rd-132211" {
-            render::icono_version_png(include_bytes!("../assets/iconos_version/rd-132211.png"))
-        } else {
-            render::icono_version(&version)
-        };
+        let icono = render::icono_version(&version);
         let window = Arc::new(
             event_loop
                 .create_window(

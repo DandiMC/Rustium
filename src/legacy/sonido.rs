@@ -112,15 +112,19 @@ fn base_sonidos() -> PathBuf {
     if let Some(dir) = crate::importar::dir_sonidos(&version) {
         return dir;
     }
-    if let Some(raiz) = crate::render::carpeta_minecraft() {
-        for rel in [
+    // Con el interruptor apagado no se usan los sonidos de .minecraft: se
+    // queda la carpeta vacia y suenan los WAV propios de Rustium.
+    if crate::importar::activo() {
+        if let Some(raiz) = crate::render::carpeta_minecraft() {
+            for rel in [
             "assets/virtual/legacy/sound",
             "resources/sound",
             "assets/objects/sound",
         ] {
-            let p = raiz.join(rel);
-            if p.is_dir() {
-                return p;
+                let p = raiz.join(rel);
+                if p.is_dir() {
+                    return p;
+                }
             }
         }
     }

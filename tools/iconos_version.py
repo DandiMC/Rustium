@@ -328,69 +328,50 @@ def componer(t: Image.Image, lado: int) -> Image.Image:
     return salida
 
 
-def builds_del_repo() -> list[str]:
-    texto = (RAIZ / "src" / "versiones.rs").read_text(encoding="utf-8", errors="replace")
-    return re.findall(r'b\("([^"]+)"', texto)
+# Los dos unicos estilos de icono: hierba antigua para las preclasicas y
+# adoquin antiguo para Classic y posteriores (Survival Test incluida).
+ESTILOS = {
+    "preclassic": (0, "rd-132211"),
+    "classic": (16, "c0.0.11a"),
+}
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Iconos por version de Rustium")
-    parser.add_argument("builds", nargs="*", help="ids a generar (por defecto, todos)")
+    parser = argparse.ArgumentParser(description="Iconos por estilo de Rustium")
     parser.add_argument("--lista", action="store_true", help="solo ensena el plan")
     args = parser.parse_args(argv)
 
-    todas = builds_del_repo()
-    elegidas = args.builds or todas
-    desconocidas = [b for b in elegidas if b not in ERAS]
-    if desconocidas:
-        print("sin textura asignada:", ", ".join(desconocidas), file=sys.stderr)
-        return 2
-
     SALIDA.mkdir(parents=True, exist_ok=True)
-    cache: dict[str, tuple[Image.Image, str]] = {}
     hechos = 0
-    hechos_ico = 0
-
-    for build in elegidas:
-        indice, prestado = ERAS[build]
-        clave = build
-        if clave not in cache:
-            atlas = atlas_de(build)
-            if atlas is None and prestado:
-                atlas = atlas_de(prestado)
-            if atlas is None:
-                print(f"{build}: no hay jar con terrain.png", file=sys.stderr)
-                continue
-            cache[clave] = atlas
-        atlas, origen = cache[clave]
-
-        t = tile(atlas, indice)
+    for nombre, (indice, prestado) in ESTILOS.items():
+        atlas = atlas_de(prestado)
+        if atlas is None:
+            print(f"{nombre}: no hay jar con terrain.png", file=sys.stderr)
+            continue
+        imagen, origen = atlas
+        t = tile(imagen, indice)
         if es_vacio(t):
-            # El atlas de esa build todavia no tiene el tile: se cae al que usa
-            # la build prestada y, si tampoco, a piedra.
-            alterno = ERAS.get(prestado or "", (1, None))[0]
-            t = tile(atlas, alterno)
-            if es_vacio(t):
-                t = tile(atlas, 1)
-
-        for lado in TAMANOS:
-            icono = componer(t, lado)
-            nombre = f"{build}.png" if lado == 256 else f"{build}_{lado}.png"
-            if not args.lista:
-                icono.save(SALIDA / nombre, optimize=True)
-            hechos += 1
-        # Un .ico por build (256/48/32) para accesos directos e instalador.
+            t = tile(imagen, 1)
         if not args.lista:
-            componer(t, 256).save(
-                SALIDA / f"{build}.ico",
+            icono = componer(t, 256)
+            icono.save(SALIDA / f"{nombre}.png", optimize=True)
+            icono.save(
+                SALIDA / f"{nombre}.ico",
                 format="ICO",
                 sizes=[(256, 256), (48, 48), (32, 32)],
             )
-            hechos_ico += 1
-        print(f"{build:22s} tile {indice:2d}  atlas {origen}")
+        hechos += 1
+        print(f"{nombre:10s} tile {indice:2d}  atlas {origen}")
+
+    if not args.lista:
+        # Quita los PNG/ICO por version que sobran: solo quedan los dos estilos.
+        validos = {f"{n}.{ext}" for n in ESTILOS for ext in ("png", "ico")}
+        for viejo in sorted(SALIDA.iterdir()):
+            if viejo.is_file() and viejo.name not in validos:
+                viejo.unlink()
 
     print(
-        f"\n{hechos} PNG y {hechos_ico} ICO en {SALIDA.relative_to(RAIZ)}"
+        f"\n{hechos} estilos en {SALIDA.relative_to(RAIZ)}"
         + (" (simulado)" if args.lista else "")
     )
     return 0

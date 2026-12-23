@@ -33,6 +33,7 @@ ANCHO, ALTO = 360, 480
 #           ("special", "logo" | "iconos" | "instalador" | "actualizar")
 #   badge: nombre en assets/iconos_version (sin .png) o "logo"
 MAPA = {
+    "v0.5.8": (("cap", "launcher-home-0.5.8.png"), "logo", "Ajustes y arreglos"),
     "v0.5.7": (("cap", "launcher-importar-0.5.7.png"), "logo", "Importar JAR"),
     "v0.5.6": (("cap", "launcher-skins-0.5.7.png"), "logo", "Skins 64×64"),
     "v0.5.4": (("cover", "classic030c"), "0.30-c", "Jar y launcher"),
@@ -113,6 +114,7 @@ CORTES = {
     "launcher-mundos-0.5.7.png": (82, 52, 900, 412),
     "launcher-capturas-0.5.7.png": (82, 52, 900, 412),
     "launcher-home-0.5.7.png": (82, 52, 900, 412),
+    "launcher-home-0.5.8.png": (128, 64, 1400, 700),
     "launcher-play-0.4.5.png": (360, 0, 1400, 730),
     "launcher-news-0.4.5.png": (360, 0, 1400, 730),
     "launcher-worlds-0.4.5.png": (360, 0, 1400, 730),
@@ -210,6 +212,32 @@ def envuelve(texto, fnt, ancho):
     if actual:
         lineas.append(actual)
     return lineas
+
+
+# Portadas de estilo nuevo: imagen real a todo el ancho en la franja que
+# recorta la carta de Novedades (0.13..0.505), sin logo ni palabra Rustium.
+# Debajo solo la version y la fecha.
+CARTAS_NUEVAS = {"v0.5.8"}
+FECHAS = {"v0.5.8": "21/12/2026"}
+
+
+def compone_carta(tag, fuente_t):
+    base = ACENTOS.get("0.5", (176, 38, 124))
+    fondo_arriba = tuple(round(c * 0.42 + v * 0.16) for c, v in zip(base, (16, 12, 20)))
+    im = degradado(fondo_arriba, (15, 11, 17), ANCHO, ALTO).convert("RGBA")
+    y0 = round(ALTO * 0.13)
+    alto_img = round(ALTO * 0.505) - y0
+    visual = portada_fuente(fuente_t)
+    if visual is not None:
+        if fuente_t[0] == "cap" and fuente_t[1] in CORTES:
+            visual = visual.crop(CORTES[fuente_t[1]])
+        im.paste(recorte_cover(visual, ANCHO, alto_img), (0, y0))
+    d = ImageDraw.Draw(im)
+    f_v = fuente("LilitaOne-Regular.ttf", 34)
+    f_f = fuente("VarelaRound-Regular.ttf", 15)
+    d.text((24, 286), tag.lstrip("v"), font=f_v, fill=(255, 255, 255, 255))
+    d.text((24, 330), FECHAS.get(tag, ""), font=f_f, fill=(200, 188, 202, 255))
+    return im.convert("RGB")
 
 
 def compone(tag, fuente_t, badge, etiqueta):
@@ -324,7 +352,10 @@ def main():
     ]
     for tag in sorted(MAPA, key=lambda t: [int(p) for p in t.lstrip("v").split(".")], reverse=True):
         fuente_t, badge, etiqueta = MAPA[tag]
-        im = compone(tag, fuente_t, badge, etiqueta)
+        if tag in CARTAS_NUEVAS:
+            im = compone_carta(tag, fuente_t)
+        else:
+            im = compone(tag, fuente_t, badge, etiqueta)
         ruta = SALIDA / f"{tag}.png"
         im.save(ruta, optimize=True)
         total += ruta.stat().st_size

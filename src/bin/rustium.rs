@@ -720,11 +720,21 @@ enum SkinError {
 /// One shared skin collection under `<data>/skins`. The JSON keeps the
 /// active file and the metadata; the PNGs live next to it, so reinstalling the
 /// launcher does not copy them into each instance.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct SkinStore {
     dir: PathBuf,
     active: Option<String>,
     skins: Vec<SkinEntry>,
+}
+
+impl Default for SkinStore {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::new(),
+            active: None,
+            skins: Vec::new(),
+        }
+    }
 }
 
 impl SkinStore {
@@ -1144,6 +1154,7 @@ struct Texts {
     starting: &'static str,
     game_exited: &'static str,
     no_game: &'static str,
+    close: &'static str,
     help: &'static str,
 }
 
@@ -1154,6 +1165,7 @@ fn fill(template: &str, key: &str, value: &str) -> String {
 fn texts(l: Lang) -> Texts {
     match l {
         Lang::En => Texts {
+            close: "Close",
             tagline: "pre-classic Minecraft in Rust",
             found_title: "ORIGINAL TEXTURES",
             found_src: "found on this computer",
@@ -1213,6 +1225,7 @@ fn texts(l: Lang) -> Texts {
                    --version         print the version and exit",
         },
         Lang::Es => Texts {
+            close: "Cerrar",
             tagline: "Minecraft preclásico en Rust",
             found_title: "TEXTURAS ORIGINALES",
             found_src: "encontrada en tu equipo",
@@ -1272,6 +1285,7 @@ fn texts(l: Lang) -> Texts {
                    --version         muestra la versión y sale",
         },
         Lang::Pt => Texts {
+            close: "Fechar",
             tagline: "Minecraft pré-clássico em Rust",
             found_title: "TEXTURAS ORIGINAIS",
             found_src: "encontradas neste computador",
@@ -1331,6 +1345,7 @@ fn texts(l: Lang) -> Texts {
                    --version         mostra a versão e sai",
         },
         Lang::Fr => Texts {
+            close: "Fermer",
             tagline: "Minecraft pré-classique en Rust",
             found_title: "TEXTURES D'ORIGINE",
             found_src: "trouvées sur cet ordinateur",
@@ -1391,6 +1406,7 @@ fn texts(l: Lang) -> Texts {
                    --version         affiche la version et quitte",
         },
         Lang::De => Texts {
+            close: "Schließen",
             tagline: "pre-classic Minecraft in Rust",
             found_title: "ORIGINALTEXTUREN",
             found_src: "auf diesem Computer gefunden",
@@ -1489,6 +1505,9 @@ struct UiTexts {
     tab_worlds: &'static str,
     // Screenshots tab.
     tab_shots: &'static str,
+    tab_logs: &'static str,
+    tab_settings: &'static str,
+    shortcuts: &'static str,
     shots_title: &'static str,
     shots_intro: &'static str,
     shots_none: &'static str,
@@ -1501,6 +1520,10 @@ struct UiTexts {
     worlds_title: &'static str,
     worlds_intro: &'static str,
     world_none: &'static str,
+    world_word: &'static str,
+    worlds_solo: &'static str,
+    worlds_multi: &'static str,
+    worlds_empty: &'static str,
     instances_title: &'static str,
     instances_intro: &'static str,
     instance_missing: &'static str,
@@ -1606,8 +1629,6 @@ struct SkinTexts {
 struct ServerTexts {
     title: &'static str,
     intro: &'static str,
-    player_label: &'static str,
-    player_from: &'static str,
     solo: &'static str,
     solo_hint: &'static str,
     host: &'static str,
@@ -1636,8 +1657,6 @@ fn server_texts(l: Lang) -> ServerTexts {
         Lang::En => ServerTexts {
             title: "Server",
             intro: "Pick how to play. The choice is saved and applied when you press Play.",
-            player_label: "PLAYER",
-            player_from: "Uses your profile account name.",
             solo: "Single player",
             solo_hint: "Play alone, no connection.",
             host: "Create server",
@@ -1663,8 +1682,6 @@ fn server_texts(l: Lang) -> ServerTexts {
         Lang::Es => ServerTexts {
             title: "Servidor",
             intro: "Elige como jugar. La opcion se guarda y se aplica al pulsar Play.",
-            player_label: "JUGADOR",
-            player_from: "Se usa el nombre de tu cuenta de perfil.",
             solo: "Un jugador",
             solo_hint: "Juega solo, sin conexion.",
             host: "Crear servidor",
@@ -1690,8 +1707,6 @@ fn server_texts(l: Lang) -> ServerTexts {
         Lang::Pt => ServerTexts {
             title: "Servidor",
             intro: "Escolhe como jogar. A opcao fica guardada e aplica-se ao carregar em Jogar.",
-            player_label: "JOGADOR",
-            player_from: "Usa o nome da tua conta de perfil.",
             solo: "Um jogador",
             solo_hint: "Joga sozinho, sem ligacao.",
             host: "Criar servidor",
@@ -1717,8 +1732,6 @@ fn server_texts(l: Lang) -> ServerTexts {
         Lang::Fr => ServerTexts {
             title: "Serveur",
             intro: "Choisis comment jouer. Le choix est enregistre et applique au clic sur Jouer.",
-            player_label: "JOUEUR",
-            player_from: "Utilise le nom de ton compte de profil.",
             solo: "Solo",
             solo_hint: "Jouer seul, sans connexion.",
             host: "Creer un serveur",
@@ -1744,8 +1757,6 @@ fn server_texts(l: Lang) -> ServerTexts {
         Lang::De => ServerTexts {
             title: "Server",
             intro: "Wahle, wie du spielen willst. Die Wahl wird gespeichert und bei Play angewendet.",
-            player_label: "SPIELER",
-            player_from: "Nutzt den Namen deines Profilkontos.",
             solo: "Einzelspieler",
             solo_hint: "Allein spielen, ohne Verbindung.",
             host: "Server erstellen",
@@ -2046,7 +2057,13 @@ fn default_instance_name(l: Lang) -> &'static str {
 /// Rows that still carry their build id as a name (the default instance and old
 /// ones) are shown under the friendly name; a custom name is kept as typed.
 fn instance_title(l: Lang, name: &str, game: GameVersion) -> String {
-    if name == game.id() {
+    // El nombre de fabrica se muestra siempre en el idioma actual, aunque se
+    // guardara con otro (por ejemplo "New instance" de una version anterior).
+    let de_fabrica = name == game.id()
+        || Lang::ALL.iter().any(|&o| {
+            name == default_instance_name(o) || name == ui_texts(o).instance_new
+        });
+    if de_fabrica {
         default_instance_name(l).to_string()
     } else {
         name.to_string()
@@ -3127,6 +3144,9 @@ fn ui_texts(l: Lang) -> UiTexts {
             close: "Close",
             tab_worlds: "Worlds",
             tab_shots: "Screenshots",
+tab_logs: "Log",
+tab_settings: "Settings",
+shortcuts: "SHORTCUTS",
             shots_title: "Your screenshots",
             shots_intro: "Every capture you take with F2 in Rustium shows up here, from any instance.",
             shots_none: "No screenshots yet. Press F2 while playing.",
@@ -3135,8 +3155,12 @@ fn ui_texts(l: Lang) -> UiTexts {
             online_players_many: "{n} are playing Rustium right now",
             instance_version_hint: "Changing the version keeps this instance's world.",
             worlds_title: "Your worlds",
-            worlds_intro: "Each instance keeps its own world, so they never mix. Open its folder, play it or delete it from here.",
+            worlds_intro: "Worlds are grouped by instance, with its Minecraft version. Play, open the folder or delete each world from its card.",
             world_none: "No world saved yet",
+            world_word: "World",
+            worlds_solo: "Single player",
+            worlds_multi: "Multiplayer",
+            worlds_empty: "There are no saved worlds yet. Play an instance and its world will appear here.",
             instances_title: "INSTALLS",
             instances_intro: "The executable behind each instance, with the folder it lives in.",
             instance_missing: "Not installed",
@@ -3209,6 +3233,9 @@ fn ui_texts(l: Lang) -> UiTexts {
             close: "Cerrar",
             tab_worlds: "Mundos",
             tab_shots: "Capturas",
+tab_logs: "Registro",
+tab_settings: "Ajustes",
+shortcuts: "ACCESOS",
             shots_title: "Tus capturas",
             shots_intro: "Aquí aparecen todas las capturas que hagas con F2 en Rustium, de cualquier instancia.",
             shots_none: "Todavía no hay capturas. Pulsa F2 mientras juegas.",
@@ -3217,8 +3244,12 @@ fn ui_texts(l: Lang) -> UiTexts {
             online_players_many: "{n} están jugando Rustium ahora mismo",
             instance_version_hint: "Al cambiar la versión se conserva el mundo de la instancia.",
             worlds_title: "Tus mundos",
-            worlds_intro: "Cada instancia guarda su propio mundo, así nunca se mezclan. Desde aquí puedes abrir su carpeta, jugarlo o borrarlo.",
+            worlds_intro: "Los mundos se agrupan por instancia, con su versión de Minecraft. Juega, abre la carpeta o borra cada mundo desde su tarjeta.",
             world_none: "Todavía no hay mundo guardado",
+            world_word: "Mundo",
+            worlds_solo: "Solo jugador",
+            worlds_multi: "Multijugador",
+            worlds_empty: "Todavía no hay mundos guardados. Juega una instancia y su mundo aparecerá aquí.",
             instances_title: "INSTALACIONES",
             instances_intro: "El ejecutable de cada instancia, con la carpeta en la que está.",
             instance_missing: "No instalada",
@@ -3291,6 +3322,9 @@ fn ui_texts(l: Lang) -> UiTexts {
             close: "Fechar",
             tab_worlds: "Mundos",
             tab_shots: "Capturas",
+tab_logs: "Registo",
+tab_settings: "Definições",
+shortcuts: "ATALHOS",
             shots_title: "As tuas capturas",
             shots_intro: "Aqui aparecem todas as capturas que fizeres com F2 no Rustium, de qualquer instância.",
             shots_none: "Ainda não há capturas. Carrega em F2 enquanto jogas.",
@@ -3299,8 +3333,12 @@ fn ui_texts(l: Lang) -> UiTexts {
             online_players_many: "{n} estão a jogar Rustium agora mesmo",
             instance_version_hint: "Ao mudar a versão, o mundo da instância mantém-se.",
             worlds_title: "Os teus mundos",
-            worlds_intro: "Cada instância guarda o seu próprio mundo, por isso nunca se misturam. Aqui podes abrir a pasta, jogar ou apagar.",
+            worlds_intro: "Os mundos agrupam-se por instância, com a sua versão de Minecraft. Joga, abre a pasta ou apaga cada mundo a partir do seu cartão.",
             world_none: "Ainda não há mundo guardado",
+            world_word: "Mundo",
+            worlds_solo: "Só jogador",
+            worlds_multi: "Multijogador",
+            worlds_empty: "Ainda não há mundos guardados. Joga uma instância e o seu mundo aparecerá aqui.",
             instances_title: "INSTALAÇÕES",
             instances_intro: "O executável de cada instância, com a pasta onde está.",
             instance_missing: "Não instalada",
@@ -3373,6 +3411,9 @@ fn ui_texts(l: Lang) -> UiTexts {
             close: "Fermer",
             tab_worlds: "Mondes",
             tab_shots: "Captures",
+tab_logs: "Journal",
+tab_settings: "Paramètres",
+shortcuts: "RACCOURCIS",
             shots_title: "Tes captures",
             shots_intro: "Toutes les captures prises avec F2 dans Rustium apparaissent ici, quelle que soit l'instance.",
             shots_none: "Pas encore de capture. Appuie sur F2 en jouant.",
@@ -3381,8 +3422,12 @@ fn ui_texts(l: Lang) -> UiTexts {
             online_players_many: "{n} jouent à Rustium en ce moment",
             instance_version_hint: "Changer de version garde le monde de cette instance.",
             worlds_title: "Vos mondes",
-            worlds_intro: "Chaque instance garde son propre monde, ils ne se mélangent donc jamais. D'ici, tu peux ouvrir son dossier, jouer ou le supprimer.",
+            worlds_intro: "Les mondes sont groupés par instance, avec sa version de Minecraft. Joue, ouvre le dossier ou supprime chaque monde depuis sa carte.",
             world_none: "Pas encore de monde enregistré",
+            world_word: "Monde",
+            worlds_solo: "Solo",
+            worlds_multi: "Multijoueur",
+            worlds_empty: "Pas encore de monde enregistré. Joue une instance et son monde apparaîtra ici.",
             instances_title: "INSTALLATIONS",
             instances_intro: "L'exécutable de chaque instance, avec le dossier où il se trouve.",
             instance_missing: "Non installée",
@@ -3455,6 +3500,9 @@ fn ui_texts(l: Lang) -> UiTexts {
             close: "Schließen",
             tab_worlds: "Welten",
             tab_shots: "Screenshots",
+tab_logs: "Protokoll",
+tab_settings: "Einstellungen",
+shortcuts: "VERKNÜPFUNGEN",
             shots_title: "Deine Screenshots",
             shots_intro: "Hier erscheinen alle Aufnahmen, die du in Rustium mit F2 machst, aus jeder Instanz.",
             shots_none: "Noch keine Aufnahmen. Drücke beim Spielen F2.",
@@ -3463,8 +3511,12 @@ fn ui_texts(l: Lang) -> UiTexts {
             online_players_many: "{n} spielen gerade Rustium",
             instance_version_hint: "Beim Versionswechsel bleibt die Welt der Instanz erhalten.",
             worlds_title: "Deine Welten",
-            worlds_intro: "Jede Instanz speichert ihre eigene Welt, so vermischen sie sich nie. Hier kannst du ihren Ordner öffnen, spielen oder sie löschen.",
+            worlds_intro: "Die Welten sind nach Instanz gruppiert, mit ihrer Minecraft-Version. Spiele, öffne den Ordner oder lösche jede Welt direkt auf ihrer Karte.",
             world_none: "Noch keine Welt gespeichert",
+            world_word: "Welt",
+            worlds_solo: "Einzelspieler",
+            worlds_multi: "Mehrspieler",
+            worlds_empty: "Noch keine Welten gespeichert. Spiele eine Instanz und ihre Welt erscheint hier.",
             instances_title: "INSTALLATIONEN",
             instances_intro: "Die ausführbare Datei jeder Instanz und der Ordner, in dem sie liegt.",
             instance_missing: "Nicht installiert",
@@ -3509,6 +3561,72 @@ fn ui_texts(l: Lang) -> UiTexts {
             bench_locked: "Dieser Build hat keinen FPS-Zähler zum Messen. Wähle einen anderen; rd-132211 funktioniert.",
         },
     }
+}
+
+// --------------------------------------------------------------------- log
+
+/// Carpeta del registro: `datos/logs`. Ahi va un unico archivo que rota a 1 MB.
+fn log_dir() -> Option<PathBuf> {
+    Some(data_dir()?.join("logs"))
+}
+
+fn log_path() -> Option<PathBuf> {
+    Some(log_dir()?.join("rustium.log"))
+}
+
+/// Fecha y hora local en formato `AAAA-MM-DD HH:MM:SS`.
+fn hora_log() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let dias = secs.div_euclid(86400);
+    let resto = secs.rem_euclid(86400);
+    let (h, m, s) = (resto / 3600, (resto % 3600) / 60, resto % 60);
+    let z = dias + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y0 = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mes = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if mes <= 2 { y0 + 1 } else { y0 };
+    format!("{y:04}-{mes:02}-{d:02} {h:02}:{m:02}:{s:02}")
+}
+
+/// Escribe una linea en `logs/rustium.log`. Si pasa de 1 MB se guarda como
+/// `rustium.log.1` y se empieza otro. Nunca corta la accion que lo llama.
+fn log_escribir(nivel: &str, origen: &str, msg: &str) {
+    let Some(p) = log_path() else { return };
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Ok(m) = std::fs::metadata(&p) {
+        if m.len() > 1024 * 1024 {
+            let viejo = p.with_extension("log.1");
+            let _ = std::fs::remove_file(&viejo);
+            let _ = std::fs::rename(&p, &viejo);
+        }
+    }
+    let linea = format!("{} {} [{}] {}\n", hora_log(), nivel, origen, msg.trim_end());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        use std::io::Write;
+        let _ = f.write_all(linea.as_bytes());
+    }
+}
+
+fn log_info(origen: &str, msg: &str) {
+    log_escribir("INFO", origen, msg);
+}
+
+fn log_aviso(origen: &str, msg: &str) {
+    log_escribir("AVISO", origen, msg);
+}
+
+fn log_error(origen: &str, msg: &str) {
+    log_escribir("ERROR", origen, msg);
 }
 
 // ------------------------------------------------------------------- settings
@@ -6150,6 +6268,8 @@ fn launch_game(atlas: Option<&Path>, t: &Texts, opts: &Options) -> R<()> {
 fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, opts: &Options) -> R<()> {
     let evento = inst.evento && inst.game == GameVersion::C0030S;
     let exe = find_game(t, inst.game, evento)?;
+    let skins = SkinStore::load();
+    let skin_soportada = inst.game.supports_skin();
     start_game(
         &exe,
         t,
@@ -6165,9 +6285,7 @@ fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, opts: &Opti
             width: inst.width,
             height: inst.height,
             // La skin activa de la pestana Skins es la unica que se aplica.
-            skin: SkinStore::load()
-                .active_path()
-                .filter(|_| inst.game.supports_skin()),
+            skin: skins.active_path().filter(|_| skin_soportada),
             red: RedOpts::from_opts(opts),
             evento,
         },
@@ -6206,10 +6324,21 @@ fn start_game(
     } else {
         cmd.env_remove("RD_EVENTO");
     }
-    // Each build reads its own terrain.png from its own jar; only the original
-    // rd-132211 port takes the atlas the picker detected by hand.
-    if let (Some(r), GameVersion::Rd132211) = (atlas, game) {
-        cmd.env("RD_ATLAS", r);
+    // Texturas: el interruptor manda. Encendido, el juego lee los jars de
+    // Minecraft (importados o de .minecraft); apagado, usa las texturas
+    // propias de Rustium y no se le pasa ninguna ruta de atlas.
+    let usar_jar = importar::activo();
+    cmd.env("RD_IMPORTADOS", if usar_jar { "1" } else { "0" });
+    if usar_jar {
+        // Each build reads its own terrain.png from its own jar; only the
+        // original rd-132211 port takes the atlas the picker detected by hand.
+        if let (Some(r), GameVersion::Rd132211) = (atlas, game) {
+            cmd.env("RD_ATLAS", r);
+        } else {
+            cmd.env_remove("RD_ATLAS");
+        }
+    } else {
+        cmd.env_remove("RD_ATLAS");
     }
     if extras.coords && game.supports_coords() {
         cmd.env("RD_F3_COORDS", "1");
@@ -7218,6 +7347,15 @@ mod ui {
         Shots,
         Skins,
         Server,
+        Logs,
+        Settings,
+    }
+
+    /// Pagina flotante que se abre desde el pie o desde la lista de versiones.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Panel {
+        Legal,
+        How,
     }
 
     /// Las tres pantallas de instancia se pintan en el mismo sitio: lista,
@@ -7275,8 +7413,13 @@ mod ui {
 
     /// One saved world (or the place where it would be saved) and the build that
     /// writes it.
+    #[derive(Clone)]
     struct WorldRow {
         id: String,
+        /// Índice de la instancia dueña, para agrupar y jugar desde su card.
+        inst: usize,
+        inst_name: String,
+        /// Nombre visible del mundo ("Mundo 1" o el de su carpeta).
         name: String,
         game: GameVersion,
         evento: bool,
@@ -7286,15 +7429,92 @@ mod ui {
         exe: Option<PathBuf>,
     }
 
+    /// Mundos guardados de cada instancia: el de su carpeta (`level.dat` en la
+    /// raíz) y los de subcarpetas con su propio `level.dat`. Solo se listan los
+    /// que existen: una instancia sin mundos no aparece en Mundos.
+    fn recoger_mundos(instances: &[Instance], t: &Texts, world_word: &str) -> Vec<WorldRow> {
+        let mut out = Vec::new();
+        for (idx, inst) in instances.iter().enumerate() {
+            let base = instance_dir(inst);
+            let exe = find_game(t, inst.game, inst.evento).ok();
+            let mut push = |folder: &str, dir: PathBuf, name: String| {
+                let meta = std::fs::metadata(dir.join("level.dat")).ok();
+                out.push(WorldRow {
+                    id: format!("{}|{}", inst.id, folder),
+                    inst: idx,
+                    inst_name: inst.name.clone(),
+                    name,
+                    game: inst.game,
+                    evento: inst.evento,
+                    dir,
+                    size: meta.as_ref().map(|m| m.len()),
+                    modified: meta.and_then(|m| m.modified().ok()),
+                    exe: exe.clone(),
+                });
+            };
+            if base.join("level.dat").exists() {
+                push("", base.clone(), format!("{world_word} 1"));
+            }
+            let mut extras: Vec<(String, PathBuf)> = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(&base) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if !p.is_dir() {
+                        continue;
+                    }
+                    let Some(nombre) = p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) else {
+                        continue;
+                    };
+                    if nombre.starts_with('.') || nombre.eq_ignore_ascii_case("screenshots") {
+                        continue;
+                    }
+                    if p.join("level.dat").exists() {
+                        extras.push((nombre, p));
+                    }
+                }
+            }
+            extras.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+            for (nombre, p) in extras {
+                push(&nombre, p, nombre.clone());
+            }
+        }
+        out
+    }
+
     enum ShotAction {
         Open(usize),
         Folder(usize),
     }
 
+    /// Borra el guardado de un mundo sin tocar la instancia ni su carpeta:
+    /// quitando tambien las copias .bak/.tmp/.migrated y la captura, para que
+    /// el mundo no vuelva al reabrirlo.
+    pub(crate) fn borrar_mundo_dir(dir: &Path) -> std::result::Result<(), String> {
+        let mut fallo = None;
+        for f in [
+            "level.dat",
+            "level.dat.bak",
+            "level.dat.tmp",
+            "level.dat.migrated",
+            "screenshot.png",
+        ] {
+            let p = dir.join(f);
+            if !p.exists() {
+                continue;
+            }
+            if let Err(e) = std::fs::remove_file(&p) {
+                fallo = Some(format!("{f}: {e}"));
+            }
+        }
+        match fallo {
+            None => Ok(()),
+            Some(e) => Err(e),
+        }
+    }
+
     enum WorldAction {
         Play(usize),
         OpenDir(usize),
-        OpenInstall(usize),
         Ask(usize),
         Cancel,
         Delete(usize),
@@ -7353,9 +7573,9 @@ mod ui {
             ImportarTexts {
                 title: "Importar JAR",
                 intro: "Descarga el jar original de una versión o abre uno que ya tengas. Las versiones con las mismas texturas comparten un solo jar.",
-                usar: "Usar texturas y sonidos importados",
-                on: "Encendido: el juego usa lo importado cuando existe.",
-                off: "Apagado: el juego usa las texturas y sonidos de Rustium.",
+                usar: "Usar texturas de Minecraft (jar)",
+                on: "Encendido: el juego usa las texturas y sonidos del jar de Minecraft.",
+                off: "Apagado: el juego usa las texturas y sonidos propios de Rustium.",
                 descargar: "Descargar",
                 abrir: "Abrir fichero JAR",
                 abrir_titulo: "Elige el jar original",
@@ -7371,16 +7591,16 @@ mod ui {
                 usando: "Jar importado:",
                 incluye: "Incluye:",
                 era_pre: "Preclásicas",
-                era_classic: "Classic",
-                era_indev: "Indev (0.28–0.30)",
+                era_classic: "Classic (Survival Test)",
+                era_indev: "Indev (0.31+)",
                 eula_guardado: "Aviso del EULA desactivado.",
             }
         } else {
             ImportarTexts {
                 title: "Import JAR",
                 intro: "Download the original jar of a version or open one you already have. Versions with the same textures share one jar.",
-                usar: "Use imported textures and sounds",
-                on: "On: the game uses the imported files when they exist.",
+                usar: "Use Minecraft textures (jar)",
+                on: "On: the game uses the textures and sounds from the Minecraft jar.",
                 off: "Off: the game uses Rustium's own textures and sounds.",
                 descargar: "Download",
                 abrir: "Open JAR file",
@@ -7397,8 +7617,8 @@ mod ui {
                 usando: "Imported jar:",
                 incluye: "Includes:",
                 era_pre: "Pre-classic",
-                era_classic: "Classic",
-                era_indev: "Indev (0.28–0.30)",
+                era_classic: "Classic (Survival Test)",
+                era_indev: "Indev (0.31+)",
                 eula_guardado: "EULA notice turned off.",
             }
         }
@@ -7790,56 +8010,11 @@ mod ui {
     /// de tareas. Las 48 builds van dentro del launcher; si faltara alguna,
     /// cae al logo de siempre.
     fn icono_png_build(game: GameVersion) -> &'static [u8] {
-        match game.id() {
-            "rd-131655" => include_bytes!("../../assets/iconos_version/rd-131655.png"),
-            "rd-132211" => include_bytes!("../../assets/iconos_version/rd-132211.png"),
-            "rd-132328" => include_bytes!("../../assets/iconos_version/rd-132328.png"),
-            "rd-20090515" => include_bytes!("../../assets/iconos_version/rd-20090515.png"),
-            "rd-160052" => include_bytes!("../../assets/iconos_version/rd-160052.png"),
-            "rd-161348" => include_bytes!("../../assets/iconos_version/rd-161348.png"),
-            "mc-161607" => include_bytes!("../../assets/iconos_version/mc-161607.png"),
-            "mc-161616" => include_bytes!("../../assets/iconos_version/mc-161616.png"),
-            "mc-161625" => include_bytes!("../../assets/iconos_version/mc-161625.png"),
-            "mc-161648" => include_bytes!("../../assets/iconos_version/mc-161648.png"),
-            "c0.0.3a" => include_bytes!("../../assets/iconos_version/c0.0.3a.png"),
-            "c0.0.9a" => include_bytes!("../../assets/iconos_version/c0.0.9a.png"),
-            "c0.0.10a" => include_bytes!("../../assets/iconos_version/c0.0.10a.png"),
-            "c0.0.11a" => include_bytes!("../../assets/iconos_version/c0.0.11a.png"),
-            "c0.0.12a" => include_bytes!("../../assets/iconos_version/c0.0.12a.png"),
-            "c0.0.12a_01" => include_bytes!("../../assets/iconos_version/c0.0.12a_01.png"),
-            "c0.0.12a_02" => include_bytes!("../../assets/iconos_version/c0.0.12a_02.png"),
-            "c0.0.12a_03" => include_bytes!("../../assets/iconos_version/c0.0.12a_03.png"),
-            "c0.0.13a" => include_bytes!("../../assets/iconos_version/c0.0.13a.png"),
-            "c0.0.13a_03" => include_bytes!("../../assets/iconos_version/c0.0.13a_03.png"),
-            "c0.0.14a" => include_bytes!("../../assets/iconos_version/c0.0.14a.png"),
-            "c0.0.14a_08" => include_bytes!("../../assets/iconos_version/c0.0.14a_08.png"),
-            "c0.0.15a" => include_bytes!("../../assets/iconos_version/c0.0.15a.png"),
-            "c0.0.15a_01" => include_bytes!("../../assets/iconos_version/c0.0.15a_01.png"),
-            "c0.0.15a_02" => include_bytes!("../../assets/iconos_version/c0.0.15a_02.png"),
-            "c0.0.16a" => include_bytes!("../../assets/iconos_version/c0.0.16a.png"),
-            "c0.0.16a_02" => include_bytes!("../../assets/iconos_version/c0.0.16a_02.png"),
-            "c0.0.17a" => include_bytes!("../../assets/iconos_version/c0.0.17a.png"),
-            "c0.0.18a" => include_bytes!("../../assets/iconos_version/c0.0.18a.png"),
-            "c0.0.18a_02" => include_bytes!("../../assets/iconos_version/c0.0.18a_02.png"),
-            "c0.0.19a" => include_bytes!("../../assets/iconos_version/c0.0.19a.png"),
-            "c0.0.19a_06" => include_bytes!("../../assets/iconos_version/c0.0.19a_06.png"),
-            "c0.0.20a" => include_bytes!("../../assets/iconos_version/c0.0.20a.png"),
-            "c0.0.20a_02" => include_bytes!("../../assets/iconos_version/c0.0.20a_02.png"),
-            "c0.0.21a" => include_bytes!("../../assets/iconos_version/c0.0.21a.png"),
-            "c0.0.22a" => include_bytes!("../../assets/iconos_version/c0.0.22a.png"),
-            "c0.0.23a" => include_bytes!("../../assets/iconos_version/c0.0.23a.png"),
-            "0.24_SURVIVAL_TEST" => include_bytes!("../../assets/iconos_version/0.24_SURVIVAL_TEST.png"),
-            "0.25_SURVIVAL_TEST" => include_bytes!("../../assets/iconos_version/0.25_SURVIVAL_TEST.png"),
-            "0.26_SURVIVAL_TEST" => include_bytes!("../../assets/iconos_version/0.26_SURVIVAL_TEST.png"),
-            "0.27_SURVIVAL_TEST" => include_bytes!("../../assets/iconos_version/0.27_SURVIVAL_TEST.png"),
-            "0.28_01" => include_bytes!("../../assets/iconos_version/0.28_01.png"),
-            "0.29" => include_bytes!("../../assets/iconos_version/0.29.png"),
-            "0.29_01" => include_bytes!("../../assets/iconos_version/0.29_01.png"),
-            "0.29_02" => include_bytes!("../../assets/iconos_version/0.29_02.png"),
-            "0.30-c" => include_bytes!("../../assets/iconos_version/0.30-c.png"),
-            "0.30-s" => include_bytes!("../../assets/iconos_version/0.30-s.png"),
-            "0.30_01c" => include_bytes!("../../assets/iconos_version/0.30_01c.png"),
-            _ => include_bytes!("../../assets/logo_256.png"),
+        let id = game.id();
+        if id.starts_with("rd-") || id.starts_with("mc-") {
+            include_bytes!("../../assets/iconos_version/preclassic.png")
+        } else {
+            include_bytes!("../../assets/iconos_version/classic.png")
         }
     }
 
@@ -8034,7 +8209,71 @@ mod ui {
     /// back-filled into the painter once the body has run, so the rounded edge
     /// lands on `left + width` no matter how the content measures: a column of
     /// these ends on one x instead of each card shaving its own margins.
+    fn settings_section(ui: &mut egui::Ui, title: &str) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(title).size(10.0).color(MUTED).strong());
+        ui.add_space(2.0);
+    }
+
+    fn settings_sep(ui: &mut egui::Ui) {
+        let w = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(egui::vec2(w, 9.0), egui::Sense::hover());
+        ui.painter().line_segment(
+            [
+                egui::pos2(r.left() + 1.0, r.center().y),
+                egui::pos2(r.right() - 1.0, r.center().y),
+            ],
+            egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+        );
+    }
+
+    /// Fila de Ajustes: etiqueta y texto corto a la izquierda, control a la derecha.
+    fn settings_row(
+        ui: &mut egui::Ui,
+        label: &str,
+        desc: &str,
+        control: impl FnOnce(&mut egui::Ui),
+    ) {
+        let w = ui.available_width();
+        ui.horizontal(|ui| {
+            let left_w = (w - 190.0).max(180.0);
+            ui.vertical(|ui| {
+                ui.set_width(left_w);
+                ui.add(
+                    egui::Label::new(RichText::new(label).size(13.0).color(TEXT)).truncate(),
+                )
+                .on_hover_text(label);
+                if !desc.is_empty() {
+                    ui.add_space(1.0);
+                    ui.add(
+                        egui::Label::new(RichText::new(desc).size(11.0).color(SOFT)).truncate(),
+                    )
+                    .on_hover_text(desc);
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                control(ui);
+            });
+        });
+    }
+
     fn panel(ui: &mut egui::Ui, width: f32, pad: egui::Vec2, body: impl FnOnce(&mut egui::Ui)) {
+        panel_cfg(ui, width, pad, false, body);
+    }
+
+    /// Panel con fondo solido: no deja ver lo que haya debajo (por ejemplo el
+    /// hero de Jugar).
+    fn panel_solid(ui: &mut egui::Ui, width: f32, pad: egui::Vec2, body: impl FnOnce(&mut egui::Ui)) {
+        panel_cfg(ui, width, pad, true, body);
+    }
+
+    fn panel_cfg(
+        ui: &mut egui::Ui,
+        width: f32,
+        pad: egui::Vec2,
+        solid: bool,
+        body: impl FnOnce(&mut egui::Ui),
+    ) {
         let left = ui.cursor().left();
         let top = ui.cursor().top();
         let fill_slot = ui.painter().add(egui::Shape::Noop);
@@ -8063,6 +8302,23 @@ mod ui {
             egui::pos2(left, top),
             egui::vec2(width, body_rect.height() + pad.y * 2.0),
         );
+        if solid {
+            ui.painter().set(
+                fill_slot,
+                egui::Shape::rect_filled(outer, RADIUS, Color32::from_rgb(24, 20, 28)),
+            );
+            ui.painter().set(
+                stroke_slot,
+                egui::Shape::rect_stroke(
+                    outer,
+                    RADIUS,
+                    egui::Stroke::new(1.0_f32, EDGE),
+                    egui::StrokeKind::Inside,
+                ),
+            );
+            ui.advance_cursor_after_rect(outer);
+            return;
+        }
         // Glass with a little depth: a touch more light at the top edge than
         // at the bottom, plus a one-pixel highlight along the top border.
         let mut mesh = egui::Mesh::default();
@@ -8334,6 +8590,8 @@ mod ui {
         Skins,
         Instances,
         Server,
+        Logs,
+        Settings,
     }
 
     /// Redondea las esquinas de un poligono: recorta cada vertice y une los dos
@@ -8369,6 +8627,266 @@ mod ui {
     /// una foto para la galeria de capturas. Todos en 16x16 y con el mismo
     /// trazo, para que el rail se lea como un conjunto y no como cuatro
     /// dibujos sueltos.
+    #[derive(Clone, Copy)]
+    struct LogTexts {
+        title: &'static str,
+        intro: &'static str,
+        empty: &'static str,
+        search: &'static str,
+        all: &'static str,
+        info: &'static str,
+        warn: &'static str,
+        error: &'static str,
+        copy: &'static str,
+        export: &'static str,
+        open_dir: &'static str,
+        refresh: &'static str,
+        copied: &'static str,
+        exported: &'static str,
+        export_err: &'static str,
+        export_name: &'static str,
+    }
+
+    fn log_texts(l: Lang) -> LogTexts {
+        match l {
+            Lang::En => LogTexts {
+                title: "Log",
+                intro: "What Rustium and each game session did, saved in the data folder.",
+                empty: "No log entries yet.",
+                search: "Search...",
+                all: "All",
+                info: "Info",
+                warn: "Warning",
+                error: "Error",
+                copy: "Copy all",
+                export: "Export...",
+                open_dir: "Open folder",
+                refresh: "Reload",
+                copied: "Log copied to the clipboard.",
+                exported: "Log exported.",
+                export_err: "Could not save the file",
+                export_name: "rustium-log.txt",
+            },
+            Lang::Es => LogTexts {
+                title: "Registro",
+                intro: "Lo que hicieron Rustium y cada partida, guardado en la carpeta de datos.",
+                empty: "Todavía no hay entradas en el registro.",
+                search: "Buscar...",
+                all: "Todo",
+                info: "Info",
+                warn: "Aviso",
+                error: "Error",
+                copy: "Copiar todo",
+                export: "Exportar...",
+                open_dir: "Abrir carpeta",
+                refresh: "Recargar",
+                copied: "Registro copiado al portapapeles.",
+                exported: "Registro exportado.",
+                export_err: "No se pudo guardar el archivo",
+                export_name: "rustium-registro.txt",
+            },
+            Lang::Pt => LogTexts {
+                title: "Registo",
+                intro: "O que o Rustium e cada partida fizeram, guardado na pasta de dados.",
+                empty: "Ainda não há entradas no registo.",
+                search: "Procurar...",
+                all: "Tudo",
+                info: "Info",
+                warn: "Aviso",
+                error: "Erro",
+                copy: "Copiar tudo",
+                export: "Exportar...",
+                open_dir: "Abrir pasta",
+                refresh: "Recarregar",
+                copied: "Registo copiado para a área de transferência.",
+                exported: "Registo exportado.",
+                export_err: "Não foi possível guardar o ficheiro",
+                export_name: "rustium-registo.txt",
+            },
+            Lang::Fr => LogTexts {
+                title: "Journal",
+                intro: "Ce que Rustium et chaque partie ont fait, enregistré dans le dossier de données.",
+                empty: "Aucune entrée pour l'instant.",
+                search: "Rechercher...",
+                all: "Tout",
+                info: "Info",
+                warn: "Avertissement",
+                error: "Erreur",
+                copy: "Tout copier",
+                export: "Exporter...",
+                open_dir: "Ouvrir le dossier",
+                refresh: "Actualiser",
+                copied: "Journal copié dans le presse-papiers.",
+                exported: "Journal exporté.",
+                export_err: "Impossible d'enregistrer le fichier",
+                export_name: "rustium-journal.txt",
+            },
+            Lang::De => LogTexts {
+                title: "Protokoll",
+                intro: "Was Rustium und jede Partie getan haben, im Datenordner gespeichert.",
+                empty: "Noch keine Einträge.",
+                search: "Suchen...",
+                all: "Alles",
+                info: "Info",
+                warn: "Warnung",
+                error: "Fehler",
+                copy: "Alles kopieren",
+                export: "Exportieren...",
+                open_dir: "Ordner öffnen",
+                refresh: "Neu laden",
+                copied: "Protokoll in die Zwischenablage kopiert.",
+                exported: "Protokoll exportiert.",
+                export_err: "Die Datei konnte nicht gespeichert werden",
+                export_name: "rustium-protokoll.txt",
+            },
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct SettingsTexts {
+        title: &'static str,
+        intro: &'static str,
+        language: &'static str,
+        data_dir: &'static str,
+        open_dir: &'static str,
+        logs: &'static str,
+        logs_intro: &'static str,
+        open_logs: &'static str,
+        textures: &'static str,
+        textures_intro: &'static str,
+        tex_own_title: &'static str,
+        tex_own_sub: &'static str,
+        perf: &'static str,
+        network: &'static str,
+        network_intro: &'static str,
+        open_server: &'static str,
+        window: &'static str,
+        window_intro: &'static str,
+        window_reset: &'static str,
+        window_reset_done: &'static str,
+        profile_name: &'static str,
+    }
+
+    fn settings_texts(l: Lang) -> SettingsTexts {
+        match l {
+            Lang::En => SettingsTexts {
+                title: "Settings",
+                intro: "Folders, textures, performance and window.",
+                language: "LANGUAGE",
+                data_dir: "DATA FOLDER",
+                open_dir: "Open folder",
+                logs: "LOG",
+                logs_intro: "See what happened in the launcher and in each game session.",
+                open_logs: "Open log",
+                textures: "TEXTURES AND JARS",
+                textures_intro: "Pick the texture file by hand, check versions and import original JARs.",
+                tex_own_title: "RUSTIUM TEXTURES",
+                tex_own_sub: "The game uses Rustium's own textures and sounds.",
+                perf: "PERFORMANCE",
+                network: "NETWORK AND PLAYER",
+                network_intro: "Player name, mode and servers live in the Server tab.",
+                open_server: "Open Server",
+                window: "WINDOW",
+                window_intro: "Saved size and position. Reset goes back to the default window.",
+                window_reset: "Reset window",
+                window_reset_done: "Window reset. It applies the next time you open Rustium.",
+                profile_name: "Player: {name}",
+            },
+            Lang::Es => SettingsTexts {
+                title: "Ajustes",
+                intro: "Carpetas, texturas, rendimiento y ventana.",
+                language: "IDIOMA",
+                data_dir: "CARPETA DE DATOS",
+                open_dir: "Abrir carpeta",
+                logs: "REGISTRO",
+                logs_intro: "Mira qué pasó en el launcher y en cada partida.",
+                open_logs: "Abrir registro",
+                textures: "TEXTURAS Y JARS",
+                textures_intro: "Elige a mano el archivo de textura, revisa versiones e importa JAR originales.",
+                tex_own_title: "TEXTURAS PROPIAS DE RUSTIUM",
+                tex_own_sub: "El juego usa las texturas y sonidos propios de Rustium.",
+                perf: "RENDIMIENTO",
+                network: "RED Y JUGADOR",
+                network_intro: "El nombre, el modo y los servidores están en la pestaña Servidor.",
+                open_server: "Abrir Servidor",
+                window: "VENTANA",
+                window_intro: "Tamaño y posición guardados. Restablecer vuelve a la ventana por defecto.",
+                window_reset: "Restablecer ventana",
+                window_reset_done: "Ventana restablecida. Se aplica al volver a abrir Rustium.",
+                profile_name: "Jugador: {name}",
+            },
+            Lang::Pt => SettingsTexts {
+                title: "Definições",
+                intro: "Pastas, texturas, desempenho e janela.",
+                language: "IDIOMA",
+                data_dir: "PASTA DE DADOS",
+                open_dir: "Abrir pasta",
+                logs: "REGISTO",
+                logs_intro: "Vê o que aconteceu no launcher e em cada partida.",
+                open_logs: "Abrir registo",
+                textures: "TEXTURAS E JARS",
+                textures_intro: "Escolhe à mão o ficheiro de textura, revê versões e importa JAR originais.",
+                tex_own_title: "TEXTURAS PRÓPRIAS DO RUSTIUM",
+                tex_own_sub: "O jogo usa as texturas e sons próprios do Rustium.",
+                perf: "DESEMPENHO",
+                network: "REDE E JOGADOR",
+                network_intro: "O nome, o modo e os servidores estão no separador Servidor.",
+                open_server: "Abrir Servidor",
+                window: "JANELA",
+                window_intro: "Tamanho e posição guardados. Reiniciar volta à janela por defeito.",
+                window_reset: "Reiniciar janela",
+                window_reset_done: "Janela reiniciada. Aplica-se ao reabrir o Rustium.",
+                profile_name: "Jogador: {name}",
+            },
+            Lang::Fr => SettingsTexts {
+                title: "Paramètres",
+                intro: "Dossiers, textures, performances et fenêtre.",
+                language: "LANGUE",
+                data_dir: "DOSSIER DE DONNÉES",
+                open_dir: "Ouvrir le dossier",
+                logs: "JOURNAL",
+                logs_intro: "Vois ce qui s'est passé dans le launcher et dans chaque partie.",
+                open_logs: "Ouvrir le journal",
+                textures: "TEXTURES ET JAR",
+                textures_intro: "Choisis le fichier de texture à la main, vérifie les versions et importe des JAR originaux.",
+                tex_own_title: "TEXTURES DE RUSTIUM",
+                tex_own_sub: "Le jeu utilise les textures et sons propres à Rustium.",
+                perf: "PERFORMANCES",
+                network: "RÉSEAU ET JOUEUR",
+                network_intro: "Le nom, le mode et les serveurs sont dans l'onglet Serveur.",
+                open_server: "Ouvrir Serveur",
+                window: "FENÊTRE",
+                window_intro: "Taille et position enregistrées. Réinitialiser revient à la fenêtre par défaut.",
+                window_reset: "Réinitialiser",
+                window_reset_done: "Fenêtre réinitialisée. S'applique à la prochaine ouverture de Rustium.",
+                profile_name: "Joueur : {name}",
+            },
+            Lang::De => SettingsTexts {
+                title: "Einstellungen",
+                intro: "Ordner, Texturen, Leistung und Fenster.",
+                language: "SPRACHE",
+                data_dir: "DATENORDNER",
+                open_dir: "Ordner öffnen",
+                logs: "PROTOKOLL",
+                logs_intro: "Sieh, was im Launcher und in jeder Partie passiert ist.",
+                open_logs: "Protokoll öffnen",
+                textures: "TEXTUREN UND JARS",
+                textures_intro: "Wähle die Texturdatei von Hand, prüfe Versionen und importiere originale JARs.",
+                tex_own_title: "RUSTIUM-TEXTUREN",
+                tex_own_sub: "Das Spiel nutzt die eigenen Texturen und Klänge von Rustium.",
+                perf: "LEISTUNG",
+                network: "NETZWERK UND SPIELER",
+                network_intro: "Name, Modus und Server stehen im Tab Server.",
+                open_server: "Server öffnen",
+                window: "FENSTER",
+                window_intro: "Gespeicherte Größe und Position. Zurücksetzen stellt das Standardfenster wieder her.",
+                window_reset: "Fenster zurücksetzen",
+                window_reset_done: "Fenster zurückgesetzt. Gilt beim nächsten Öffnen von Rustium.",
+                profile_name: "Spieler: {name}",
+            },
+        }
+    }
+
     fn nav_icon(p: &egui::Painter, c: egui::Pos2, icon: NavIcon, color: Color32) {
         let ink = egui::Stroke::new(1.6_f32, color);
         let thin = egui::Stroke::new(1.35_f32, color);
@@ -8552,6 +9070,33 @@ mod ui {
                     );
                 }
             }
+            NavIcon::Logs => {
+                // Hoja de registro: tres lineas de texto.
+                let body = egui::Rect::from_center_size(c, egui::vec2(12.5, 15.5));
+                p.rect_stroke(body, 2.2, ink, egui::StrokeKind::Inside);
+                for i in 0..3 {
+                    let y = body.top() + 4.2 + i as f32 * 3.4;
+                    p.line_segment(
+                        [
+                            egui::pos2(body.left() + 3.0, y),
+                            egui::pos2(body.right() - 3.0 - if i == 2 { 3.5 } else { 0.0 }, y),
+                        ],
+                        thin,
+                    );
+                }
+            }
+            NavIcon::Settings => {
+                // Dos deslizadores: el ajuste clasico.
+                for i in 0..2 {
+                    let y = c.y - 4.0 + i as f32 * 8.0;
+                    p.line_segment(
+                        [egui::pos2(c.x - 7.5, y), egui::pos2(c.x + 7.5, y)],
+                        thin,
+                    );
+                    let kx = if i == 0 { c.x - 2.4 } else { c.x + 2.8 };
+                    p.circle_filled(egui::pos2(kx, y), 2.7, color);
+                }
+            }
         }
     }
 
@@ -8560,7 +9105,7 @@ mod ui {
     /// mismo relleno magenta que el resto de selecciones.
     fn rail_icon(ui: &mut egui::Ui, icon: NavIcon, label: &str, active: bool) -> egui::Response {
         let w = ui.available_width().max(44.0);
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 56.0), egui::Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 42.0), egui::Sense::click());
         let ctx = ui.ctx().clone();
         let h = ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
         let p = ui.painter();
@@ -8591,7 +9136,7 @@ mod ui {
         } else {
             mix(SOFT, Color32::WHITE, h * 0.5)
         };
-        nav_icon(p, egui::pos2(rect.center().x, rect.top() + 21.0), icon, ink);
+        nav_icon(p, egui::pos2(rect.center().x, rect.top() + 16.0), icon, ink);
         // El nombre entra entero en los cinco idiomas; si alguno se pasara, se
         // encoge medio punto antes que recortarlo.
         // En la pestana activa el nombre va casi blanco: el rosa del icono se
@@ -8621,7 +9166,7 @@ mod ui {
         p.galley(
             egui::pos2(
                 rect.center().x - galley.size().x * 0.5,
-                rect.bottom() - 13.0,
+                rect.bottom() - 9.0,
             ),
             galley,
             name_color,
@@ -9419,7 +9964,7 @@ mod ui {
             {
                 lineas.remove(0);
             }
-            let short = cortar_palabra(lineas.first().map(String::as_str).unwrap_or(""), 180);
+            let short = cortar_palabra(lineas.first().map(String::as_str).unwrap_or(""), 300);
             let body = cortar_palabra(&lineas.join("\n"), 1400);
             out.push(ReleaseCard { title, date, short, body, tag });
         }
@@ -9461,7 +10006,7 @@ mod ui {
         det: Detection,
         path: String,
         tab: Tab,
-        show: Option<&'static str>,
+        show: Option<Panel>,
         upd: Option<Update>,
         upd_rx: Option<Receiver<Option<Update>>>,
         dl_rx: Option<Receiver<UpMsg>>,
@@ -9524,6 +10069,10 @@ mod ui {
         /// The first frame brings the saved instance into view; after that the
         /// list stays where the player left it.
         worlds: Vec<WorldRow>,
+        /// Categoría de Mundos: 0 = Solo jugador, 1 = Multijugador.
+        mundos_cat: u8,
+        /// Carpeta del mundo elegido en una card de Mundos; manda al jugar.
+        mundo_juego: Option<PathBuf>,
         /// Two-step delete: the button turns into "Sure?" until it is confirmed.
         confirm_delete: Option<String>,
         /// Where the selected build and its level.dat live; "Open folder" shows
@@ -9536,8 +10085,6 @@ mod ui {
         hero_fade: f32,
         hero_key: String,
         shown_tab: Tab,
-        /// Kept while the panel fades out, so it does not vanish mid-animation.
-        panel_text: &'static str,
         shots: Vec<ShotRow>,
         /// Players online, as counted by the project's own endpoint.
         online: Option<u64>,
@@ -9590,6 +10137,10 @@ mod ui {
         clics: Vec<(f32, egui::Pos2)>,
         clic_i: usize,
         clic_paso: u8,
+        /// Arnes: rueda del raton `t:x,y,dy` para probar el scroll.
+        rueda: Vec<(f32, egui::Pos2, f32)>,
+        rueda_i: usize,
+        rueda_paso: u8,
         /// Fin del modo evento (.rustium exclusivo): tema dorado y version especial.
         evento_hasta: Option<std::time::Instant>,
         /// Inicio de la intro del evento; None cuando ya termino o se salto.
@@ -9611,6 +10162,17 @@ mod ui {
         jar_msg: Option<(String, bool)>,
         /// Grupo cuya descarga espera a que el jugador acepte el aviso.
         jar_eula_pendiente: Option<usize>,
+        /// Visor de registros: lineas leidas del archivo, filtro y aviso.
+        logs_lines: Vec<String>,
+        logs_filtro: String,
+        logs_nivel: u8,
+        logs_msg: Option<(String, bool)>,
+        /// Un aviso de Ajustes (ventana restablecida, etc.).
+        aj_msg: Option<(String, bool)>,
+        /// El inicio de sesion se anota una sola vez en el registro.
+        started_log: bool,
+        /// Las lineas del archivo ya se leyeron para el visor.
+        logs_cargado: bool,
     }
 
     impl Window {
@@ -9626,8 +10188,8 @@ mod ui {
             let red_puerto_inicial = limpiar_valor_config(&opts.red_puerto);
             let red_nombre_inicial = limpiar_valor_config(&opts.nombre);
             let show = match which.as_str() {
-                "how" | "instalar" => Some(t.how_text),
-                "legal" => Some(t.legal),
+                "how" | "instalar" => Some(Panel::How),
+                "legal" => Some(Panel::Legal),
                 _ => None,
             };
             let tab = match which.as_str() {
@@ -9636,6 +10198,8 @@ mod ui {
                 "shots" | "capturas" => Tab::Shots,
                 "skins" => Tab::Skins,
                 "server" | "servidor" | "multiplayer" | "multijugador" => Tab::Server,
+                "logs" | "registro" => Tab::Logs,
+                "settings" | "ajustes" => Tab::Settings,
                 _ => Tab::Home,
             };
             let evento_on = opts
@@ -9694,7 +10258,6 @@ mod ui {
                     let _ = skins.set_active(&file);
                 }
             }
-
             let (utx, urx) = channel();
             std::thread::spawn(move || {
                 let _ = utx.send(check_update());
@@ -9775,23 +10338,7 @@ mod ui {
                 save_config(lang, opts.game, &instances[sel].id);
             }
             let game_dir = instance_dir(&instances[sel]);
-            let worlds = instances
-                .iter()
-                .map(|inst| {
-                    let dir = instance_dir(inst);
-                    let meta = std::fs::metadata(dir.join("level.dat")).ok();
-                    WorldRow {
-                        id: inst.id.clone(),
-                        name: inst.name.clone(),
-                        game: inst.game,
-                        evento: inst.evento,
-                        dir,
-                        size: meta.as_ref().map(|m| m.len()),
-                        modified: meta.and_then(|m| m.modified().ok()),
-                        exe: find_game(&t, inst.game, inst.evento).ok(),
-                    }
-                })
-                .collect();
+            let worlds = recoger_mundos(&instances, &t, ui_texts(lang).world_word);
 
             let new_inst = NewInstance::fresh(
                 instances[sel].game,
@@ -9801,6 +10348,13 @@ mod ui {
                 opts,
                 lang,
                 log: log_inicial,
+                logs_lines: Vec::new(),
+                logs_filtro: String::new(),
+                logs_nivel: 0,
+                logs_msg: None,
+                aj_msg: None,
+                started_log: false,
+                logs_cargado: false,
                 busy: false,
                 status,
                 rx: None,
@@ -9880,13 +10434,14 @@ mod ui {
                 skin_notice: None,
                 new_inst,
                 worlds,
+                mundos_cat: 0,
+                mundo_juego: None,
                 confirm_delete: None,
                 game_dir,
                 fade: 0.0,
                 hero_fade: 0.0,
                 hero_key: String::new(),
                 shown_tab: Tab::Home,
-                panel_text: "",
                 t0: std::time::Instant::now(),
                 saltado: None,
                 cap_dir: std::env::var_os("RUSTIUM_CAPTURA_VENTANA").map(std::path::PathBuf::from),
@@ -9942,6 +10497,22 @@ mod ui {
                     .unwrap_or_default(),
                 clic_i: 0,
                 clic_paso: 0,
+                rueda: std::env::var("RUSTIUM_RUEDA")
+                    .map(|v| {
+                        v.split(';')
+                            .filter_map(|c| {
+                                let (t, p) = c.trim().split_once(':')?;
+                                let mut it = p.split(',');
+                                let x: f32 = it.next()?.trim().parse().ok()?;
+                                let y: f32 = it.next()?.trim().parse().ok()?;
+                                let dy: f32 = it.next()?.trim().parse().ok()?;
+                                Some((t.trim().parse().ok()?, egui::pos2(x, y), dy))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                rueda_i: 0,
+                rueda_paso: 0,
                 evento_hasta: evento_on.then(|| std::time::Instant::now() + EVENTO_DURACION),
                 evento_inicio: evento_on.then(std::time::Instant::now),
                 evento_salto_hecho: false,
@@ -10334,6 +10905,7 @@ mod ui {
             }
             // A visible trace, so pressing Revisar always answers with something.
             let line = format!("⟳ {}", self.status);
+            log_info("texturas", &self.status);
             self.log.push(line);
         }
 
@@ -10347,9 +10919,11 @@ mod ui {
             }
             let path = PathBuf::from(&typed);
             if atlas_ok(&path) {
+                log_info("texturas", &format!("Ruta aceptada: {typed}"));
                 self.log.push(fill(&t.route_ok, "{path}", &typed));
                 self.opts.atlas = Some(path);
             } else {
+                log_aviso("texturas", &format!("Ruta rechazada: {typed}"));
                 self.log.push(fill(&t.route_bad, "{path}", &typed));
                 self.opts.atlas = None;
             }
@@ -10913,6 +11487,68 @@ mod ui {
         fn recargar_foto(&mut self, ctx: &egui::Context) {
             self.foto_intentada = true;
             self.foto_perfil = cargar_foto_perfil(ctx);
+        }
+
+        /// Panel flotante del aviso legal y de la guia de instalacion: se pinta
+        /// encima de todo, centrado, con scroll y cierre por boton o Escape.
+        fn panel_modal(&mut self, ctx: &egui::Context) {
+            let Some(kind) = self.show else {
+                return;
+            };
+            let t = texts(self.lang);
+            let (titulo, cuerpo) = match kind {
+                Panel::Legal => (t.legal_title, t.legal),
+                Panel::How => (t.how, t.how_text),
+            };
+            let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let screen = ctx.screen_rect();
+            ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("panel-modal-bg"),
+            ))
+            .rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(6, 3, 8, 200));
+            let mut cerrar = false;
+            let ancho = (screen.width() - 90.0).clamp(300.0, 700.0);
+            let alto = (screen.height() * 0.62).max(130.0);
+            egui::Window::new("##panel_window")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .frame(
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(18, 17, 20))
+                        .stroke(egui::Stroke::new(1.0_f32, acento_a(70)))
+                        .corner_radius(16)
+                        .inner_margin(egui::Margin::symmetric(26, 22)),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(ancho);
+                    ui.horizontal(|ui| {
+                        ui.label(disp(titulo, 24.0).color(TEXT));
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if plain_button(ui, t.close, 96.0, true).clicked() {
+                                    cerrar = true;
+                                }
+                            },
+                        );
+                    });
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("panel_scroll")
+                        .max_height(alto)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(cuerpo).size(13.5).color(TEXT));
+                        });
+                });
+            if cerrar || escape {
+                self.show = None;
+            }
         }
 
         fn profile_modal(&mut self, ctx: &egui::Context) {
@@ -12563,6 +13199,7 @@ mod ui {
             if self.busy {
                 return;
             }
+            let mundo_juego = self.mundo_juego.take();
             if self.instances.is_empty() {
                 self.open_new_instance();
                 return;
@@ -12604,10 +13241,25 @@ mod ui {
             opts.nombre = nombre;
             // La instancia elegida manda: la del evento lanza su build exclusiva
             // aunque los 90 minutos de la ventana ya hayan terminado.
-            let inst = self.instances.get(self.sel).cloned();
+            let mut inst = self.instances.get(self.sel).cloned();
+            // Un mundo jugado desde su card en Mundos abre su propia carpeta,
+            // aunque la instancia tenga otras.
+            if let (Some(i), Some(mundo)) = (inst.as_mut(), mundo_juego) {
+                if instance_dir(i) != mundo {
+                    i.dir = Some(mundo);
+                }
+            }
             if let Some(i) = &inst {
                 opts.game = i.game;
             }
+            log_info(
+                "juego",
+                &format!(
+                    "Lanzando {} ({})",
+                    inst.as_ref().map(|i| i.name.as_str()).unwrap_or("-"),
+                    opts.game.id()
+                ),
+            );
             std::thread::spawn(move || {
                 let line = tx.clone();
                 set_report(Box::new(move |s: &str| {
@@ -12687,10 +13339,17 @@ mod ui {
                             .unwrap_or("");
                         match res {
                             Ok(info) => {
+                                log_info(
+                                    "jars",
+                                    &format!("Jar importado: {nombre} · {}", info.resumen()),
+                                );
                                 self.jar_msg =
                                     Some((format!("{nombre} · {}", info.resumen()), false));
                             }
-                            Err(e) => self.jar_msg = Some((e, true)),
+                            Err(e) => {
+                                log_error("jars", &format!("Fallo al importar {nombre}: {e}"));
+                                self.jar_msg = Some((e, true));
+                            }
                         }
                         self.refrescar_texturas();
                         self.jar_activo = importar::activo();
@@ -12803,6 +13462,7 @@ mod ui {
                     match rx.try_recv() {
                         Ok(Msg::Line(l)) => {
                             if !l.trim().is_empty() {
+                                log_info("juego", &l);
                                 self.log.push(l);
                             }
                         }
@@ -12810,6 +13470,10 @@ mod ui {
                             let t = texts(self.lang);
                             self.busy = false;
                             finished = true;
+                            match &r {
+                                Ok(()) => log_info("juego", "El juego termino"),
+                                Err(e) => log_error("juego", &format!("El juego fallo: {e}")),
+                            }
                             self.status = match &r {
                                 Ok(()) => t.done.to_string(),
                                 Err(e) => format!("Error: {e}"),
@@ -13038,45 +13702,77 @@ mod ui {
         fn rail(&mut self, ui: &mut egui::Ui) {
             let t = texts(self.lang);
             let u = ui_texts(self.lang);
-            ui.spacing_mut().item_spacing.y = 6.0;
             let mut go: Option<Tab> = None;
             // Solo se resalta la seccion activa: si la pagina de instancias
             // tapa la pestana, ninguna pestana del rail queda encendida.
             let en_instancias = self.show_instances && !self.show_new && !self.show_instance;
             let pestana_visible =
                 !self.show_instances && !self.show_new && !self.show_instance && !self.show_importar;
-            for (dest, icon, label) in [
-                (Tab::Home, NavIcon::Play, t.play),
-                (Tab::News, NavIcon::News, u.tab_news),
-                (Tab::Worlds, NavIcon::Worlds, u.tab_worlds),
-                (Tab::Shots, NavIcon::Shots, u.tab_shots),
-                (Tab::Skins, NavIcon::Skins, skin_texts(self.lang).title),
-                (Tab::Server, NavIcon::Server, server_texts(self.lang).title),
-            ] {
-                if rail_icon(ui, icon, label, pestana_visible && self.tab == dest).clicked() {
-                    go = Some(dest);
-                }
-            }
-            if let Some(dest) = go {
-                self.go_tab(dest);
-            }
-            // Las instancias tienen su propia pagina: sin ella solo se veian
-            // en el desplegable del pie, y desde ahi no habia forma clara de
-            // crear una nueva.
-            ui.add_space(6.0);
+            let alto = ui.available_height().max(80.0);
+            // Ajustes queda fijo abajo, separado del resto; los demas se
+            // desplazan cuando la ventana no da para todos, para que nunca se
+            // corte ninguno.
+            let pie = 58.0;
+            egui::ScrollArea::vertical()
+                .id_salt("rail_scroll")
+                .max_height((alto - pie).max(60.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // Aire arriba para que al desplazar no se corte el primer icono.
+                    ui.add_space(8.0);
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    if rail_icon(ui, NavIcon::Play, t.play, pestana_visible && self.tab == Tab::Home)
+                        .clicked()
+                    {
+                        go = Some(Tab::Home);
+                    }
+                    // Las instancias tienen su propia pagina: sin ella solo se veian
+                    // en el desplegable del pie, y desde ahi no habia forma clara de
+                    // crear una nueva.
+                    if rail_icon(
+                        ui,
+                        NavIcon::Instances,
+                        u.sidebar_instances,
+                        en_instancias,
+                    )
+                    .clicked()
+                    {
+                        self.show_instances = !self.show_instances;
+                        self.show_new = false;
+                        self.show_instance = false;
+                        self.show_importar = false;
+                        self.profile_menu = false;
+                    }
+                    for (dest, icon, label) in [
+                        (Tab::Worlds, NavIcon::Worlds, u.tab_worlds),
+                        (Tab::Shots, NavIcon::Shots, u.tab_shots),
+                        (Tab::Logs, NavIcon::Logs, log_texts(self.lang).title),
+                        (Tab::Skins, NavIcon::Skins, skin_texts(self.lang).title),
+                    ] {
+                        if rail_icon(ui, icon, label, pestana_visible && self.tab == dest).clicked()
+                        {
+                            go = Some(dest);
+                        }
+                    }
+                });
+            // Separador y Ajustes al fondo del rail.
+            ui.add_space(2.0);
+            let (rule, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter().rect_filled(rule, 0.0, EDGE);
+            ui.add_space(4.0);
             if rail_icon(
                 ui,
-                NavIcon::Instances,
-                u.sidebar_instances,
-                en_instancias,
+                NavIcon::Settings,
+                settings_texts(self.lang).title,
+                pestana_visible && self.tab == Tab::Settings,
             )
             .clicked()
             {
-                self.show_instances = !self.show_instances;
-                self.show_new = false;
-                self.show_instance = false;
-                self.show_importar = false;
-                self.profile_menu = false;
+                go = Some(Tab::Settings);
+            }
+            if let Some(dest) = go {
+                self.go_tab(dest);
             }
         }
 
@@ -13288,6 +13984,9 @@ mod ui {
             if dest == Tab::Shots {
                 self.refresh_shots();
             }
+            if dest == Tab::Logs {
+                self.cargar_log();
+            }
         }
 
         /// Cambia el idioma, lo guarda y reescribe lo que ya estaba en pantalla,
@@ -13296,9 +13995,9 @@ mod ui {
             if l == self.lang {
                 return;
             }
-            let old = texts(self.lang);
             let t2 = texts(l);
             self.lang = l;
+            log_info("launcher", &format!("Idioma cambiado a {}", l.code()));
             if let Some(inst) = self.instances.get(self.sel) {
                 save_config(l, self.opts.game, &inst.id);
             } else {
@@ -13308,9 +14007,6 @@ mod ui {
             self.status = self.det.summary(&t2);
             if let Some(p) = &self.det.path {
                 self.path = p.display().to_string();
-            }
-            if self.show == Some(old.legal) {
-                self.show = Some(t2.legal);
             }
         }
 
@@ -13503,6 +14199,9 @@ mod ui {
                                 ("classic", it.era_classic),
                                 ("indev", it.era_indev),
                             ] {
+                                if !importar::GRUPOS.iter().any(|g| g.era == era) {
+                                    continue;
+                                }
                                 ui.label(disp(titulo, 12.5).color(MUTED));
                                 ui.add_space(6.0);
                                 for (i, g) in importar::GRUPOS.iter().enumerate() {
@@ -13687,45 +14386,562 @@ mod ui {
             }
         }
 
-        fn refresh_worlds(&mut self) {
-            let t = texts(self.lang);
-            self.worlds = self
-                .instances
-                .iter()
-                .map(|inst| {
-                    let dir = instance_dir(inst);
-                    let meta = std::fs::metadata(dir.join("level.dat")).ok();
-                    WorldRow {
-                        id: inst.id.clone(),
-                        name: inst.name.clone(),
-                        game: inst.game,
-                        evento: inst.evento,
-                        dir,
-                        size: meta.as_ref().map(|m| m.len()),
-                        modified: meta.and_then(|m| m.modified().ok()),
-                        exe: find_game(&t, inst.game, inst.evento).ok(),
-                    }
-                })
-                .collect();
+        /// Lee el registro del disco para el visor (ultimas 4000 lineas).
+        fn cargar_log(&mut self) {
+            let lineas: Vec<String> = log_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|txt| txt.lines().map(str::to_string).collect())
+                .unwrap_or_default();
+            let n = lineas.len();
+            self.logs_lines = lineas.into_iter().skip(n.saturating_sub(4000)).collect();
+            self.logs_cargado = true;
         }
 
-        /// Worlds and installs: one row per build, so a world can be played,
-        /// opened in Explorer or deleted, and its installation located.
+        /// Lineas del registro que pasan el filtro de nivel y la busqueda.
+        fn log_filtrado(&self) -> Vec<String> {
+            let f = self.logs_filtro.trim().to_lowercase();
+            self.logs_lines
+                .iter()
+                .filter(|l| {
+                    let nivel_ok = match self.logs_nivel {
+                        1 => l.contains(" INFO "),
+                        2 => l.contains(" AVISO "),
+                        3 => l.contains(" ERROR "),
+                        _ => true,
+                    };
+                    nivel_ok && (f.is_empty() || l.to_lowercase().contains(&f))
+                })
+                .cloned()
+                .collect()
+        }
+
+        /// Pestana Registro: visor moderno del archivo de log, con filtro,
+        /// copiar todo y exportar un .txt para compartirlo.
+        fn logs_tab(&mut self, ui: &mut egui::Ui) {
+            if !self.logs_cargado {
+                self.cargar_log();
+            }
+            let lt = log_texts(self.lang);
+            ui.label(RichText::new(lt.intro).size(12.5).color(SOFT));
+            ui.add_space(10.0);
+            let mut copiar = false;
+            let mut exportar = false;
+            let mut abrir = false;
+            let mut refrescar = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if plain_button(ui, lt.refresh, 110.0, true).clicked() {
+                    refrescar = true;
+                }
+                if plain_button(ui, lt.copy, 150.0, true).clicked() {
+                    copiar = true;
+                }
+                if plain_button(ui, lt.export, 130.0, true).clicked() {
+                    exportar = true;
+                }
+                if plain_button(ui, lt.open_dir, 150.0, true).clicked() {
+                    abrir = true;
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                for (nivel, label) in [
+                    (0u8, lt.all),
+                    (1, lt.info),
+                    (2, lt.warn),
+                    (3, lt.error),
+                ] {
+                    let on = self.logs_nivel == nivel;
+                    let color = match nivel {
+                        2 => Color32::from_rgb(240, 200, 120),
+                        3 => AMBER,
+                        _ => if on { TEXT } else { MUTED },
+                    };
+                    if ui
+                        .selectable_label(
+                            on,
+                            RichText::new(label).size(12.0).color(if on { color } else { MUTED }),
+                        )
+                        .clicked()
+                    {
+                        self.logs_nivel = nivel;
+                    }
+                }
+                ui.add_space(10.0);
+                egui::Frame::NONE
+                    .fill(Color32::from_rgba_premultiplied(14, 14, 14, 22))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.add_sized(
+                            [260.0, 18.0],
+                            egui::TextEdit::singleline(&mut self.logs_filtro)
+                                .frame(false)
+                                .background_color(Color32::TRANSPARENT)
+                                .text_color(SOFT)
+                                .hint_text(lt.search),
+                        );
+                    });
+            });
+            if let Some((m, err)) = &self.logs_msg {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(m)
+                        .size(11.5)
+                        .color(if *err { AMBER } else { GREEN }),
+                );
+            }
+            ui.add_space(8.0);
+            let lineas = self.log_filtrado();
+            let h = (ui.available_height() - 10.0).max(180.0);
+            egui::Frame::NONE
+                .fill(Color32::from_rgba_unmultiplied(10, 8, 12, 130))
+                .stroke(egui::Stroke::new(1.0_f32, EDGE))
+                .corner_radius(12)
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::vertical()
+                        .id_salt("logs_scroll")
+                        .max_height(h)
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            if lineas.is_empty() {
+                                ui.label(RichText::new(lt.empty).size(12.0).color(MUTED));
+                            }
+                            for l in &lineas {
+                                let color = if l.contains(" ERROR ") {
+                                    AMBER
+                                } else if l.contains(" AVISO ") {
+                                    Color32::from_rgb(240, 200, 120)
+                                } else {
+                                    SOFT
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(l).size(11.0).monospace().color(color),
+                                    )
+                                    .selectable(true),
+                                );
+                            }
+                        });
+                });
+            if refrescar {
+                self.cargar_log();
+            }
+            if copiar {
+                let texto = lineas.join("\n");
+                ui.ctx().copy_text(texto);
+                self.logs_msg = Some((lt.copied.to_string(), false));
+            }
+            if exportar {
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_file_name(lt.export_name)
+                    .add_filter("log", &["txt", "log"])
+                    .save_file()
+                {
+                    match std::fs::write(&p, lineas.join("\n") + "\n") {
+                        Ok(()) => {
+                            log_info("launcher", &format!("Registro exportado a {}", p.display()));
+                            self.logs_msg = Some((lt.exported.to_string(), false));
+                        }
+                        Err(e) => {
+                            self.logs_msg = Some((format!("{}: {e}", lt.export_err), true));
+                        }
+                    }
+                }
+            }
+            if abrir {
+                if let Some(d) = log_dir() {
+                    let _ = std::fs::create_dir_all(&d);
+                    reveal_dir(&d);
+                }
+            }
+        }
+
+        /// Pestana Ajustes: idioma, carpetas, diagnostico de texturas, benchmark,
+        /// red y ventana. Se guarda con las claves de siempre de config.txt.
+        fn settings_tab(&mut self, ui: &mut egui::Ui) {
+            let st = settings_texts(self.lang);
+            let t = texts(self.lang);
+            let u = ui_texts(self.lang);
+            let slot = GameVersion::ALL
+                .iter()
+                .position(|v| *v == self.opts.game)
+                .unwrap_or(0);
+            let have = if self.opts.game == GameVersion::Rd132211 {
+                self.det.path.is_some()
+            } else {
+                self.version_ready.get(slot).copied().unwrap_or(false)
+            };
+            let detected = self.det.origin == "detected";
+            let mut abrir_datos = false;
+            let mut abrir_logs = false;
+            let mut revisar = false;
+            let mut usar_ruta = false;
+            let mut importar_jar = false;
+            let mut como_instalar = false;
+            let mut toggle_jar: Option<bool> = None;
+            let mut medir = false;
+            let mut reset_ventana = false;
+            let h = (ui.available_height() - 8.0).max(120.0);
+            egui::ScrollArea::vertical()
+                .id_salt("settings_scroll")
+                .max_height(h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // El subtitulo se desplaza con la pagina, no queda fijo.
+                    ui.label(RichText::new(st.intro).size(12.5).color(SOFT));
+                    ui.add_space(4.0);
+                    let aw = ui.available_width();
+                    // Carpeta de datos.
+                    let dir = data_dir()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default();
+                    settings_section(ui, st.data_dir);
+                    settings_row(ui, &dir, "", |ui| {
+                        if plain_button(ui, st.open_dir, 150.0, true).clicked() {
+                            abrir_datos = true;
+                        }
+                    });
+                    settings_sep(ui);
+
+                    // Registro.
+                    settings_section(ui, st.logs);
+                    settings_row(ui, st.logs_intro, "", |ui| {
+                        if plain_button(ui, st.open_logs, 170.0, true).clicked() {
+                            abrir_logs = true;
+                        }
+                    });
+                    settings_sep(ui);
+
+                    // Texturas y jars.
+                    settings_section(ui, st.textures);
+                    let it_tex = importar_texts(self.lang);
+                    let jar_on = self.jar_activo;
+                    settings_row(
+                        ui,
+                        it_tex.usar,
+                        if jar_on { it_tex.on } else { it_tex.off },
+                        |ui| {
+                            if jar_switch(ui, jar_on).clicked() {
+                                toggle_jar = Some(!jar_on);
+                            }
+                        },
+                    );
+                    ui.add_space(8.0);
+                    let manual = self.opts.game == GameVersion::Rd132211 && !detected;
+                    let (title, color, sub) = if !jar_on {
+                        (st.tex_own_title, GREEN, st.tex_own_sub.to_string())
+                    } else if have {
+                        (
+                            t.found_title,
+                            GREEN,
+                            if manual { t.manual_src } else { t.found_src }.to_string(),
+                        )
+                    } else {
+                        let sub = if self.opts.game == GameVersion::Rd132211 {
+                            t.missing_src.to_string()
+                        } else {
+                            fill(&t.tex_none, "{version}", self.opts.game.id())
+                                .trim()
+                                .to_string()
+                        };
+                        (t.missing_title, AMBER, sub)
+                    };
+                    ui.horizontal(|ui| {
+                        let left_w = (aw - 190.0).max(180.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(left_w);
+                            ui.label(RichText::new(title).size(13.0).strong().color(color));
+                            ui.add_space(1.0);
+                            ui.add(
+                                egui::Label::new(RichText::new(&sub).size(11.0).color(SOFT))
+                                    .truncate(),
+                            )
+                            .on_hover_text(&sub);
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if plain_button(ui, t.refresh, 110.0, true).clicked() {
+                                revisar = true;
+                            }
+                        });
+                    });
+                    if self.opts.game == GameVersion::Rd132211 {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(t.path_label).size(10.0).color(MUTED).strong());
+                        ui.add_space(3.0);
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgba_premultiplied(14, 14, 14, 22))
+                            .corner_radius(10)
+                            .inner_margin(egui::Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.add_sized(
+                                    [ui.available_width(), 18.0],
+                                    egui::TextEdit::singleline(&mut self.path)
+                                        .frame(false)
+                                        .background_color(Color32::TRANSPARENT)
+                                        .text_color(SOFT)
+                                        .hint_text(r"C:\...\rd-132211.jar"),
+                                );
+                            });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            if plain_button(ui, t.use_path, 140.0, true).clicked() {
+                                usar_ruta = true;
+                            }
+                            if plain_button(
+                                ui,
+                                importar_texts(self.lang).title,
+                                150.0,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                importar_jar = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(disp(t.how, 13.0).color(acento()))
+                                        .frame(false),
+                                )
+                                .clicked()
+                            {
+                                como_instalar = true;
+                            }
+                        });
+                    } else {
+                        ui.add_space(4.0);
+                        if plain_button(ui, importar_texts(self.lang).title, 150.0, true).clicked()
+                        {
+                            importar_jar = true;
+                        }
+                    }
+                    settings_sep(ui);
+
+                    // Rendimiento.
+                    let game = self
+                        .instances
+                        .get(self.sel)
+                        .map(|i| i.game)
+                        .unwrap_or(self.opts.game);
+                    settings_section(ui, st.perf);
+                    let running = self.bench.is_some();
+                    let label = match &self.bench {
+                        Some(run) if run.rust_done && self.bench_java.is_none() => {
+                            u.bench_java_wait.to_string()
+                        }
+                        Some(run) => fill(
+                            &fill(
+                                &u.bench_running,
+                                "{step}",
+                                &run.fps.len().to_string(),
+                            ),
+                            "{total}",
+                            &BENCH_STEPS.to_string(),
+                        ),
+                        None => u.measure_fps.to_string(),
+                    };
+                    let mut medir_click = false;
+                    ui.horizontal(|ui| {
+                        let left_w = (aw - 190.0).max(180.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(left_w);
+                            ui.label(
+                                RichText::new(if running { &label } else { u.measure_fps })
+                                    .size(13.0)
+                                    .color(TEXT),
+                            );
+                            if let Some(err) = &self.bench_err {
+                                ui.add_space(1.0);
+                                ui.label(RichText::new(err).size(11.0).color(AMBER));
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(disp(&label, 12.0).color(MUTED))
+                                        .frame(false),
+                                )
+                                .clicked()
+                                && !running
+                            {
+                                medir_click = true;
+                            }
+                        });
+                    });
+                    if medir_click {
+                        medir = true;
+                    }
+                    if running || self.bench_fps.is_some() || self.bench_java.is_some() {
+                        ui.add_space(6.0);
+                        let compare_java = game == GameVersion::Rd132211;
+                        let meter_w = if compare_java {
+                            ((aw - 18.0) * 0.5).max(90.0)
+                        } else {
+                            aw
+                        };
+                        let java_fps = if compare_java {
+                            self.bench_java
+                        } else {
+                            None
+                        };
+                        let scale = java_fps
+                            .max(self.bench_fps)
+                            .unwrap_or(0)
+                            .div_ceil(50)
+                            * 50;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 18.0;
+                            if compare_java {
+                                fps_meter(ui, "Java", java_fps, BLUE, meter_w, scale);
+                            }
+                            fps_meter(ui, "Rust", self.bench_fps, GREEN, meter_w, scale);
+                        });
+                        if let Some(run) = &self.bench {
+                            ui.add_space(6.0);
+                            let frac = if run.rust_done && self.bench_java.is_none() {
+                                1.0
+                            } else {
+                                run.fps.len() as f32 / BENCH_STEPS as f32
+                            };
+                            bench_progress(ui, aw, frac, acento());
+                        }
+                    }
+                    settings_sep(ui);
+
+                    // Ventana.
+                    settings_section(ui, st.window);
+                    let win_desc = match &self.aj_msg {
+                        Some((m, _)) => format!("{} · {}", st.window_intro, m),
+                        None => st.window_intro.to_string(),
+                    };
+                    settings_row(ui, st.window, &win_desc, |ui| {
+                        if plain_button(ui, st.window_reset, 180.0, true).clicked() {
+                            reset_ventana = true;
+                        }
+                    });
+                    ui.add_space(10.0);
+                });
+            if abrir_datos {
+                if let Some(d) = data_dir() {
+                    let _ = std::fs::create_dir_all(&d);
+                    reveal_dir(&d);
+                }
+            }
+            if abrir_logs {
+                self.go_tab(Tab::Logs);
+            }
+            if revisar {
+                self.refresh();
+            }
+            if let Some(v) = toggle_jar {
+                importar::set_activo(v);
+                self.jar_activo = v;
+                self.refrescar_texturas();
+            }
+            if usar_ruta {
+                self.use_path();
+            }
+            if importar_jar {
+                self.go_tab(Tab::Home);
+                self.show_importar = true;
+            }
+            if como_instalar {
+                self.show = Some(Panel::How);
+            }
+            if medir {
+                self.start_bench();
+            }
+            if reset_ventana {
+                guardar_clave_config("win", "");
+                guardar_clave_config("winpos", "");
+                log_info("launcher", "Ventana restablecida");
+                self.aj_msg = Some((st.window_reset_done.to_string(), false));
+            }
+        }
+
+        fn refresh_worlds(&mut self) {
+            let t = texts(self.lang);
+            self.worlds = recoger_mundos(&self.instances, &t, ui_texts(self.lang).world_word);
+        }
+
+        /// Mundos en dos categorias (Solo jugador y Multijugador). En Solo
+        /// jugador los mundos se agrupan por instancia ("Instancia - version")
+        /// y cada mundo es una card para jugarlo, abrir su carpeta o borrarlo.
+        /// Una instancia sin mundos no aparece. Multijugador lleva los modos de
+        /// servidor (Un jugador, Crear servidor, Unirse a servidor).
         fn worlds_tab(&mut self, ui: &mut egui::Ui) {
             let u = ui_texts(self.lang);
             let t = texts(self.lang);
             ui.label(RichText::new(u.worlds_intro).size(12.5).color(SOFT));
             ui.add_space(12.0);
 
+            // Dos categorias: Solo jugador / Multijugador.
+            let mut nueva_cat: Option<u8> = None;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (id, label) in [(0u8, u.worlds_solo), (1u8, u.worlds_multi)] {
+                    let sel = self.mundos_cat == id;
+                    let resp = egui::Frame::NONE
+                        .fill(if sel { seleccionado() } else { GLASS })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if sel { acento_a(150) } else { EDGE },
+                        ))
+                        .corner_radius(RADIUS)
+                        .inner_margin(egui::Margin::symmetric(20, 11))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(label)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(if sel { TEXT } else { SOFT }),
+                            );
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() && !sel {
+                        nueva_cat = Some(id);
+                    }
+                }
+            });
+            if let Some(c) = nueva_cat {
+                self.mundos_cat = c;
+                self.confirm_delete = None;
+            }
+            ui.add_space(14.0);
+
             let mut action: Option<WorldAction> = None;
             let h = (ui.available_height() - 40.0).max(180.0);
             egui::ScrollArea::vertical()
+                .id_salt("worlds_scroll")
                 .max_height(h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    // Rejilla de tarjetas: miniatura del mundo (o el icono de
-                    // su build sobre el fondo de su epoca) y debajo los datos y
-                    // los botones ordenados.
+                    if self.mundos_cat == 1 {
+                        self.server_section(ui);
+                        return;
+                    }
+                    if self.worlds.is_empty() {
+                        egui::Frame::NONE
+                            .fill(GLASS)
+                            .stroke(egui::Stroke::new(1.0_f32, EDGE))
+                            .corner_radius(16)
+                            .inner_margin(egui::Margin::symmetric(18, 20))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(u.worlds_empty).size(12.5).color(SOFT),
+                                );
+                            });
+                        return;
+                    }
                     let aw = ui.available_width();
                     let cols = if aw >= 860.0 {
                         3
@@ -13736,57 +14952,78 @@ mod ui {
                     };
                     let gap = 12.0;
                     let card_w = ((aw - gap * (cols - 1) as f32) / cols as f32).max(240.0);
-                    let mut idx = 0;
-                    while idx < self.worlds.len() {
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            for col in 0..cols {
-                                let i = idx + col;
-                                if i >= self.worlds.len() {
-                                    break;
-                                }
-                                let row = &self.worlds[i];
-                                let confirm = self.confirm_delete.as_deref() == Some(row.id.as_str());
-                                let meta = match (row.size, row.modified) {
-                                    (Some(n), Some(m)) => format!("{} · {}", bytes_txt(n), fecha_txt(m)),
-                                    (Some(n), None) => bytes_txt(n),
-                                    _ => u.world_none.to_string(),
-                                };
-                                let shown = instance_title(self.lang, &row.name, row.game);
-                                let dir = row.dir.display().to_string();
-                                let ver = version_instancia_de(row.game, row.evento);
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(card_w, 0.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui.set_width(card_w);
-                                        egui::Frame::NONE
-                                            .fill(GLASS)
-                                            .stroke(egui::Stroke::new(1.0_f32, EDGE))
-                                            .corner_radius(16)
-                                            .inner_margin(egui::Margin::symmetric(12, 12))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                let iw = ui.available_width();
-                                                let ih = (iw * 0.52).round().clamp(96.0, 150.0);
-                                                world_thumb(ui, row, iw, ih);
-                                                ui.add_space(9.0);
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        disp(&shown, 15.5).color(TEXT),
+                    let n = self.worlds.len();
+                    let mut g = 0;
+                    while g < n {
+                        // Cabecera del grupo: "Instancia - version de Minecraft".
+                        let inst_idx = self.worlds[g].inst;
+                        let mut fin = g + 1;
+                        while fin < n && self.worlds[fin].inst == inst_idx {
+                            fin += 1;
+                        }
+                        let first = &self.worlds[g];
+                        let titulo = format!(
+                            "{} - {}",
+                            instance_title(self.lang, &first.inst_name, first.game),
+                            version_instancia_de(first.game, first.evento)
+                        );
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(
+                                egui::vec2(4.0, 18.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(r, 2.0, acento());
+                            ui.add_space(3.0);
+                            ui.label(disp(&titulo, 17.0).color(TEXT));
+                        });
+                        ui.add_space(8.0);
+                        let mut idx = g;
+                        while idx < fin {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                for col in 0..cols {
+                                    let i = idx + col;
+                                    if i >= fin {
+                                        break;
+                                    }
+                                    let row = &self.worlds[i];
+                                    let confirm =
+                                        self.confirm_delete.as_deref() == Some(row.id.as_str());
+                                    let meta = match (row.size, row.modified) {
+                                        (Some(n), Some(m)) => {
+                                            format!("{} · {}", bytes_txt(n), fecha_txt(m))
+                                        }
+                                        (Some(n), None) => bytes_txt(n),
+                                        _ => u.world_none.to_string(),
+                                    };
+                                    let shown = row.name.clone();
+                                    let dir = row.dir.display().to_string();
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(card_w, 0.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(card_w);
+                                            egui::Frame::NONE
+                                                .fill(GLASS)
+                                                .stroke(egui::Stroke::new(1.0_f32, EDGE))
+                                                .corner_radius(16)
+                                                .inner_margin(egui::Margin::symmetric(12, 12))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    let iw = ui.available_width();
+                                                    let ih = (iw * 0.52)
+                                                        .round()
+                                                        .clamp(96.0, 150.0);
+                                                    world_thumb(ui, row, iw, ih);
+                                                    ui.add_space(9.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            disp(&shown, 15.5).color(TEXT),
+                                                        )
+                                                        .truncate(),
                                                     )
-                                                    .truncate(),
-                                                )
-                                                .on_hover_text(&shown);
-                                                ui.add_space(3.0);
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                                    ui.label(
-                                                        RichText::new(&ver).size(10.5).color(SOFT),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new("·").size(10.5).color(MUTED),
-                                                    );
+                                                    .on_hover_text(&shown);
+                                                    ui.add_space(3.0);
                                                     ui.label(
                                                         RichText::new(&meta).size(10.5).color(
                                                             if row.size.is_some() {
@@ -13796,25 +15033,25 @@ mod ui {
                                                             },
                                                         ),
                                                     );
-                                                });
-                                                ui.add_space(2.0);
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&dir).size(9.5).color(MUTED),
+                                                    ui.add_space(2.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&dir)
+                                                                .size(9.5)
+                                                                .color(MUTED),
+                                                        )
+                                                        .truncate(),
                                                     )
-                                                    .truncate(),
-                                                )
-                                                .on_hover_text(&dir);
-                                                ui.add_space(10.0);
-                                                let bw = ui.available_width();
-                                                if plain_button(ui, t.play, bw, true).clicked() {
-                                                    action = Some(WorldAction::Play(i));
-                                                }
-                                                ui.add_space(6.0);
-                                                let half = ((bw - 6.0) / 2.0).max(60.0);
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                                    if row.size.is_some() {
+                                                    .on_hover_text(&dir);
+                                                    ui.add_space(10.0);
+                                                    let bw = ui.available_width();
+                                                    if plain_button(ui, t.play, bw, true).clicked() {
+                                                        action = Some(WorldAction::Play(i));
+                                                    }
+                                                    ui.add_space(6.0);
+                                                    let half = ((bw - 6.0) / 2.0).max(60.0);
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 6.0;
                                                         if confirm {
                                                             if plain_button(
                                                                 ui,
@@ -13824,7 +15061,8 @@ mod ui {
                                                             )
                                                             .clicked()
                                                             {
-                                                                action = Some(WorldAction::Delete(i));
+                                                                action =
+                                                                    Some(WorldAction::Delete(i));
                                                             }
                                                             if plain_button(
                                                                 ui,
@@ -13834,7 +15072,8 @@ mod ui {
                                                             )
                                                             .clicked()
                                                             {
-                                                                action = Some(WorldAction::Cancel);
+                                                                action =
+                                                                    Some(WorldAction::Cancel);
                                                             }
                                                         } else {
                                                             if plain_button(ui, u.folder, half, true)
@@ -13846,94 +15085,40 @@ mod ui {
                                                             if plain_button(ui, u.delete, half, true)
                                                                 .clicked()
                                                             {
-                                                                action = Some(WorldAction::Ask(i));
+                                                                action =
+                                                                    Some(WorldAction::Ask(i));
                                                             }
                                                         }
-                                                    } else if plain_button(ui, u.folder, bw, true)
-                                                        .clicked()
-                                                    {
-                                                        action = Some(WorldAction::OpenDir(i));
-                                                    }
+                                                    });
                                                 });
-                                            });
-                                    },
-                                );
-                            }
-                        });
-                        idx += cols;
-                        if idx < self.worlds.len() {
-                            ui.add_space(gap);
-                        }
-                    }
-
-                    ui.add_space(10.0);
-                    ui.label(disp(u.instances_title, 11.5).color(MUTED));
-                    ui.label(RichText::new(u.instances_intro).size(12.0).color(SOFT));
-                    ui.add_space(8.0);
-                    for (i, row) in self.worlds.iter().enumerate() {
-                        egui::Frame::NONE
-                            .fill(GLASS)
-                            .stroke(egui::Stroke::new(1.0_f32, EDGE))
-                            .corner_radius(12)
-                            .inner_margin(egui::Margin::symmetric(16, 10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(instance_title(
-                                            self.lang,
-                                            &row.name,
-                                            row.game,
-                                        ))
-                                        .size(13.0)
-                                        .color(TEXT),
-                                    );
-                                    ui.label(
-                                        RichText::new(version_instancia_de(row.game, row.evento))
-                                            .size(10.5)
-                                            .color(MUTED),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if plain_button(ui, u.folder, 150.0, row.exe.is_some())
-                                                .clicked()
-                                            {
-                                                action = Some(WorldAction::OpenInstall(i));
-                                            }
                                         },
                                     );
-                                });
-                                let info = match &row.exe {
-                                    Some(p) => p
-                                        .parent()
-                                        .map(|d| d.display().to_string())
-                                        .unwrap_or_else(|| p.display().to_string()),
-                                    None => u.instance_missing.to_string(),
-                                };
-                                ui.label(RichText::new(info).size(10.5).color(
-                                    if row.exe.is_some() { MUTED } else { AMBER },
-                                ));
+                                }
                             });
-                        ui.add_space(8.0);
+                            idx += cols;
+                            if idx < fin {
+                                ui.add_space(gap);
+                            }
+                        }
+                        g = fin;
+                        if g < n {
+                            ui.add_space(18.0);
+                        }
                     }
                 });
 
             match action {
                 Some(WorldAction::Play(i)) => {
-                    self.select_instance(i);
-                    self.play();
+                    if let Some(row) = self.worlds.get(i).cloned() {
+                        self.select_instance(row.inst);
+                        self.game_dir = row.dir.clone();
+                        self.mundo_juego = Some(row.dir);
+                        self.play();
+                    }
                 }
                 Some(WorldAction::OpenDir(i)) => {
                     if let Some(row) = self.worlds.get(i) {
                         reveal_world_dir(&row.dir);
-                    }
-                }
-                Some(WorldAction::OpenInstall(i)) => {
-                    if let Some(exe) = self.worlds.get(i).and_then(|r| r.exe.as_ref()) {
-                        if let Some(dir) = exe.parent() {
-                            reveal_dir(dir);
-                        }
                     }
                 }
                 Some(WorldAction::Ask(i)) => {
@@ -13942,9 +15127,17 @@ mod ui {
                 Some(WorldAction::Cancel) => self.confirm_delete = None,
                 Some(WorldAction::Delete(i)) => {
                     if let Some(row) = self.worlds.get(i) {
-                        match std::fs::remove_file(row.dir.join("level.dat")) {
-                            Ok(()) => self.log.push(u.deleted.to_string()),
-                            Err(e) => self.log.push(format!("level.dat: {e}")),
+                        // Borra el guardado entero: si queda la copia .bak o .tmp
+                        // el mundo vuelve a un punto anterior al reabrirlo.
+                        match borrar_mundo_dir(&row.dir) {
+                            Ok(()) => {
+                                log_info("mundo", &format!("Mundo borrado: {}", row.name));
+                                self.log.push(u.deleted.to_string());
+                            }
+                            Err(e) => {
+                                log_error("mundo", &format!("No se pudo borrar {}: {e}", row.name));
+                                self.log.push(e);
+                            }
                         }
                         self.confirm_delete = None;
                     }
@@ -13984,7 +15177,7 @@ mod ui {
             if let Some(n) = self.skin_notice.clone() {
                 ui.label(RichText::new(n).size(11.0).color(GREEN));
             }
-            ui.add_space(12.0);
+            ui.add_space(10.0);
 
             if self.skins.skins.is_empty() {
                 card(ui, |ui| {
@@ -13998,7 +15191,7 @@ mod ui {
                 let mut use_file: Option<String> = None;
                 let mut delete_file: Option<String> = None;
                 let mut rename_file: Option<(String, String)> = None;
-                let h = (ui.available_height() - 10.0).max(180.0);
+                let h = (ui.available_height() - 10.0).max(120.0);
                 egui::ScrollArea::vertical()
                     .id_salt("skins_scroll")
                     .max_height(h)
@@ -14051,7 +15244,11 @@ mod ui {
                                                 .show(ui, |ui| {
                                                     ui.set_width(ui.available_width());
                                                     let iw = ui.available_width();
-                                                    let ph = (iw * 0.82).round().clamp(130.0, 178.0);
+                                                    // La vista previa se encoge en ventanas
+                                                    // bajas para que los botones de la
+                                                    // tarjeta no queden fuera de la pantalla.
+                                                    let ph = ((h - 206.0).clamp(88.0, 178.0))
+                                                        .min((iw * 0.82).round());
                                                     skin_preview(
                                                         ui,
                                                         &dir,
@@ -14232,30 +15429,14 @@ mod ui {
             let t = server_texts(self.lang);
             ui.label(RichText::new(t.intro).size(12.5).color(SOFT));
             ui.add_space(10.0);
+            self.server_section(ui);
+        }
 
+        /// Bloque de servidores (modo, IP, puerto y guardados): lo usan la
+        /// pestana del evento y la seccion de la pagina Mundos.
+        fn server_section(&mut self, ui: &mut egui::Ui) {
+            let t = server_texts(self.lang);
             let mut cambio = false;
-            let jugador = self
-                .profile
-                .as_ref()
-                .and_then(|p| p.name.clone())
-                .or_else(|| Some(self.red_nombre.clone()).filter(|n| !n.trim().is_empty()))
-                .unwrap_or_default();
-            card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(t.player_label).size(10.0).color(MUTED).strong());
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(if jugador.is_empty() { "—" } else { &jugador })
-                            .size(15.0)
-                            .strong()
-                            .color(TEXT),
-                    );
-                    ui.label(RichText::new(t.player_from).size(10.5).color(MUTED));
-                });
-            });
-            ui.add_space(10.0);
-
             let modes = [
                 ("", t.solo, t.solo_hint),
                 ("host", t.host, t.host_hint),
@@ -14265,8 +15446,11 @@ mod ui {
                 let selected = self.red_modo == modo;
                 let w = ui.available_width();
                 let resp = egui::Frame::NONE
-                    .fill(GLASS)
-                    .stroke(egui::Stroke::new(1.0_f32, EDGE))
+                    .fill(if selected { seleccionado() } else { GLASS })
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if selected { acento_a(150) } else { EDGE },
+                    ))
                     .corner_radius(RADIUS)
                     .inner_margin(egui::Margin::symmetric(18, 14))
                     .show(ui, |ui| {
@@ -14277,9 +15461,10 @@ mod ui {
                                 cambio = true;
                             }
                             ui.vertical(|ui| {
-                                let color = if selected { TEXT } else { SOFT };
-                                ui.label(RichText::new(label).size(13.5).strong().color(color));
-                                ui.label(RichText::new(hint).size(10.5).color(MUTED));
+                                // Mismo contraste que las filas de Mundos:
+                                // titulo claro y detalle legible también sin elegir.
+                                ui.label(RichText::new(label).size(13.5).strong().color(TEXT));
+                                ui.label(RichText::new(hint).size(10.5).color(SOFT));
                             });
                         });
                     })
@@ -14751,47 +15936,74 @@ mod ui {
         /// clic van en cuadros seguidos, como un raton de verdad. Se inyectan
         /// antes del cuadro porque egui calcula el puntero al empezarlo.
         fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-            if self.clics.is_empty() || !self.revealed {
+            if !self.revealed {
                 return;
             }
             let e = self.t0.elapsed().as_secs_f32();
-            let Some((t, p)) = self.clics.get(self.clic_i).copied() else {
-                return;
-            };
-            if e < t {
-                return;
+            let mut algo = false;
+            if let Some((t, p)) = self.clics.get(self.clic_i).copied() {
+                if e >= t {
+                    match self.clic_paso {
+                        0 => {
+                            raw.events.push(egui::Event::PointerMoved(p));
+                            self.clic_paso = 1;
+                        }
+                        1 => {
+                            raw.events.push(egui::Event::PointerButton {
+                                pos: p,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            });
+                            self.clic_paso = 2;
+                        }
+                        _ => {
+                            raw.events.push(egui::Event::PointerButton {
+                                pos: p,
+                                button: egui::PointerButton::Primary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            });
+                            self.clic_paso = 0;
+                            self.clic_i += 1;
+                            println!("CLIC {t:.2} en {p:?}");
+                        }
+                    }
+                    algo = true;
+                }
             }
-            match self.clic_paso {
-                0 => {
-                    raw.events.push(egui::Event::PointerMoved(p));
-                    self.clic_paso = 1;
-                }
-                1 => {
-                    raw.events.push(egui::Event::PointerButton {
-                        pos: p,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::NONE,
-                    });
-                    self.clic_paso = 2;
-                }
-                _ => {
-                    raw.events.push(egui::Event::PointerButton {
-                        pos: p,
-                        button: egui::PointerButton::Primary,
-                        pressed: false,
-                        modifiers: egui::Modifiers::NONE,
-                    });
-                    self.clic_paso = 0;
-                    self.clic_i += 1;
-                    println!("CLIC {t:.2} en {p:?}");
+            if let Some((t, p, dy)) = self.rueda.get(self.rueda_i).copied() {
+                if e >= t {
+                    if self.rueda_paso == 0 {
+                        raw.events.push(egui::Event::PointerMoved(p));
+                        self.rueda_paso = 1;
+                    } else {
+                        raw.events.push(egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, dy),
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                        self.rueda_paso = 0;
+                        self.rueda_i += 1;
+                        println!("RUEDA {t:.2} en {p:?} dy={dy}");
+                    }
+                    algo = true;
                 }
             }
-            ctx.request_repaint();
+            if algo {
+                ctx.request_repaint();
+            }
         }
 
         fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
             ctx.set_visuals(egui::Visuals::dark());
+            if !self.started_log {
+                self.started_log = true;
+                log_info(
+                    "launcher",
+                    &format!("Rustium {VERSION} iniciado · idioma {}", self.lang.code()),
+                );
+            }
             // Hidden until the size and the position are inside the monitor.
             self.limita_ventana(ctx);
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -14914,10 +16126,10 @@ mod ui {
                                         )
                                         .clicked()
                                     {
-                                        self.show = if self.show == Some(t.legal) {
+                                        self.show = if self.show == Some(Panel::Legal) {
                                             None
                                         } else {
-                                            Some(t.legal)
+                                            Some(Panel::Legal)
                                         };
                                     }
                                 },
@@ -15009,6 +16221,8 @@ mod ui {
                                 Tab::Shots => u.shots_title.to_string(),
                                 Tab::Skins => skin_texts(self.lang).title.to_string(),
                                 Tab::Server => server_texts(self.lang).title.to_string(),
+                                Tab::Logs => log_texts(self.lang).title.to_string(),
+                                Tab::Settings => settings_texts(self.lang).title.to_string(),
                             };
                             ui.horizontal(|ui| {
                                 ui.add(
@@ -15101,407 +16315,494 @@ mod ui {
                                     .max_height(home_h)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                let content_w = ui.available_width();
-                                let h_name = self
-                                    .instances
-                                    .get(self.sel)
-                                    .map(|inst| instance_title(self.lang, &inst.name, inst.game))
-                                    .unwrap_or_else(|| "Rustium".to_string());
-                                let game = self.opts.game;
-                                let (cover_name, cover_png) = cover_bytes(game);
-                                let has_world = self.game_dir.join("level.dat").is_file();
-                                let world_txt =
-                                    match std::fs::metadata(self.game_dir.join("level.dat")) {
-                                        Ok(m) => match m.modified().ok() {
-                                            Some(d) => format!(
-                                                "{} · {}",
-                                                bytes_txt(m.len()),
-                                                fecha_txt(d)
-                                            ),
-                                            None => bytes_txt(m.len()),
-                                        },
-                                        Err(_) => u.world_none.to_string(),
-                                    };
-                                let res_txt = self
-                                    .instances
-                                    .get(self.sel)
-                                    .map(|i| {
-                                        if i.width > 0 && i.height > 0 {
-                                            format!("{}x{}", i.width, i.height)
-                                        } else {
-                                            "auto".to_string()
-                                        }
-                                    })
-                                    .unwrap_or_else(|| "auto".to_string());
-                                // El nombre y la version ya estan en el selector
-                                // del pie: aqui solo se anade la resolucion fija.
-                                let mut meta_parts: Vec<String> = Vec::new();
-                                if res_txt != "auto" {
-                                    meta_parts.push(res_txt.clone());
-                                }
-                                let meta = meta_parts.join(" · ");
+                                        let content_w = ui.available_width();
+                                        let (h_name, h_game) = self
+                                            .instances
+                                            .get(self.sel)
+                                            .map(|i| {
+                                                (
+                                                    instance_title(
+                                                        self.lang,
+                                                        &i.name,
+                                                        i.game,
+                                                    ),
+                                                    i.game,
+                                                )
+                                            })
+                                            .unwrap_or_else(|| {
+                                                ("Rustium".to_string(), self.opts.game)
+                                            });
+                                        let world_p = self.game_dir.join("level.dat");
+                                        let has_world = world_p.is_file();
+                                        let world_txt = match std::fs::metadata(&world_p) {
+                                            Ok(m) => match m.modified().ok() {
+                                                Some(d) => format!(
+                                                    "{} · {}",
+                                                    bytes_txt(m.len()),
+                                                    fecha_txt(d)
+                                                ),
+                                                None => bytes_txt(m.len()),
+                                            },
+                                            Err(_) => u.world_none.to_string(),
+                                        };
 
-                                // En ventanas bajas el hero se encoge para que las tres
-                                // tarjetas quepan enteras. El suelo de 150 puntos se
-                                // saltaba el area visible por abajo cuando la ventana
-                                // media menos de ~180: la portada salia cortada. Ahora
-                                // la altura sale del hueco real y nunca pasa del alto
-                                // del propio scroll.
-                                let ancho_tope = (content_w * 0.44).clamp(240.0, 340.0);
-                                let cover_h = (home_h - 205.0)
-                                    .clamp(100.0, 191.0)
-                                    // El renglon de 150 no cabe si la ventana mide
-                                    // menos de ~182 puntos: se queda en lo que deja
-                                    // el propio scroll y la portada no se corta.
-                                    .min((home_h - 32.0).max(90.0))
-                                    .min((ancho_tope * 9.0 / 16.0).round());
-                                let cover_w = (cover_h * 16.0 / 9.0).round();
-                                panel(ui, content_w, egui::vec2(22.0, 16.0), |ui| {
-                                    ui.multiply_opacity(0.3 + 0.7 * self.hero_fade);
-                                    ui.add_space((1.0 - smooth_step(self.hero_fade)) * 4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 20.0;
-                                        let text_w =
-                                            (content_w - 44.0 - cover_w - 20.0).max(200.0);
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(text_w, cover_h),
-                                            egui::Layout::top_down(egui::Align::Min),
+                                        // Hero ancho, estilo Minecraft Launcher: una
+                                        // sola imagen de la ultima version de Rustium
+                                        // (no una portada por build), con la ficha,
+                                        // el Play y Novedades encima.
+                                        // Hueco reservado para la fila de
+                                        // tarjetas: el hero se encoge para que
+                                        // las tres se vean enteras sin rodar.
+                                        let hero_h = (home_h - 190.0).clamp(190.0, 440.0);
+                                        // Hero a sangre, estilo Minecraft Launcher:
+                                        // una captura real de la era Classic (0.0.17a,
+                                        // arboles, hierba y agua) llena todo el rect y el
+                                        // texto va encima, sobre un degradado a la izquierda.
+                                        let hero_art = art_bytes(Art::News017a);
+                                        // El hero y la fila de tarjetas miden
+                                        // exactamente lo mismo.
+                                        let card_w = ((content_w - 2.0 * GAP_M) / 3.0)
+                                            .floor()
+                                            .max(210.0);
+                                        let hero_w = card_w * 3.0 + 2.0 * GAP_M;
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(hero_w, hero_h),
+                                            egui::Sense::hover(),
+                                        );
+                                        {
+                                            let p = ui.painter().with_clip_rect(rect);
+                                            p.rect_filled(
+                                                rect,
+                                                16.0,
+                                                Color32::from_rgb(26, 15, 30),
+                                            );
+                                            if let Some((hn, hb)) = hero_art {
+                                                let tex = news_shot(ui.ctx(), hn, hb);
+                                                let s = tex.size_vec2();
+                                                if s.x > 0.0 && s.y > 0.0 {
+                                                    let e = (rect.width() / s.x)
+                                                        .max(rect.height() / s.y);
+                                                    let sw = s.x * e;
+                                                    let sh = s.y * e;
+                                                    let uv = egui::Rect::from_center_size(
+                                                        egui::pos2(0.5, 0.5),
+                                                        egui::vec2(
+                                                            (rect.width() / sw).min(1.0),
+                                                            (rect.height() / sh).min(1.0),
+                                                        ),
+                                                    );
+                                                    p.image(
+                                                        tex.id(),
+                                                        rect,
+                                                        uv,
+                                                        Color32::WHITE,
+                                                    );
+                                                }
+                                            }
+                                            // Degradado oscuro a la izquierda para
+                                            // leer el texto sin tapar la imagen.
+                                            let tint = |a: f32| {
+                                                Color32::from_rgba_premultiplied(
+                                                    (10.0 * a) as u8,
+                                                    (6.0 * a) as u8,
+                                                    (14.0 * a) as u8,
+                                                    (a * 255.0) as u8,
+                                                )
+                                            };
+                                            let stops = [
+                                                (0.0_f32, 0.95_f32),
+                                                (0.42, 0.84),
+                                                (0.74, 0.0),
+                                            ];
+                                            let mut mesh = egui::Mesh::default();
+                                            for (t, a) in stops {
+                                                let x = rect.left()
+                                                    + rect.width() * t;
+                                                mesh.colored_vertex(
+                                                    egui::pos2(x, rect.top()),
+                                                    tint(a),
+                                                );
+                                                mesh.colored_vertex(
+                                                    egui::pos2(x, rect.bottom()),
+                                                    tint(a),
+                                                );
+                                            }
+                                            for i in 0..(stops.len() - 1) {
+                                                let b = (i * 2) as u32;
+                                                mesh.add_triangle(b, b + 2, b + 1);
+                                                mesh.add_triangle(
+                                                    b + 1,
+                                                    b + 2,
+                                                    b + 3,
+                                                );
+                                            }
+                                            p.add(egui::Shape::mesh(mesh));
+                                            p.rect_stroke(
+                                                rect,
+                                                16.0,
+                                                egui::Stroke::new(
+                                                    1.0_f32,
+                                                    Color32::from_rgba_unmultiplied(
+                                                        255, 255, 255, 34,
+                                                    ),
+                                                ),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
+                                        let mut jugar = false;
+                                        let mut ir_novedades = false;
+                                        let mut ir_ajustes = false;
+                                        let mut ir_how = false;
+                                        let txt_w = (content_w * 0.56)
+                                            .clamp(260.0, (content_w - 56.0).max(220.0));
+                                        let txt_rect = egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                rect.left() + 28.0,
+                                                rect.top() + 20.0,
+                                            ),
+                                            egui::vec2(txt_w, hero_h - 34.0),
+                                        );
+                                        ui.scope_builder(
+                                            egui::UiBuilder::new()
+                                                .max_rect(txt_rect)
+                                                .layout(egui::Layout::top_down(
+                                                    egui::Align::Min,
+                                                )),
                                             |ui| {
-                                                ui.set_width(text_w);
+                                                ui.set_width(txt_w);
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Rustium v{VERSION}"
+                                                    ))
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(acento()),
+                                                );
+                                                ui.add_space(6.0);
                                                 ui.add(
                                                     egui::Label::new(
-                                                        disp(&h_name, 34.0).color(TEXT),
+                                                        disp(&h_name, 32.0)
+                                                            .color(TEXT),
                                                     )
                                                     .truncate(),
                                                 )
                                                 .on_hover_text(&h_name);
-                                                if !meta.is_empty() {
-                                                    ui.add_space(3.0);
-                                                    ui.label(
-                                                        RichText::new(&meta)
-                                                            .size(12.5)
-                                                            .color(MUTED),
-                                                    );
-                                                }
-                                                ui.add_space(18.0);
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 16.0;
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                disp(t.how, 14.5).color(acento()),
-                                                            )
-                                                            .frame(false),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.show = if self.show
-                                                            == Some(t.how_text)
-                                                        {
-                                                            None
-                                                        } else {
-                                                            Some(t.how_text)
-                                                        };
-                                                    }
-                                                    let it = importar_texts(self.lang);
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                disp(it.title, 14.5).color(acento()),
-                                                            )
-                                                            .frame(false),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.show_instances = false;
-                                                        self.show_new = false;
-                                                        self.show_instance = false;
-                                                        self.profile_menu = false;
-                                                        self.show_importar = true;
-                                                    }
-                                                });
-                                            },
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                cover_image(
-                                                    ui,
-                                                    cover_name,
-                                                    cover_png,
-                                                    cover_w,
-                                                    cover_h,
-                                                );
-                                            },
-                                        );
-                                    });
-                                });
-
-                                ui.add_space(2.0);
-                                // Las tres tarjetas de la instancia van bajo su
-                                // propia categoria: no son parte del hero.
-                                ui.label(
-                                    RichText::new(u.play_setup)
-                                        .size(10.0)
-                                        .color(MUTED)
-                                        .strong(),
-                                );
-                                ui.add_space(4.0);
-                                let card_w = ((content_w - 2.0 * GAP_M) / 3.0).max(210.0);
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = GAP_M;
-
-                                    panel(ui, card_w, egui::vec2(18.0, 14.0), |ui| {
-                                        ui.set_min_height(76.0);
-                                        let (title, color) = if have {
-                                            (t.found_title, GREEN)
-                                        } else {
-                                            (t.missing_title, AMBER)
-                                        };
-                                        ui.horizontal(|ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(title)
-                                                        .size(13.0)
-                                                        .strong()
-                                                        .color(color),
-                                                )
-                                                .truncate(),
-                                            )
-                                            .on_hover_text(title);
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                disp(t.refresh, 12.0).color(MUTED),
-                                                            )
-                                                            .frame(false),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.refresh();
-                                                    }
-                                                },
-                                            );
-                                        });
-                                        let manual = self.opts.game == GameVersion::Rd132211
-                                            && !detected;
-                                        let sub = if have {
-                                            if manual { t.manual_src } else { t.found_src }
-                                                .to_string()
-                                        } else if self.opts.game == GameVersion::Rd132211 {
-                                            t.missing_src.to_string()
-                                        } else {
-                                            fill(&t.tex_none, "{version}", self.opts.game.id())
-                                                .trim()
-                                                .to_string()
-                                        };
-                                        ui.add_space(2.0);
-                                        ui.label(RichText::new(&sub).size(11.5).color(SOFT));
-                                        if let Some(g) = importar::grupo_de(self.opts.game.id()) {
-                                            if importar::activo() && importar::instalado(g.id) {
-                                                ui.add_space(2.0);
+                                                ui.add_space(4.0);
+                                                let estado = if has_world {
+                                                    world_txt.clone()
+                                                } else {
+                                                    u.world_none.to_string()
+                                                };
                                                 ui.label(
                                                     RichText::new(format!(
-                                                        "{} {}",
-                                                        importar_texts(self.lang).usando,
-                                                        g.jar
+                                                        "{} · {}",
+                                                        h_game.id(),
+                                                        estado
                                                     ))
-                                                    .size(11.0)
-                                                    .color(GREEN),
+                                                    .size(12.0)
+                                                    .color(SOFT),
                                                 );
-                                            }
-                                        }
-                                        if self.opts.game == GameVersion::Rd132211 {
-                                            ui.add_space(9.0);
-                                            ui.label(
-                                                RichText::new(t.path_label)
-                                                    .size(9.5)
-                                                    .color(MUTED),
-                                            );
-                                            ui.add_space(3.0);
-                                            egui::Frame::NONE
-                                                .fill(Color32::from_rgba_premultiplied(
-                                                    14, 14, 14, 22,
-                                                ))
-                                                .corner_radius(12)
-                                                .inner_margin(egui::Margin::symmetric(10, 7))
-                                                .show(ui, |ui| {
-                                                    ui.add_sized(
-                                                        [ui.available_width(), 18.0],
-                                                        egui::TextEdit::singleline(
-                                                            &mut self.path,
-                                                        )
-                                                        .frame(false)
-                                                        .background_color(
-                                                            Color32::TRANSPARENT,
-                                                        )
-                                                        .text_color(SOFT)
-                                                        .hint_text(r"C:\...\rd-132211.jar"),
-                                                    );
+                                                ui.add_space(16.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut()
+                                                        .item_spacing
+                                                        .x = 12.0;
+                                                    if hero_button(
+                                                        ui,
+                                                        t.play,
+                                                        190.0,
+                                                        46.0,
+                                                        !self.busy,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        jugar = true;
+                                                    }
+                                                    if plain_button(
+                                                        ui,
+                                                        u.tab_news,
+                                                        120.0,
+                                                        true,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        ir_novedades = true;
+                                                    }
                                                 });
-                                            ui.add_space(6.0);
-                                            if plain_button(ui, t.use_path, 128.0, true).clicked() {
-                                                self.use_path();
-                                            }
-                                        }
-                                    });
-
-                                    panel(ui, card_w, egui::vec2(18.0, 14.0), |ui| {
-                                        ui.set_min_height(76.0);
-                                                                                let running = self.bench.is_some();
-                                        let label = match &self.bench {
-                                            Some(run)
-                                                if run.rust_done && self.bench_java.is_none() =>
-                                            {
-                                                u.bench_java_wait.to_string()
-                                            }
-                                            Some(run) => fill(
-                                                &fill(
-                                                    &u.bench_running,
-                                                    "{step}",
-                                                    &run.fps.len().to_string(),
-                                                ),
-                                                "{total}",
-                                                &BENCH_STEPS.to_string(),
-                                            ),
-                                            None => u.measure_fps.to_string(),
-                                        };
-                                        ui.horizontal(|ui| {
-                                            ui.label(disp(l_perf, 10.5).color(MUTED));
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
+                                                ui.add_space(10.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut()
+                                                        .item_spacing
+                                                        .x = 16.0;
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
-                                                                disp(&label, 12.0).color(MUTED),
-                                                            )
-                                                            .frame(false),
-                                                        )
-                                                        .clicked()
-                                                        && !running
-                                                    {
-                                                        self.start_bench();
-                                                    }
-                                                },
-                                            );
-                                        });
-                                        if let Some(err) = &self.bench_err {
-                                            ui.add_space(6.0);
-                                            ui.label(
-                                                RichText::new(err).size(11.0).color(AMBER),
-                                            );
-                                        }
-                                        ui.add_space(10.0);
-                                        // Java only makes sense against its own
-                                        // rd-132211 original; another build gets
-                                        // the width for its own number.
-                                        let compare_java = game == GameVersion::Rd132211;
-                                        let meter_w = if compare_java {
-                                            ((ui.available_width() - 18.0) * 0.5).max(90.0)
-                                        } else {
-                                            ui.available_width()
-                                        };
-                                        let java_fps = if compare_java {
-                                            self.bench_java
-                                        } else {
-                                            None
-                                        };
-                                        let scale = java_fps
-                                            .max(self.bench_fps)
-                                            .unwrap_or(0)
-                                            .div_ceil(50)
-                                            * 50;
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 18.0;
-                                            if compare_java {
-                                                fps_meter(
-                                                    ui,
-                                                    "Java",
-                                                    java_fps,
-                                                    BLUE,
-                                                    meter_w,
-                                                    scale,
-                                                );
-                                            }
-                                            fps_meter(
-                                                ui,
-                                                "Rust",
-                                                self.bench_fps,
-                                                GREEN,
-                                                meter_w,
-                                                scale,
-                                            );
-                                        });
-                                        if let Some(run) = &self.bench {
-                                            ui.add_space(10.0);
-                                            let frac = if run.rust_done
-                                                && self.bench_java.is_none()
-                                            {
-                                                1.0
-                                            } else {
-                                                run.fps.len() as f32 / BENCH_STEPS as f32
-                                            };
-                                            bench_progress(
-                                                ui,
-                                                ui.available_width(),
-                                                frac,
-                                                acento(),
-                                            );
-                                        }
-                                    });
-
-                                    panel(ui, card_w, egui::vec2(18.0, 14.0), |ui| {
-                                        ui.set_min_height(76.0);
-                                        ui.add_space(2.0);
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                disp(u.tab_worlds.to_uppercase(), 10.5)
-                                                    .color(MUTED),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                disp(u.folder, 12.0).color(MUTED),
+                                                                disp(t.how, 13.0)
+                                                                    .color(acento()),
                                                             )
                                                             .frame(false),
                                                         )
                                                         .clicked()
                                                     {
-                                                        reveal_world_dir(&self.game_dir);
+                                                        ir_how = true;
                                                     }
-                                                },
-                                            );
-                                        });
-                                        ui.add_space(8.0);
-                                        ui.label(
-                                            RichText::new(&world_txt).size(13.0).color(
-                                                if has_world { TEXT } else { MUTED },
-                                            ),
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                disp(
+                                                                    u.tab_settings,
+                                                                    13.0,
+                                                                )
+                                                                .color(MUTED),
+                                                            )
+                                                            .frame(false),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        ir_ajustes = true;
+                                                    }
+                                                });
+                                            },
                                         );
-                                        ui.add_space(4.0);
-                                        let dir = self.game_dir.display().to_string();
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&dir).size(9.5).color(MUTED),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&dir);
-                                    });
-                                });
+                                        // `scope_builder` deja el cursor al
+                                        // final del texto (arriba del todo): lo
+                                        // devolvemos al borde de abajo del hero
+                                        // para que las tarjetas no lo pisen.
+                                        let _ = ui.allocate_rect(rect, egui::Sense::hover());
+                                        if jugar {
+                                            self.play();
+                                        }
+                                        if ir_novedades {
+                                            self.go_tab(Tab::News);
+                                        }
+                                        if ir_ajustes {
+                                            self.go_tab(Tab::Settings);
+                                        }
+                                        if ir_how {
+                                            self.show = Some(Panel::How);
+                                        }
 
+                                        ui.add_space(10.0);
+                                        // Tres tarjetas que llenan el ancho: mundo
+                                        // actual, ultima novedad y accesos.
+                                        let rel = self.releases.first().cloned();
+                                        let local_head = self.local_news.first().cloned();
+                                        let mut abrir_carpeta = false;
+                                        let mut ir_logs = false;
+                                        let mut ir_importar = false;
+                                        let mut ir_settings2 = false;
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = GAP_M;
+                                            panel_solid(
+                                                ui,
+                                                card_w,
+                                                egui::vec2(18.0, 14.0),
+                                                |ui| {
+                                                    ui.set_min_height(96.0);
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            disp(
+                                                                u.tab_worlds
+                                                                    .to_uppercase(),
+                                                                10.5,
+                                                            )
+                                                            .color(MUTED),
+                                                        );
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if ui
+                                                                    .add(
+                                                                        egui::Button::new(
+                                                                            disp(
+                                                                                u.folder,
+                                                                                12.0,
+                                                                            )
+                                                                            .color(MUTED),
+                                                                        )
+                                                                        .frame(false),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    abrir_carpeta =
+                                                                        true;
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                    ui.add_space(8.0);
+                                                    ui.label(
+                                                        RichText::new(&world_txt)
+                                                            .size(13.0)
+                                                            .color(if has_world {
+                                                                TEXT
+                                                            } else {
+                                                                MUTED
+                                                            }),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    let dir = self
+                                                        .game_dir
+                                                        .display()
+                                                        .to_string();
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            disp(&dir, 9.5)
+                                                                .color(MUTED),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(&dir);
+                                                },
+                                            );
+                                            panel_solid(
+                                                ui,
+                                                card_w,
+                                                egui::vec2(18.0, 14.0),
+                                                |ui| {
+                                                    ui.set_min_height(96.0);
+                                                    ui.label(
+                                                        disp(
+                                                            u.tab_news
+                                                                .to_uppercase(),
+                                                            10.5,
+                                                        )
+                                                        .color(MUTED),
+                                                    );
+                                                    ui.add_space(8.0);
+                                                    if let Some(r) = &rel {
+                                                        ui.label(
+                                                            RichText::new(&r.title)
+                                                                .size(14.0)
+                                                                .strong()
+                                                                .color(TEXT),
+                                                        );
+                                                        ui.add_space(3.0);
+                                                        ui.label(
+                                                            RichText::new(
+                                                                cortar_palabra(
+                                                                    &r.short,
+                                                                    300,
+                                                                ),
+                                                            )
+                                                            .size(11.5)
+                                                            .color(SOFT),
+                                                        );
+                                                    } else if let Some(l) =
+                                                        &local_head
+                                                    {
+                                                        ui.label(
+                                                            RichText::new(&l.1)
+                                                                .size(14.0)
+                                                                .strong()
+                                                                .color(TEXT),
+                                                        );
+                                                        ui.add_space(3.0);
+                                                        ui.label(
+                                                            RichText::new(
+                                                                cortar_palabra(
+                                                                    &l.3, 300,
+                                                                ),
+                                                            )
+                                                            .size(11.5)
+                                                            .color(SOFT),
+                                                        );
+                                                    } else {
+                                                        ui.label(
+                                                            RichText::new(
+                                                                t.tagline,
+                                                            )
+                                                            .size(12.0)
+                                                            .color(SOFT),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                            panel_solid(
+                                                ui,
+                                                card_w,
+                                                egui::vec2(18.0, 14.0),
+                                                |ui| {
+                                                    ui.set_min_height(96.0);
+                                                    ui.label(
+                                                        disp(
+                                                            u.shortcuts,
+                                                            10.5,
+                                                        )
+                                                        .color(MUTED),
+                                                    );
+                                                    ui.add_space(8.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.spacing_mut()
+                                                            .item_spacing
+                                                            .x = 6.0;
+                                                        ui.spacing_mut()
+                                                            .item_spacing
+                                                            .y = 6.0;
+                                                        if plain_button(
+                                                            ui,
+                                                            u.tab_settings,
+                                                            74.0,
+                                                            true,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            ir_settings2 =
+                                                                true;
+                                                        }
+                                                        if plain_button(
+                                                            ui,
+                                                            u.tab_logs,
+                                                            74.0,
+                                                            true,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            ir_logs = true;
+                                                        }
+                                                        if plain_button(
+                                                            ui,
+                                                            importar_texts(
+                                                                self.lang,
+                                                            )
+                                                            .title,
+                                                            110.0,
+                                                            true,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            ir_importar = true;
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                        });
+                                        if abrir_carpeta {
+                                            reveal_world_dir(&self.game_dir);
+                                        }
+                                        if ir_logs {
+                                            self.go_tab(Tab::Logs);
+                                        }
+                                        if ir_settings2 {
+                                            self.go_tab(Tab::Settings);
+                                        }
+                                        if ir_importar {
+                                            self.show_instances = false;
+                                            self.show_new = false;
+                                            self.show_instance = false;
+                                            self.profile_menu = false;
+                                            self.show_importar = true;
+                                        }
                                     });
                             } else if tab == Tab::News {
                                 // The cards grow when opened, so the list scrolls
                                 // instead of pushing the footer off the window.
-                                let h = (ui.available_height() - 46.0).max(140.0);
+                                // La lista llega hasta la barra de Perfil: sin hueco
+                                // muerto debajo, para que la primera fila se vea
+                                // entera cuando cabe.
+                                let h = (ui.available_height() - 2.0).max(140.0);
                                 let mut go_tab = None;
                                 // Arnes: `RUSTIUM_NEWS_SCROLL=<px>` abre la lista ya
                                 // desplazada para las capturas de las ultimas tarjetas.
@@ -15755,11 +17056,10 @@ mod ui {
                                         // Tarjetas verticales tipo tienda: 4 columnas en
                                         // escritorio y menos segun se estrecha la ventana.
                                         let aw = ui.available_width();
-                                        let cols = if aw >= 860.0 {
-                                            4
-                                        } else if aw >= 640.0 {
+                                        // Menos columnas: cartas mas anchas que altas.
+                                        let cols = if aw >= 900.0 {
                                             3
-                                        } else if aw >= 430.0 {
+                                        } else if aw >= 560.0 {
                                             2
                                         } else {
                                             1
@@ -15791,7 +17091,7 @@ mod ui {
                                                                 version,
                                                                 action.map(|t| (t, news_action_label(self.lang, t))),
                                                                 &mut go_tab,
-                                                                news_kind_label(self.lang, *kind),
+                                                                "",
                                                                 news_kind_color(*kind),
                                                                 &mut open_flags[j],
                                                                 u.see_more,
@@ -15820,37 +17120,13 @@ mod ui {
                                 self.skins_tab(ui);
                             } else if tab == Tab::Server {
                                 self.server_tab(ui);
+                            } else if tab == Tab::Logs {
+                                self.logs_tab(ui);
+                            } else if tab == Tab::Settings {
+                                self.settings_tab(ui);
                             } else {
                                 self.worlds_tab(ui);
                             }
-
-                            if let Some(txt) = self.show {
-                                self.panel_text = txt;
-                            }
-                            let panel = ctx.animate_value_with_time(
-                                egui::Id::new("panel-fade"),
-                                if self.show.is_some() { 1.0 } else { 0.0 },
-                                0.18,
-                            );
-                            if panel > 0.01 {
-                                ui.add_space(14.0);
-                                let txt = self.panel_text;
-                                ui.scope(|ui| {
-                                    ui.multiply_opacity(panel);
-                                    card(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        egui::ScrollArea::vertical()
-                                            .max_height(200.0)
-                                            .auto_shrink([false, false])
-                                            .show(ui, |ui| {
-                                                ui.label(
-                                                    RichText::new(txt).size(13.0).color(TEXT),
-                                                );
-                                            });
-                                    });
-                                });
-                            }
-
 
                         });
                 });
@@ -15861,6 +17137,7 @@ mod ui {
             self.profile_modal(ctx);
             self.multi_panel(ctx);
             self.arnes_ventana(ctx);
+            self.panel_modal(ctx);
             if self.evento_activo() {
                 if self.evento_inicio.is_some() {
                     self.intro_evento(ctx);
@@ -16413,6 +17690,23 @@ mod ui {
 
     /// Where each picture lives: raw RGB written by the game, already shipped
     /// for the news cards. One table so the cover and the cards never disagree.
+    /// Textura PNG cacheada para la portada del hero de Jugar.
+    fn news_png_tex(
+        ctx: &egui::Context,
+        name: &str,
+        bytes: &'static [u8],
+    ) -> egui::TextureHandle {
+        let id = egui::Id::new(("news-png", name));
+        if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+            return t;
+        }
+        let img = png_color_image(bytes)
+            .unwrap_or_else(|| egui::ColorImage::new([1, 1], vec![Color32::BLACK]));
+        let tex = ctx.load_texture(name, img, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+        tex
+    }
+
     fn art_bytes(art: Art) -> Option<(&'static str, &'static [u8])> {
         Some(match art {
             Art::World => ("news-world", include_bytes!("../../assets/news_game.rgb")),
@@ -16547,6 +17841,38 @@ mod ui {
 
     /// Textura desde un PNG del disco (capturas de mundo, skins), guardada en
     /// egui y rehecha si el archivo cambia.
+    /// Textura del muñeco de Skins: pixel art nitido. Se sube el PNG tal cual
+    /// con filtro NEAREST para que cada pixel de la skin se vea limpio, sin
+    /// interpolar ni emborronar. El juego y el resto del launcher no cambian.
+    fn skin_tex(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+        let meta = std::fs::metadata(path).ok()?;
+        let stamp = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let key = format!("{}|{}", path.to_string_lossy(), stamp);
+        let id = egui::Id::new(("skin-tex", key.clone()));
+        if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+            return Some(t);
+        }
+        let bytes = std::fs::read(path).ok()?;
+        let img = png_color_image(&bytes)?;
+        if img.size[0] == 0 || img.size[1] == 0 {
+            return None;
+        }
+        let opts = egui::TextureOptions {
+            magnification: egui::TextureFilter::Nearest,
+            minification: egui::TextureFilter::Nearest,
+            wrap_mode: egui::TextureWrapMode::ClampToEdge,
+            mipmap_mode: None,
+        };
+        let tex = ctx.load_texture(key, img, opts);
+        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+        Some(tex)
+    }
+
     fn disk_tex(
         ctx: &egui::Context,
         path: &Path,
@@ -16722,7 +18048,8 @@ mod ui {
         );
 
         let ruta = dir.join(file);
-        if let Some(tex) = disk_tex(&ctx, &ruta, true) {
+        let tex = skin_tex(&ctx, &ruta);
+        if let Some(tex) = tex {
             let size = tex.size_vec2();
             let legacy = size.y <= 32.5;
             let aw = if matches!(model, SkinModel::Slim) { 3.0 } else { 4.0 };
@@ -17132,11 +18459,35 @@ mod ui {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let w = ui.available_width();
-                // Cada release lleva su portada vertical (mas alta que ancha);
-                // el respaldo local sin red sigue con su captura de ancho.
+                // Cada release lleva su portada vertical. Se recorta la franja
+                // superior (logo y palabra Rustium) y el pie vacio, y la imagen
+                // queda mas baja que antes. El respaldo local sin red sigue con
+                // su captura de ancho.
+                let _ = (kind, kind_color);
                 if let Some((name, bytes)) = portadas_noticias::portada(version) {
-                    let ph = (w * 4.0 / 3.0).round();
-                    cover_image(ui, name, bytes, w, ph);
+                    // Solo el recuadro de la imagen: sin franja de logo, sin
+                    // insignia cuadrada y sin marca de agua. Recorte ancho
+                    // (2:1) para que la carta quede mas ancha que alta.
+                    let ph = (w * 0.5).round();
+                    let tex = news_png_tex(ui.ctx(), name, bytes);
+                    let resp = ui.add(
+                        egui::Image::from_texture(egui::load::SizedTexture::new(
+                            tex.id(),
+                            egui::vec2(w, ph),
+                        ))
+                        .uv(egui::Rect::from_min_max(
+                            egui::pos2(0.0, 0.13),
+                            egui::pos2(1.0, 0.505),
+                        ))
+                        .fit_to_exact_size(egui::vec2(w, ph))
+                        .corner_radius(egui::CornerRadius::same(12)),
+                    );
+                    ui.painter().rect_stroke(
+                        resp.rect,
+                        egui::CornerRadius::same(12),
+                        egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 34)),
+                        egui::StrokeKind::Inside,
+                    );
                     ui.add_space(10.0);
                 } else if let Some(art) = art {
                     let h = (w * 9.0 / 16.0).clamp(112.0, 230.0);
@@ -17144,30 +18495,11 @@ mod ui {
                     ui.add_space(10.0);
                 }
                 let titulo_tam = if w < 340.0 { 16.0 } else { 18.0 };
-                ui.label(disp(title, titulo_tam).color(TEXT));
+                // Solo version y fecha: sin logo ni la palabra Rustium.
+                let shown_title = title.strip_prefix("Rustium ").unwrap_or(title);
+                ui.label(disp(shown_title, titulo_tam).color(TEXT));
                 ui.add_space(3.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(date).size(11.5).color(MUTED));
-                    if !kind.is_empty() {
-                        egui::Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(
-                                kind_color.r(),
-                                kind_color.g(),
-                                kind_color.b(),
-                                30,
-                            ))
-                            .corner_radius(6)
-                            .inner_margin(egui::Margin::symmetric(6, 2))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(kind)
-                                        .size(10.5)
-                                        .strong()
-                                        .color(kind_color),
-                                );
-                            });
-                    }
-                });
+                ui.label(RichText::new(date).size(11.5).color(MUTED));
                 ui.add_space(6.0);
                 let t = ui.ctx().animate_bool_with_time(
                     egui::Id::new(("news-open", card)),
@@ -17179,8 +18511,11 @@ mod ui {
                 }
                 let e = if *open { ease_out_back(t) } else { smooth_step(t) };
                 let fade = smooth_step(t);
+                // Carta cerrada: solo imagen, version, fecha y "Ver mas". El
+                // resumen no se pinta hasta abrir la carta.
+                let _ = short;
                 let body = egui::FontId::proportional(13.0);
-                let gs = ui.painter().layout(short.to_owned(), body.clone(), SOFT, w);
+                let gs = ui.painter().layout(String::new(), body.clone(), SOFT, w);
                 let gf = ui.painter().layout(full.to_owned(), body, SOFT, w);
                 let h = egui::lerp(gs.size().y..=gf.size().y, e)
                     .clamp(0.0, gf.size().y * 1.12);
@@ -18455,5 +19790,34 @@ Esta versión lleva el launcher a la página de instancias.\n\n\
         assert!(!destino.with_extension("tmp").exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod tests_borrado_mundo {
+    use crate::ui::borrar_mundo_dir;
+
+    #[test]
+    fn borrar_mundo_quita_el_guardado_y_sus_copias_y_conserva_la_carpeta() {
+        let dir = std::env::temp_dir().join(format!("rustium_borrar_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let copias = [
+            "level.dat",
+            "level.dat.bak",
+            "level.dat.tmp",
+            "level.dat.migrated",
+            "screenshot.png",
+        ];
+        for f in copias.iter().chain(["otra.txt"].iter()) {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        assert_eq!(borrar_mundo_dir(&dir), Ok(()));
+        assert!(dir.exists());
+        for f in copias {
+            assert!(!dir.join(f).exists(), "{f} sigue ahi");
+        }
+        assert!(dir.join("otra.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

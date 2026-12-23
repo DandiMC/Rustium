@@ -21,7 +21,7 @@ pub struct Grupo {
     pub builds: &'static [&'static str],
     /// Nombre del archivo original en el archivo publico.
     pub jar: &'static str,
-    /// "preclassic", "classic" o "indev".
+    /// "preclassic" o "classic" (Classic y Survival Test; Indev empieza en 0.31).
     pub era: &'static str,
 }
 
@@ -245,7 +245,7 @@ pub const GRUPOS: &[Grupo] = &[
         &["0.28_01"],
         "c0.28_01.jar",
         V_CLASSIC,
-        "indev"
+        "classic"
     ),
     g!(
         "c0.29",
@@ -253,7 +253,7 @@ pub const GRUPOS: &[Grupo] = &[
         &["0.29"],
         "c0.29.jar",
         V_CLASSIC,
-        "indev"
+        "classic"
     ),
     g!(
         "c0.29_01",
@@ -261,7 +261,7 @@ pub const GRUPOS: &[Grupo] = &[
         &["0.29_01"],
         "c0.29_01.jar",
         V_CLASSIC,
-        "indev"
+        "classic"
     ),
     g!(
         "c0.29_02",
@@ -269,7 +269,7 @@ pub const GRUPOS: &[Grupo] = &[
         &["0.29_02"],
         "c0.29_02.jar",
         V_CLASSIC,
-        "indev"
+        "classic"
     ),
     g!(
         "c0.30-c-1900",
@@ -277,7 +277,7 @@ pub const GRUPOS: &[Grupo] = &[
         &["0.30-c", "0.30_01c"],
         "c0.30-c-1900.jar",
         V_CLASSIC,
-        "indev"
+        "classic"
     ),
     g!(
         "c0.30-s-1858",
@@ -285,7 +285,7 @@ pub const GRUPOS: &[Grupo] = &[
         &["0.30-s"],
         "c0.30-s-1858.jar",
         V_CLASSIC,
-        "indev"
+        "classic"
     ),
 ];
 
@@ -359,8 +359,9 @@ pub fn activo() -> bool {
     };
     match std::fs::read_to_string(p) {
         Ok(t) => !matches!(t.trim(), "0" | "false" | "off" | "no"),
-        // Sin archivo: encendido si ya hay algun jar importado.
-        Err(_) => GRUPOS.iter().any(|g| instalado(g.id)),
+        // Sin archivo: encendido. El jugador puede apagarlo desde el launcher
+        // para usar las texturas propias de Rustium.
+        Err(_) => true,
     }
 }
 
@@ -606,8 +607,8 @@ pub fn importar_archivo(grupo_id: &str, ruta: &Path) -> Result<Informe, String> 
 pub fn era_nombre(era: &str) -> &'static str {
     match era {
         "preclassic" => "Preclásicas",
-        "classic" => "Classic",
-        _ => "Indev (0.28–0.30)",
+        "classic" => "Classic (Survival Test)",
+        _ => "Indev (0.31+)",
     }
 }
 
@@ -637,6 +638,30 @@ mod tests {
                 grupo_de(b).is_some(),
                 "la build {b} no tiene jar importable"
             );
+        }
+    }
+
+    #[test]
+    fn las_survival_test_son_classic_e_indev_empieza_en_031() {
+        for g in GRUPOS {
+            for b in g.builds {
+                // 0.24 a 0.30 (incluidas las Survival Test) son Classic.
+                if *b == "0.24_SURVIVAL_TEST"
+                    || *b == "0.25_SURVIVAL_TEST"
+                    || *b == "0.26_SURVIVAL_TEST"
+                    || *b == "0.27_SURVIVAL_TEST"
+                    || *b == "0.28_01"
+                    || *b == "0.29"
+                    || *b == "0.29_01"
+                    || *b == "0.29_02"
+                    || *b == "0.30-c"
+                    || *b == "0.30-s"
+                    || *b == "0.30_01c"
+                {
+                    assert_eq!(g.era, "classic", "{b} debe estar en Classic (Survival Test)");
+                }
+            }
+            assert_ne!(g.era, "indev", "el grupo {} no puede ser Indev", g.id);
         }
     }
 

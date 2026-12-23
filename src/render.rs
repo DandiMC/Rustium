@@ -3766,7 +3766,8 @@ impl Renderer {
         // Prioridad: RD_ATLAS (ruta elegida a mano o detectada por el launcher) ->
         // jar de la version en %APPDATA% -> terrain.png del jar de rd-132211 ->
         // textura de reemplazo propia.
-        let mut atlas_data = std::env::var("RD_ATLAS").ok()
+        let usar_jar = crate::importar::activo();
+        let mut atlas_data = if usar_jar { std::env::var("RD_ATLAS").ok() } else { None }
             .and_then(|r| cargar_atlas_de_ruta(&r))
             .filter(|(w, h, _)| *w == ATLAS_SIZE as u32 && *h == ATLAS_SIZE as u32)
             .map(|(_, _, px)| px)
@@ -3796,7 +3797,7 @@ impl Renderer {
         // esta instalada, se pintan los tiles propios del port. Las versiones
         // 0.0.13a usan el mismo atlas oficial, pero conservan su lava opaca.
         let familia_012 = es_familia_012a(&version_atlas);
-        if familia_012 || version_atlas == "c0.0.13a" || version_atlas == "c0.0.13a_03" {
+        if usar_jar && (familia_012 || version_atlas == "c0.0.13a" || version_atlas == "c0.0.13a_03") {
             let fuente = if familia_012 {
                 std::env::var("RD_ATLAS_012").ok()
                     .and_then(|r| cargar_atlas_de_ruta(&r))
@@ -3866,7 +3867,7 @@ impl Renderer {
                 | "0.30-s"
                 | "0.30_01c"
         ) {
-            let flechas = std::env::var("RD_ARROWS").ok()
+            let flechas = if usar_jar { std::env::var("RD_ARROWS").ok() } else { None }
                 .and_then(|r| cargar_atlas_de_ruta(&r))
                 .or_else(|| cargar_png_del_jar(&version_atlas, "item/arrows.png"));
             if let Some((w, h, px)) = flechas {
@@ -7801,6 +7802,9 @@ pub fn carpeta_minecraft() -> Option<std::path::PathBuf> {
 }
 
 pub fn load_original_atlas() -> Option<Vec<u8>> {
+    if !crate::importar::activo() {
+        return None;
+    }
     let jar = carpeta_minecraft()?
         .join("versions/rd-132211/rd-132211.jar");
     let data = std::fs::read(&jar).ok()?;
@@ -8101,6 +8105,9 @@ pub(crate) fn id_de_jar(version: &str) -> &str {
 }
 
 pub fn cargar_gif_del_jar(version: &str, nombre: &str) -> Option<Gif> {
+    if !crate::importar::activo() {
+        return None;
+    }
     if let Some(bytes) = crate::importar::recurso(version, nombre) {
         return decode_gif(&bytes);
     }
@@ -8115,7 +8122,12 @@ pub fn cargar_gif_del_jar(version: &str, nombre: &str) -> Option<Gif> {
 }
 
 pub fn cargar_png_del_jar(version: &str, nombre: &str) -> Option<(u32, u32, Vec<u8>)> {
-    // Jar importado por el jugador (si el interruptor esta encendido).
+    // Con el interruptor apagado no se lee ni el jar importado ni el de
+    // %APPDATA%/.minecraft: todo cae a las texturas propias de Rustium.
+    if !crate::importar::activo() {
+        return None;
+    }
+    // Jar importado por el jugador.
     if let Some(bytes) = crate::importar::recurso(version, nombre) {
         return decodificar_png(&bytes);
     }
@@ -8152,56 +8164,12 @@ pub fn icono_version_png(png_bytes: &[u8]) -> Option<winit::window::Icon> {
 /// lleva la ventana y la barra de tareas del juego al abrir una instancia,
 /// segun la version de esa instancia. Si faltara alguna, cae al logo.
 fn icono_png_version(version: &str) -> &'static [u8] {
-    match version {
-        "rd-131655" => include_bytes!("../assets/iconos_version/rd-131655.png"),
-        "rd-132211" => include_bytes!("../assets/iconos_version/rd-132211.png"),
-        "rd-132328" => include_bytes!("../assets/iconos_version/rd-132328.png"),
-        "rd-20090515" => include_bytes!("../assets/iconos_version/rd-20090515.png"),
-        "rd-160052" => include_bytes!("../assets/iconos_version/rd-160052.png"),
-        "rd-161348" => include_bytes!("../assets/iconos_version/rd-161348.png"),
-        "mc-161607" => include_bytes!("../assets/iconos_version/mc-161607.png"),
-        "mc-161616" => include_bytes!("../assets/iconos_version/mc-161616.png"),
-        "mc-161625" => include_bytes!("../assets/iconos_version/mc-161625.png"),
-        "mc-161648" => include_bytes!("../assets/iconos_version/mc-161648.png"),
-        "c0.0.3a" => include_bytes!("../assets/iconos_version/c0.0.3a.png"),
-        "c0.0.9a" => include_bytes!("../assets/iconos_version/c0.0.9a.png"),
-        "c0.0.10a" => include_bytes!("../assets/iconos_version/c0.0.10a.png"),
-        "c0.0.11a" => include_bytes!("../assets/iconos_version/c0.0.11a.png"),
-        "c0.0.12a" => include_bytes!("../assets/iconos_version/c0.0.12a.png"),
-        "c0.0.12a_01" => include_bytes!("../assets/iconos_version/c0.0.12a_01.png"),
-        "c0.0.12a_02" => include_bytes!("../assets/iconos_version/c0.0.12a_02.png"),
-        "c0.0.12a_03" => include_bytes!("../assets/iconos_version/c0.0.12a_03.png"),
-        "c0.0.13a" => include_bytes!("../assets/iconos_version/c0.0.13a.png"),
-        "c0.0.13a_03" => include_bytes!("../assets/iconos_version/c0.0.13a_03.png"),
-        "c0.0.14a" => include_bytes!("../assets/iconos_version/c0.0.14a.png"),
-        "c0.0.14a_08" => include_bytes!("../assets/iconos_version/c0.0.14a_08.png"),
-        "c0.0.15a" => include_bytes!("../assets/iconos_version/c0.0.15a.png"),
-        "c0.0.15a_01" => include_bytes!("../assets/iconos_version/c0.0.15a_01.png"),
-        "c0.0.15a_02" => include_bytes!("../assets/iconos_version/c0.0.15a_02.png"),
-        "c0.0.16a" => include_bytes!("../assets/iconos_version/c0.0.16a.png"),
-        "c0.0.16a_02" => include_bytes!("../assets/iconos_version/c0.0.16a_02.png"),
-        "c0.0.17a" => include_bytes!("../assets/iconos_version/c0.0.17a.png"),
-        "c0.0.18a" => include_bytes!("../assets/iconos_version/c0.0.18a.png"),
-        "c0.0.18a_02" => include_bytes!("../assets/iconos_version/c0.0.18a_02.png"),
-        "c0.0.19a" => include_bytes!("../assets/iconos_version/c0.0.19a.png"),
-        "c0.0.19a_06" => include_bytes!("../assets/iconos_version/c0.0.19a_06.png"),
-        "c0.0.20a" => include_bytes!("../assets/iconos_version/c0.0.20a.png"),
-        "c0.0.20a_02" => include_bytes!("../assets/iconos_version/c0.0.20a_02.png"),
-        "c0.0.21a" => include_bytes!("../assets/iconos_version/c0.0.21a.png"),
-        "c0.0.22a" => include_bytes!("../assets/iconos_version/c0.0.22a.png"),
-        "c0.0.23a" => include_bytes!("../assets/iconos_version/c0.0.23a.png"),
-        "0.24_SURVIVAL_TEST" => include_bytes!("../assets/iconos_version/0.24_SURVIVAL_TEST.png"),
-        "0.25_SURVIVAL_TEST" => include_bytes!("../assets/iconos_version/0.25_SURVIVAL_TEST.png"),
-        "0.26_SURVIVAL_TEST" => include_bytes!("../assets/iconos_version/0.26_SURVIVAL_TEST.png"),
-        "0.27_SURVIVAL_TEST" => include_bytes!("../assets/iconos_version/0.27_SURVIVAL_TEST.png"),
-        "0.28_01" => include_bytes!("../assets/iconos_version/0.28_01.png"),
-        "0.29" => include_bytes!("../assets/iconos_version/0.29.png"),
-        "0.29_01" => include_bytes!("../assets/iconos_version/0.29_01.png"),
-        "0.29_02" => include_bytes!("../assets/iconos_version/0.29_02.png"),
-        "0.30-c" => include_bytes!("../assets/iconos_version/0.30-c.png"),
-        "0.30-s" => include_bytes!("../assets/iconos_version/0.30-s.png"),
-        "0.30_01c" => include_bytes!("../assets/iconos_version/0.30_01c.png"),
-        _ => include_bytes!("../assets/logo_256.png"),
+    // Solo dos estilos: hierba antigua para las preclasicas (rd-* y mc-*) y
+    // adoquin antiguo para Classic y posteriores.
+    if version.starts_with("rd-") || version.starts_with("mc-") {
+        include_bytes!("../assets/iconos_version/preclassic.png")
+    } else {
+        include_bytes!("../assets/iconos_version/classic.png")
     }
 }
 
