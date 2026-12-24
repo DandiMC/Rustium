@@ -4010,6 +4010,13 @@ fn poner_modo_evento(v: bool) {
     MODO_EVENTO.store(v, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// El evento exclusivo trae dentro su propio ejecutable de Windows
+/// (`rustium_evento.exe`). Fuera de Windows no se activa, no se instala y no
+/// se muestra su instancia.
+fn evento_disponible() -> bool {
+    cfg!(windows)
+}
+
 /// Limites de un `.rustium` autocontenido (ZIP): archivo, manifiesto y exe.
 const MAX_RUSTIUM_BYTES: u64 = 96 * 1024 * 1024;
 const MAX_RUSTIUM_MANIFIESTO: u64 = 64 * 1024;
@@ -4399,7 +4406,7 @@ fn instalar_version_evento(archivo: Option<&ArchivoRustium>) -> R<PathBuf> {
 
 fn instancia_ready(inst: &Instance, version_ready: &[bool]) -> bool {
     if inst.evento && inst.game == GameVersion::C0030S {
-        return exe_evento().is_some();
+        return evento_disponible() && exe_evento().is_some();
     }
     let slot = GameVersion::ALL
         .iter()
@@ -5918,7 +5925,7 @@ fn options() -> R<Options> {
             }
             guardar_red(&opts.red_modo, &opts.red_ip, &opts.red_puerto, &opts.nombre);
         }
-        if a.es_evento() {
+        if evento_disponible() && a.es_evento() {
             opts.game = GameVersion::C0030S;
         } else if !a.game.is_empty()
             && !args.iter().any(|w| w == "--game" || w == "--juego")
@@ -6239,10 +6246,11 @@ fn world_looks_legacy(path: &Path) -> Option<bool> {
 // ---------------------------------------------------------------------- game
 
 fn launch_game(atlas: Option<&Path>, t: &Texts, opts: &Options) -> R<()> {
-    let evento = opts
-        .rustium_archivo
-        .as_ref()
-        .map_or(false, |a| a.es_evento());
+    let evento = evento_disponible()
+        && opts
+            .rustium_archivo
+            .as_ref()
+            .map_or(false, |a| a.es_evento());
     let game = if evento { GameVersion::C0030S } else { opts.game };
     if evento {
         instalar_version_evento(opts.rustium_archivo.as_ref())?;
@@ -6266,7 +6274,7 @@ fn launch_game(atlas: Option<&Path>, t: &Texts, opts: &Options) -> R<()> {
 }
 
 fn launch_instance(atlas: Option<&Path>, t: &Texts, inst: &Instance, opts: &Options) -> R<()> {
-    let evento = inst.evento && inst.game == GameVersion::C0030S;
+    let evento = evento_disponible() && inst.evento && inst.game == GameVersion::C0030S;
     let exe = find_game(t, inst.game, evento)?;
     let skins = SkinStore::load();
     let skin_soportada = inst.game.supports_skin();
@@ -10203,10 +10211,11 @@ mod ui {
                 "settings" | "ajustes" => Tab::Settings,
                 _ => Tab::Home,
             };
-            let evento_on = opts
-                .rustium_archivo
-                .as_ref()
-                .map_or(false, |a| a.es_evento());
+            let evento_on = evento_disponible()
+                && opts
+                    .rustium_archivo
+                    .as_ref()
+                    .map_or(false, |a| a.es_evento());
             // El evento abre directo en la pestana de servidores (debajo de la intro).
             let tab = if evento_on { Tab::Server } else { tab };
             // Arnes: importar skins compartidas sin abrir el selector nativo.
@@ -10308,6 +10317,9 @@ mod ui {
                 .collect();
             let t_inst = std::time::Instant::now();
             let mut instances = load_instances();
+            // El evento exclusivo es solo de Windows: en Linux no se muestra
+            // aunque instances.txt traiga una fila suya de otra instalacion.
+            instances.retain(|i| evento_disponible() || !i.evento);
             let mut log_inicial: Vec<String> = Vec::new();
             if let Some(e) = jar_arnes_err {
                 log_inicial.push(format!("JAR: {e}"));
@@ -12154,8 +12166,10 @@ mod ui {
         }
 
         fn evento_activo(&self) -> bool {
-            self.evento_hasta
-                .map_or(false, |h| std::time::Instant::now() < h)
+            evento_disponible()
+                && self
+                    .evento_hasta
+                    .map_or(false, |h| std::time::Instant::now() < h)
         }
 
         /// Aplica un .rustium abierto con el launcher ya en marcha (arrastrado a
@@ -12171,7 +12185,7 @@ mod ui {
                 }
                 guardar_red(&self.red_modo, &self.red_ip, &self.red_puerto, &self.red_nombre);
             }
-            if a.es_evento() {
+            if evento_disponible() && a.es_evento() {
                 let _ = instalar_version_evento(Some(&a));
                 let idx = asegurar_instancia_evento(&mut self.instances);
                 save_instances(&self.instances);

@@ -622,6 +622,9 @@ fn reproducir(datos: &[i16], canales: u16, hz: u32, volumen: f32, tono: f32) -> 
     }
 }
 
+/// Stub temporal para Linux y macOS: los OGG y WAV se decodifican, pero de
+/// momento no hay salida de audio en estas plataformas. El backend de ALSA
+/// para Linux se añadirá después; hasta entonces reproducir devuelve false.
 #[cfg(not(any(windows, target_os = "android")))]
 fn reproducir(_datos: &[i16], _canales: u16, _hz: u32, _volumen: f32, _tono: f32) -> bool {
     false

@@ -7894,8 +7894,26 @@ pub fn carpeta_minecraft() -> Option<std::path::PathBuf> {
             return Some(std::path::PathBuf::from(v));
         }
     }
-    let appdata = std::env::var_os("APPDATA")?;
-    Some(std::path::PathBuf::from(appdata).join(".minecraft"))
+    // Igual que el launcher: APPDATA en Windows, ~/.minecraft en Linux y
+    // Application Support en macOS.
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return Some(std::path::PathBuf::from(appdata).join(".minecraft"));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return Some(
+            std::path::PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("minecraft"),
+        );
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(home) = std::env::var_os("HOME") {
+        return Some(std::path::PathBuf::from(home).join(".minecraft"));
+    }
+    None
 }
 
 pub fn load_original_atlas() -> Option<Vec<u8>> {

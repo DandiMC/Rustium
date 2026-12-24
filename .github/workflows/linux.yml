@@ -1,0 +1,165 @@
+name: Linux build
+
+# Solo manual: se lanza desde la pestana Actions cuando se quiere probar una
+# compilacion de Linux. No publica releases ni tags; solo deja un artefacto.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Ubuntu 22.04 (x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Descargar el codigo
+        uses: actions/checkout@v4
+
+      - name: Rust estable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache de cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Librerias del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libxkbcommon-dev libwayland-dev libx11-dev \
+            libxcursor-dev libxi-dev libxrandr-dev \
+            libgl1-mesa-dev libegl1-mesa-dev
+
+      - name: Version
+        id: version
+        run: |
+          V=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+          test -n "$V"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Compilar (perfil pequeno, todos los ejecutables)
+        run: cargo build --locked --profile pequeno --target x86_64-unknown-linux-gnu --bins
+
+      - name: Empaquetar tar.gz
+        run: |
+          set -euo pipefail
+          NAME="Rustium-${{ steps.version.outputs.version }}-linux-x86_64"
+          OUT="target/x86_64-unknown-linux-gnu/pequeno"
+          rm -rf "dist/$NAME" "dist/$NAME.tar.gz" "dist/$NAME.tar.gz.sha256"
+          mkdir -p "dist/$NAME/iconos_version"
+          cargo metadata --no-deps --format-version 1 > /tmp/rustium-meta.json
+          python3 - <<'PY' > /tmp/rustium-bins.txt
+          import json
+          meta = json.load(open("/tmp/rustium-meta.json", encoding="utf-8"))
+          for pkg in meta["packages"]:
+              if pkg["name"] != "rubydung-rs":
+                  continue
+              for t in pkg["targets"]:
+                  if "bin" in t["kind"] and t["name"] not in ("menu_movil", "genera_sonidos"):
+                      print(t["name"])
+          PY
+          count=0
+          while read -r bin; do
+            test -x "$OUT/$bin" || { echo "Falta $OUT/$bin"; exit 1; }
+            cp "$OUT/$bin" "dist/$NAME/$bin"
+            count=$((count + 1))
+          done < /tmp/rustium-bins.txt
+          if [ "$count" -ne 49 ]; then
+            echo "Se esperaban 49 ejecutables y hay $count"
+            exit 1
+          fi
+          cp assets/iconos_version/*.png assets/iconos_version/*.ico "dist/$NAME/iconos_version/"
+          cp LICENSE NOTICE "dist/$NAME/"
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+          (cd dist && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
+          ls -lh "dist/$NAME.tar.gz"
+          tar -tzf "dist/$NAME.tar.gz"
+
+      - name: Empaquetar .deb (Debian/Ubuntu)
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          DEB="Rustium-${VERSION}_amd64.deb"
+          OUT="target/x86_64-unknown-linux-gnu/pequeno"
+          ROOT="dist/deb/rustium_${VERSION}_amd64"
+          rm -rf dist/deb "dist/$DEB" "dist/$DEB.sha256"
+          mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/lib/rustium/iconos_version" \
+                   "$ROOT/usr/bin" "$ROOT/usr/share/applications" \
+                   "$ROOT/usr/share/icons/hicolor/256x256/apps"
+          count=0
+          while read -r bin; do
+            test -x "$OUT/$bin" || { echo "Falta $OUT/$bin"; exit 1; }
+            install -m 755 "$OUT/$bin" "$ROOT/usr/lib/rustium/$bin"
+            count=$((count + 1))
+          done < /tmp/rustium-bins.txt
+          if [ "$count" -ne 49 ]; then
+            echo "Se esperaban 49 ejecutables y hay $count"
+            exit 1
+          fi
+          cp assets/iconos_version/*.png assets/iconos_version/*.ico "$ROOT/usr/lib/rustium/iconos_version/"
+          chmod 644 "$ROOT/usr/lib/rustium/iconos_version/"*
+          install -m 644 LICENSE NOTICE "$ROOT/usr/lib/rustium/"
+          # El launcher vive en /usr/lib/rustium junto a los 48 juegos; el
+          # comando "rustium" de /usr/bin es un enlace al launcher.
+          ln -s ../lib/rustium/rustium "$ROOT/usr/bin/rustium"
+          install -m 644 assets/logo_256.png "$ROOT/usr/share/icons/hicolor/256x256/apps/rustium.png"
+          cat > "$ROOT/usr/share/applications/rustium.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Rustium
+          Comment=Juega a las primeras versiones de Minecraft en Rust
+          Exec=rustium
+          Icon=rustium
+          Terminal=false
+          Categories=Game;
+          DESKTOP
+          chmod 644 "$ROOT/usr/share/applications/rustium.desktop"
+          SIZE=$(du -sk "$ROOT/usr" | cut -f1)
+          cat > "$ROOT/DEBIAN/control" <<CONTROL
+          Package: rustium
+          Version: ${VERSION}
+          Section: games
+          Priority: optional
+          Architecture: amd64
+          Maintainer: DandiMC <DandiMC@users.noreply.github.com>
+          Installed-Size: ${SIZE}
+          Depends: libc6, libgcc-s1, libgl1, libegl1, libx11-6, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libwayland-client0
+          Homepage: https://github.com/DandiMC/Rustium
+          Description: Minecraft Classic and early versions rebuilt in Rust
+           Rustium is a launcher and 48 ports of early Minecraft versions
+           rewritten in Rust. This package installs the launcher as
+           "rustium", the 48 game builds, icons and license files.
+          CONTROL
+          chmod 644 "$ROOT/DEBIAN/control"
+          dpkg-deb --build --root-owner-group "$ROOT" "dist/$DEB"
+          (cd dist && sha256sum "$DEB" > "$DEB.sha256")
+          dpkg-deb --info "dist/$DEB"
+          dpkg-deb --contents "dist/$DEB"
+          ls -lh "dist/$DEB"
+
+      - name: Probar que el launcher arranca sin ventana
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          NAME="Rustium-${VERSION}-linux-x86_64"
+          DEB="Rustium-${VERSION}_amd64.deb"
+          "dist/$NAME/rustium" --version
+          # El .deb se extrae en una carpeta temporal y se prueba el enlace.
+          rm -rf /tmp/rustium-deb
+          dpkg-deb -x "dist/$DEB" /tmp/rustium-deb
+          test -L /tmp/rustium-deb/usr/bin/rustium
+          /tmp/rustium-deb/usr/bin/rustium --version
+
+      - name: Subir artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rustium-${{ steps.version.outputs.version }}-linux-x86_64
+          path: |
+            dist/Rustium-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz
+            dist/Rustium-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz.sha256
+            dist/Rustium-${{ steps.version.outputs.version }}_amd64.deb
+            dist/Rustium-${{ steps.version.outputs.version }}_amd64.deb.sha256
+          if-no-files-found: error
