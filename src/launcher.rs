@@ -317,6 +317,10 @@ pub struct Launcher {
     frames: u32,
     /// Fuentes, colores y texturas: se preparan una vez, no en cada frame.
     estilo: bool,
+    /// Teclas que se inyectan a egui fuera de egui-winit (el retroceso del
+    /// teclado blando de Android, que egui-winit descarta). Se vacian en el
+    /// siguiente frame.
+    teclas_egui: Vec<egui::Event>,
     texturas: HashMap<&'static str, egui::TextureHandle>,
     logo: Option<egui::TextureHandle>,
     /// RD_ABRIR=<id>: arranca esa build sola. Es el arnes que comprueba el
@@ -375,6 +379,7 @@ impl Launcher {
             ultimo_frame: std::time::Instant::now(),
             frames: 0,
             estilo: false,
+            teclas_egui: Vec::new(),
             texturas: HashMap::new(),
             logo: None,
             auto: std::env::var("RD_ABRIR")
@@ -872,7 +877,9 @@ impl Launcher {
         let egui = egui::Context::default();
         egui.set_visuals(egui::Visuals::dark());
         // Las fuentes se ponen antes del primer frame: egui no acepta textos con
-        // una familia que aun no esta dada de alta.
+        // una familia que aun no esta dada de alta. Cada llamada crea un
+        // egui::Context nuevo, asi que el estilo se aplica siempre.
+        self.estilo = false;
         self.preparar_estilo(&egui);
         let estado_egui = egui_winit::State::new(
             egui.clone(),
@@ -992,6 +999,9 @@ impl Launcher {
         self.ultimo_frame = ahora;
 
         let mut entrada = gpu.estado_egui.take_egui_input(&gpu.window);
+        if !self.teclas_egui.is_empty() {
+            entrada.events.append(&mut self.teclas_egui);
+        }
         // RD_MENU_CLICK=escanear: pulsa el boton desde el codigo para probarlo
         // sin raton (la captura sola no puede hacer clic).
         // egui necesita un frame para mover el puntero y otro para el clic, asi
@@ -3336,6 +3346,23 @@ fn primera_disponible() -> usize {
         .unwrap_or(0)
 }
 
+/// Retroceso del teclado blando de Android (o de uno fisico que llega raro):
+/// caracter de control U+0008/U+007F, Backspace nombrado, o el codigo fisico
+/// Backspace cuando la tecla logica no es un NamedKey (winit la mapea entonces
+/// a Character("\u{8}") y egui la descarta por no ser imprimible).
+fn es_borrar(tecla: &winit::event::KeyEvent) -> bool {
+    use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+    let texto = tecla.text.as_deref().unwrap_or("");
+    if texto.chars().any(|c| c == '\u{8}' || c == '\u{7f}') {
+        return true;
+    }
+    if matches!(tecla.logical_key, Key::Named(NamedKey::Backspace)) {
+        return true;
+    }
+    matches!(tecla.physical_key, PhysicalKey::Code(KeyCode::Backspace))
+        && !matches!(tecla.logical_key, Key::Named(_))
+}
+
 impl ApplicationHandler for Launcher {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "android")]
@@ -3343,8 +3370,22 @@ impl ApplicationHandler for Launcher {
         if matches!(self.estado, Estado::Menu) {
             self.revisar_jar_elegido();
         }
-        if matches!(self.estado, Estado::Menu) && self.gpu.is_none() {
-            self.crear_gpu(event_loop);
+        if matches!(self.estado, Estado::Menu) {
+            // En Android `resumed` vuelve tras el selector de archivos (SAF) o
+            // tras pasar por segundo plano: la Activity recrea su superficie y
+            // la wgpu::Surface antigua apunta a una ANativeWindow que ya no
+            // existe; el menu se quedaba en negro. Se tira todo lo grafico y se
+            // crea otra vez con la ventana actual (winit lee el native window
+            // nuevo al pedir el handle).
+            #[cfg(target_os = "android")]
+            if self.gpu.is_some() {
+                self.gpu = None;
+                self.estilo = false;
+                self.teclas_egui.clear();
+            }
+            if self.gpu.is_none() {
+                self.crear_gpu(event_loop);
+            }
         } else if let Estado::Juego(app) = &mut self.estado {
             app.resumed(event_loop);
         }
@@ -3356,6 +3397,23 @@ impl ApplicationHandler for Launcher {
             return;
         }
         let Some(gpu) = &mut self.gpu else { return };
+        // En Android el teclado blando manda el retroceso como caracter de
+        // control (U+0008) o como Del sin tecla nombrada; egui-winit lo descarta
+        // y el campo de texto no borra. Se cambia por la tecla Backspace de egui
+        // y no se pasa el evento original (evita doble borrado).
+        if let WindowEvent::KeyboardInput { event: tecla, .. } = &event {
+            if tecla.state == winit::event::ElementState::Pressed && es_borrar(tecla) {
+                self.teclas_egui.push(egui::Event::Key {
+                    key: egui::Key::Backspace,
+                    physical_key: Some(egui::Key::Backspace),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+                gpu.window.request_redraw();
+                return;
+            }
+        }
         // egui primero: se queda con los clics que caen en un boton.
         let respuesta = gpu.estado_egui.on_window_event(&gpu.window, &event);
         if respuesta.consumed {

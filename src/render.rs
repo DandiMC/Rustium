@@ -876,30 +876,61 @@ fn ui_text_quads(text: &str, width: u32, height: u32, y0: f32) -> Vec<f32> {
 // y el brillo: 1.0 el texto y 0.247 la sombra ((0xFFFFFF & 0xFCFCFC) >> 2).
 const FUENTE_SOMBRA: f32 = 0.247;
 
+/// Anchos de la fuente del jar (default.gif), como Font.java original: avanza
+/// hasta la primera columna vacia. Los glifos del jar empiezan en la columna 0
+/// y su propio ancho ya lleva el hueco de separacion (la 'i' ocupa 1 columna y
+/// avanza 2; 'n' ocupa 5 y avanza 6; ':' y '.' avanzan 2).
 fn fuente_anchos(rgba: &[u8], w: usize, h: usize) -> [u8; 128] {
     let mut anchos = [0u8; 128];
     for i in 0..128usize {
         let xt = i % 16;
         let yt = i / 16;
-        let mut x = 0;
-        let mut columna_vacia = false;
-        while x < 8 && !columna_vacia {
-            columna_vacia = true;
-            let mut y = 0;
-            while y < 8 {
-                let px = xt * 8 + x;
-                let py = yt * 8 + y;
-                if px < w && py < h && rgba[(py * w + px) * 4 + 2] > 128 {
-                    columna_vacia = false;
+        let mut n3 = 0usize;
+        let mut vacia = false;
+        while n3 < 8 && !vacia {
+            vacia = true;
+            let px = xt * 8 + n3;
+            if px < w {
+                for y in 0..8usize {
+                    let py = yt * 8 + y;
+                    if py < h && rgba[(py * w + px) * 4 + 2] > 128 {
+                        vacia = false;
+                        break;
+                    }
                 }
-                y += 1;
             }
-            x += 1;
+            n3 += 1;
         }
-        if i == 32 {
-            x = 4;
+        anchos[i] = if i == 32 { 4 } else { n3 as u8 };
+    }
+    anchos
+}
+
+/// Anchos de la fuente de reserva (generate_fuente, glifos 5x7 centrados en su
+/// celda de 8x8). Cada glifo ocupa hasta su ultima columna con pixel y avanza
+/// una columna mas, para que nunca se pegue al siguiente: 'i' e 'I' (columnas
+/// 1-3) avanzan 5; 'n', 'M' o '-' (0-4) avanzan 6; ':' y '.' (1-2) avanzan 4.
+fn fuente_anchos_reserva(rgba: &[u8], w: usize, h: usize) -> [u8; 128] {
+    let mut anchos = [0u8; 128];
+    for i in 0..128usize {
+        let xt = i % 16;
+        let yt = i / 16;
+        let mut ultima: i32 = -1;
+        for x in 0..8usize {
+            let px = xt * 8 + x;
+            if px >= w {
+                continue;
+            }
+            for y in 0..8usize {
+                let py = yt * 8 + y;
+                if py < h && rgba[(py * w + px) * 4 + 2] > 128 {
+                    ultima = x as i32;
+                    break;
+                }
+            }
         }
-        anchos[i] = x as u8;
+        let ancho = if i == 32 { 4 } else { (ultima + 2).max(2) as u8 };
+        anchos[i] = ancho;
     }
     anchos
 }
@@ -2806,6 +2837,10 @@ impl JavaRnd {
 // icons.png: (16,0) corazon vacio, (25,0) el mismo parpadeando con
 // invulnerableTime, (52,0) lleno, (61,0) medio, y (70,0)/(79,0) para la vida
 // que se acaba de perder (lastHealth).
+//
+// Con la textura de reserva (`reserva = true`) no hay parpadeo: se pintan solo
+// los corazones que tocan (vacios, llenos y el medio) para que al bajar la vida
+// no queden corazones fantasma ni medios corazones en los huecos que ya no son.
 #[allow(clippy::too_many_arguments)]
 fn hud_corazones_tex(
     out: &mut Vec<Vertex>,
@@ -2817,13 +2852,14 @@ fn hud_corazones_tex(
     height: u32,
     tw: f32,
     th: f32,
+    reserva: bool,
 ) {
     let sw = width as f32 * 240.0 / height.max(1) as f32;
     let k = escala_interfaz();
     let x0 = sw / 2.0 - 91.0 * k;
     let mut rnd = JavaRnd::new(tick as i64 * 312871);
     let mut parpadeo = 0;
-    if invulnerable / 3 % 2 == 1 && invulnerable >= 10 {
+    if !reserva && invulnerable / 3 % 2 == 1 && invulnerable >= 10 {
         parpadeo = 1;
     }
     for i in 0..10i32 {
@@ -3596,6 +3632,8 @@ pub struct Renderer {
     pub hud_gui_tam: [f32; 2],
     pub hud_icons_bg: Option<wgpu::BindGroup>,
     pub hud_icons_tam: [f32; 2],
+    /// icons.png generado (no viene del jar): corazones sin parpadeo de dano.
+    pub hud_icons_reserva: bool,
     pub hud_tex_vbuf: wgpu::Buffer,
     pub hud_gui_n: u32,
     pub hud_icons_n: u32,
@@ -5201,16 +5239,25 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
-        // La fuente sale del jar de la version que se esta jugando.
-        let fuente = cargar_gif_del_jar(&version_atlas, "/default.gif")
+        // La fuente sale del jar de la version que se esta jugando; si no hay
+        // jar, la de reserva (que necesita sus propios anchos con hueco).
+        let del_jar = cargar_gif_del_jar(&version_atlas, "/default.gif")
             .or_else(|| cargar_gif_del_jar(&version_atlas, "default.gif"))
-            .or_else(|| cargar_gif_del_jar("c0.0.11a", "default.gif"))
-            .or_else(|| {
+            .or_else(|| cargar_gif_del_jar("c0.0.11a", "default.gif"));
+        let (fuente, fuente_reserva) = match del_jar {
+            Some(g) => (Some(g), false),
+            None => {
                 let (w, h, rgba) = generate_fuente();
-                Some(Gif { width: w, height: h, rgba })
-            });
+                (Some(Gif { width: w, height: h, rgba }), true)
+            }
+        };
         let hud_fuente = fuente.as_ref().map(|g| {
-            (fuente_anchos(&g.rgba, g.width, g.height), g.width as f32, g.height as f32)
+            let anchos = if fuente_reserva {
+                fuente_anchos_reserva(&g.rgba, g.width, g.height)
+            } else {
+                fuente_anchos(&g.rgba, g.width, g.height)
+            };
+            (anchos, g.width as f32, g.height as f32)
         });
         let text_font_bg = fuente.as_ref().map(|g| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -5261,8 +5308,11 @@ impl Renderer {
         let hud_gui_img = cargar_png_del_jar(&version_atlas, "gui/gui.png")
             .or_else(|| cargar_png_del_jar(&version_atlas, "gui.png"))
             .or_else(|| Some(generate_gui_png()));
-        let hud_icons_img = cargar_png_del_jar(&version_atlas, "gui/icons.png")
-            .or_else(|| Some(generate_icons_png()));
+        let (hud_icons_img, hud_icons_reserva) =
+            match cargar_png_del_jar(&version_atlas, "gui/icons.png") {
+                Some(img) => (Some(img), false),
+                None => (Some(generate_icons_png()), true),
+            };
         let hud_gui_tam = hud_gui_img
             .as_ref()
             .map(|(w, h, _)| [*w as f32, *h as f32])
@@ -5662,6 +5712,7 @@ impl Renderer {
             hud_gui_tam,
             hud_icons_bg,
             hud_icons_tam,
+            hud_icons_reserva,
             hud_tex_vbuf,
             hud_gui_n: 0,
             hud_icons_n: 0,
@@ -6714,6 +6765,7 @@ impl Renderer {
                     self.config.height,
                     self.hud_icons_tam[0],
                     self.hud_icons_tam[1],
+                    self.hud_icons_reserva,
                 );
                 if self.hud_aire >= 0 {
                     hud_aire_tex(
@@ -8104,9 +8156,45 @@ pub(crate) fn id_de_jar(version: &str) -> &str {
     }
 }
 
+/// Saca un recurso del jar elegido con el selector (RD_ATLAS). Solo se usa para
+/// la build que se esta jugando: los parches que piden el terrain.png de otra
+/// version (c0.0.14a_08, c0.0.13a_03...) tienen que seguir saliendo de esa
+/// version y no del jar elegido. En el jar las entradas van sin barra inicial,
+/// pero se prueba tambien con ella.
+fn recurso_del_jar_elegido(version: &str, nombre: &str) -> Option<Vec<u8>> {
+    let actual = std::env::var("RD_ATLAS_VERSION").ok()?;
+    let misma = actual == version
+        || (actual == "c0.0.13a" && version == "c0.0.13a_03")
+        || (actual == "c0.0.14a" && version == "c0.0.14a_08");
+    if !misma {
+        return None;
+    }
+    let ruta = std::env::var("RD_ATLAS").ok()?;
+    let datos = std::fs::read(ruta).ok()?;
+    if !datos.starts_with(b"PK") {
+        return None;
+    }
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(datos)).ok()?;
+    let sin_barra = nombre.trim_start_matches('/');
+    let con_barra = format!("/{sin_barra}");
+    let idx = archive
+        .index_for_name(sin_barra)
+        .or_else(|| archive.index_for_name(&con_barra))?;
+    let mut entry = archive.by_index(idx).ok()?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut entry, &mut bytes).ok()?;
+    Some(bytes)
+}
+
 pub fn cargar_gif_del_jar(version: &str, nombre: &str) -> Option<Gif> {
     if !crate::importar::activo() {
         return None;
+    }
+    // El jar elegido manda para todas sus texturas, no solo para terrain.png.
+    if let Some(bytes) = recurso_del_jar_elegido(version, nombre) {
+        if let Some(g) = decode_gif(&bytes) {
+            return Some(g);
+        }
     }
     if let Some(bytes) = crate::importar::recurso(version, nombre) {
         return decode_gif(&bytes);
@@ -8126,6 +8214,13 @@ pub fn cargar_png_del_jar(version: &str, nombre: &str) -> Option<(u32, u32, Vec<
     // %APPDATA%/.minecraft: todo cae a las texturas propias de Rustium.
     if !crate::importar::activo() {
         return None;
+    }
+    // El jar elegido (RD_ATLAS) manda: fuente, GUI, iconos, pieles y particulas
+    // salen de el, no solo el atlas de terreno.
+    if let Some(bytes) = recurso_del_jar_elegido(version, nombre) {
+        if let Some(png) = decodificar_png(&bytes) {
+            return Some(png);
+        }
     }
     // Jar importado por el jugador.
     if let Some(bytes) = crate::importar::recurso(version, nombre) {
@@ -8950,36 +9045,37 @@ pub fn generate_icons_png() -> (u32, u32, Vec<u8>) {
             }
         }
     }
+    // Mismos sprites que icons.png del jar: el vacio con borde oscuro, el vacio
+    // parpadeando con borde claro, lleno y medio rojos, y lleno/medio
+    // parpadeando en rosa claro. El medio es solo la mitad izquierda (la derecha
+    // deja ver el corazon vacio que va debajo).
     let corazones: [(usize, &str); 6] = [
         (16, "vacio"), (25, "vacio_parpadeo"), (52, "lleno"),
-        (61, "medio"), (70, "vacio_parpadeo"), (79, "medio_parpadeo"),
+        (61, "medio"), (70, "lleno_parpadeo"), (79, "medio_parpadeo"),
     ];
     for (x0, modo) in corazones {
         let parpadeo = modo.ends_with("parpadeo");
-        let lleno = modo.starts_with("lleno");
         let medio = modo.starts_with("medio");
+        let lleno = modo.starts_with("lleno") || medio;
         for py in 0..9usize {
             for px in 0..9usize {
                 let m = corazon_pixel(px, py);
-                if m == 0 {
+                if m == 0 || (medio && px > 4) {
                     continue;
                 }
-                // 1 = borde oscuro, 2 = brillo, 3 = relleno. El borde hace que
-                // los corazones se lean sobre la hierba y el cielo.
-                let c = if m == 1 {
+                // 1 = borde, 2 = brillo, 3 = relleno.
+                let c = if modo == "vacio_parpadeo" {
+                    if m == 1 { [226, 220, 220, 255] } else if m == 2 { [118, 98, 98, 255] } else { [86, 70, 70, 255] }
+                } else if m == 1 && !parpadeo {
                     [40, 18, 20, 255]
                 } else if lleno {
-                    if m == 2 { [255, 196, 200, 255] } else { [212, 36, 40, 255] }
-                } else if medio {
-                    if px <= 4 {
-                        if m == 2 { [255, 196, 200, 255] } else { [212, 36, 40, 255] }
-                    } else if parpadeo {
-                        [128, 110, 110, 255]
+                    if parpadeo {
+                        if m == 1 { [214, 140, 140, 255] } else if m == 2 { [255, 228, 228, 255] } else { [248, 164, 164, 255] }
+                    } else if m == 2 {
+                        [255, 196, 200, 255]
                     } else {
-                        [68, 52, 52, 255]
+                        [212, 36, 40, 255]
                     }
-                } else if parpadeo {
-                    [204, 190, 190, 255]
                 } else if m == 2 {
                     [118, 98, 98, 255]
                 } else {
@@ -9311,9 +9407,42 @@ mod tests {
         let (fw, fh, fuente) = generate_fuente();
         assert_eq!((fw, fh), (128, 128));
         assert_eq!(fuente.len(), fw * fh * 4);
-        let anchos = fuente_anchos(&fuente, fw, fh);
-        assert!(anchos[b'A' as usize] >= 4, "ancho A={}", anchos[b'A' as usize]);
+        let anchos = fuente_anchos_reserva(&fuente, fw, fh);
         assert_eq!(anchos[b' ' as usize], 4);
+        // Reserva: el avance cubre el glifo entero y deja una columna libre.
+        assert_eq!(anchos[b'i' as usize], 5, "ancho i={}", anchos[b'i' as usize]);
+        assert_eq!(anchos[b'I' as usize], 5, "ancho I={}", anchos[b'I' as usize]);
+        assert_eq!(anchos[b'M' as usize], 6, "ancho M={}", anchos[b'M' as usize]);
+        assert_eq!(anchos[b'n' as usize], 6, "ancho n={}", anchos[b'n' as usize]);
+        assert_eq!(anchos[b':' as usize], 5, "ancho :={}", anchos[b':' as usize]);
+        assert_eq!(anchos[b'.' as usize], 5, "ancho .={}", anchos[b'.' as usize]);
+        // Ningun glifo de reserva puede quedar pegado al siguiente: su avance
+        // es al menos (ultima columna con pixel + 2) y no pasa de la celda.
+        for (ch, filas) in FONT_CHARS {
+            let ultima = (0..5usize)
+                .rev()
+                .find(|c| filas.iter().any(|bits| bits & (1u8 << (4 - *c)) != 0));
+            if let Some(u) = ultima {
+                let w = anchos[*ch as usize] as usize;
+                assert!(w >= u + 2, "glifo {ch:?} avanza {w} y su ultima columna es {u}");
+                assert!(w <= 8, "glifo {ch:?} avanza {w} y no cabe en la celda");
+            }
+        }
+        // Fuente del jar: el algoritmo original avanza hasta la primera columna
+        // vacia (la 'i' de 1 columna avanza 2, 'n' de 5 avanza 6).
+        let mut gif = vec![0u8; 128 * 128 * 4];
+        let (xi, yi) = ((b'i' as usize % 16) * 8, (b'i' as usize / 16) * 8);
+        for y in 0..8usize {
+            gif[((yi + y) * 128 + xi) * 4 + 2] = 255;
+        }
+        let (xn, yn) = ((b'n' as usize % 16) * 8, (b'n' as usize / 16) * 8 + 1);
+        for x in 0..5usize {
+            gif[(yn * 128 + xn + x) * 4 + 2] = 255;
+        }
+        let jarg = fuente_anchos(&gif, 128, 128);
+        assert_eq!(jarg[b'i' as usize], 2, "ancho i del jar={}", jarg[b'i' as usize]);
+        assert_eq!(jarg[b'n' as usize], 6, "ancho n del jar={}", jarg[b'n' as usize]);
+        assert_eq!(jarg[b' ' as usize], 4);
         // Algún pixel encendido con azul y alfa (el shader de texto los exige).
         assert!(fuente.chunks_exact(4).any(|p| p[0] == 255 && p[2] == 255 && p[3] == 255));
 
@@ -9336,6 +9465,14 @@ mod tests {
         assert_eq!(px(&icons, 52 + 4, 5)[3], 255);
         assert!(px(&icons, 52 + 4, 5)[0] > px(&icons, 52 + 4, 5)[1], "corazon rojo");
         assert_eq!(px(&icons, 16 + 4, 5)[3], 255);
+        // El medio corazon es solo la mitad izquierda (la derecha deja ver el
+        // corazon vacio de debajo) y el vacio parpadeando tiene el borde claro
+        // con el relleno oscuro; el "lleno parpadeando" es rosa claro.
+        assert_eq!(px(&icons, 61 + 6, 3)[3], 0, "media derecha del medio corazon");
+        assert_eq!(px(&icons, 61 + 1, 3)[3], 255);
+        assert!(px(&icons, 25 + 2, 1)[0] > 200, "borde claro del vacio parpadeando");
+        assert!(px(&icons, 25 + 4, 5)[0] < 128, "relleno oscuro del vacio parpadeando");
+        assert!(px(&icons, 70 + 4, 4)[0] > 200 && px(&icons, 70 + 4, 4)[1] > 140, "lleno parpadeando rosa");
 
         let (cw, ch, nubes) = generate_nubes_png();
         assert_eq!((cw, ch), (256, 256));

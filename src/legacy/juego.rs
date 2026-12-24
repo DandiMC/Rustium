@@ -2113,6 +2113,10 @@ impl App {
                     && !matches!(version, "c0.0.14a" | "c0.0.14a_08"),
             );
         }
+        // 0.24-0.30: el original sombrea cada cara con Level.getBrightness
+        // (0.6 sin luz). En el port esas caras van en la capa 1 y aqui no
+        // llevan niebla oscura, asi que el 0.6 se aplica en la malla.
+        mesh::usar_luz_clasica(es_supervivencia(version) || es_tardia(version));
         // El original crea sus Random con la hora: el mundo cambia en cada
         // arranque. RD_SEEDS fija los cuatro filtros para el careo y
         // RD_SEED_FIJO conserva la semilla historica del port.
@@ -3322,9 +3326,12 @@ impl App {
             } else {
                 Vec::new()
             };
+            // En pausa se calla: su fila superior asomaba por encima del boton
+            // Done (y=207 frente a y=208) como texto fantasma gris.
             r.hud_abajo_derecha = if (es_025(self.version) || es_027_o_030_s(self.version))
                 && self.hud_visible
                 && !self.inventario_abierto
+                && !self.pausa
             {
                 vec![format!("Arrows: {}", self.flechas)]
             } else {
@@ -7465,7 +7472,13 @@ impl App {
         match t.phase {
             TouchPhase::Started => {
                 // Fila de teclas extra (F3, G, TAB...): manda sobre las zonas.
-                let etiquetas = if muerto { Vec::new() } else { self.teclas_tactiles() };
+                // En pausa la fila de teclas se oculta (el titulo del menu del
+                // jar ocupa ese mismo hueco); tampoco responde al toque.
+                let etiquetas = if muerto || self.pausa {
+                    Vec::new()
+                } else {
+                    self.teclas_tactiles()
+                };
                 let centros = crate::render::teclas_geometria(ancho, alto, etiquetas.len());
                 if let Some(i) = centros
                     .iter()
@@ -9272,7 +9285,13 @@ impl App {
         // que el dedo pulse justo lo que se ve.
         if self.botones_tactiles {
             // Antes del prestamo mutable del renderer: la lista sale de self.
-            let teclas = self.teclas_tactiles();
+            // En pausa no se dibuja la fila de arriba: el titulo "Options" del
+            // jar va en y=20 y antes tapaba esos botones.
+            let teclas = if self.pausa {
+                Vec::new()
+            } else {
+                self.teclas_tactiles()
+            };
             if let Some(r) = &mut self.renderer {
                 let g = crate::render::tactil_geometria(
                     r.config.width as f32,

@@ -22,6 +22,16 @@ static LAVA_BRIGHT: AtomicBool = AtomicBool::new(false);
 // Hasta 0.0.14a las superficies de agua/lava no recibian sombra; 0.0.14a_08
 // las estreno. El pase oscuro se salta cuando esta desactivado.
 static LIQUID_SHADOWS: AtomicBool = AtomicBool::new(true);
+// 0.24-0.30: la luz de Classic tiene dos niveles y `Tile.render` multiplica
+// cada cara por `Level.getBrightness`: 1.0 con cielo y 0.6 si el bloque de
+// encima la deja a oscuras (bajo un techo, un arco, una cueva). El port manda
+// esas caras a la capa 1, que en esta familia va sin niebla oscura, asi que sin
+// este 0.6 el suelo bajo un techo o un arco salia tan claro como el de fuera.
+static LUZ_CLASICA: AtomicBool = AtomicBool::new(false);
+
+pub fn usar_luz_clasica(v: bool) {
+    LUZ_CLASICA.store(v, Ordering::Relaxed);
+}
 
 pub fn usar_lava_brillante(v: bool) {
     LAVA_BRIGHT.store(v, Ordering::Relaxed);
@@ -243,6 +253,12 @@ pub fn construir_todo(nivel: &Nivel, cx: usize, cy: usize) -> MallasChunk {
                     let factor = tiles::factor_cara(*cara);
                     let factor = if id == tiles::LAVA && LAVA_BRIGHT.load(Ordering::Relaxed) {
                         factor * 1.25
+                    } else {
+                        factor
+                    };
+                    // getBrightness del jar: 0.6 para lo que esta sin luz.
+                    let factor = if !lit && LUZ_CLASICA.load(Ordering::Relaxed) {
+                        factor * 0.6
                     } else {
                         factor
                     };
