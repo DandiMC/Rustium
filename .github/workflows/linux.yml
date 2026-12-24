@@ -76,7 +76,7 @@ jobs:
           cp assets/iconos_version/*.png assets/iconos_version/*.ico "dist/$NAME/iconos_version/"
           cp LICENSE NOTICE "dist/$NAME/"
           # gzip no ve que los 49 ejecutables son casi iguales; zstd si.
-          tar -C dist -cf - "$NAME" | zstd -19 -T0 -q -o "dist/$NAME.tar.zst"
+          tar -C dist -cf - "$NAME" | zstd -19 --long=27 -T0 -q -o "dist/$NAME.tar.zst"
           (cd dist && sha256sum "$NAME.tar.zst" > "$NAME.tar.zst.sha256")
           ls -lh "dist/$NAME.tar.zst"
           tar --zstd -tf "dist/$NAME.tar.zst"
