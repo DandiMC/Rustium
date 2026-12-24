@@ -7496,6 +7496,7 @@ mod ui {
             "level.dat.bak",
             "level.dat.tmp",
             "level.dat.migrated",
+            "jugador.dat",
             "screenshot.png",
         ] {
             let p = dir.join(f);

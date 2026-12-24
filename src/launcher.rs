@@ -234,6 +234,14 @@ struct InstanciaMovil {
     build: String,
 }
 
+/// Un servidor guardado en `servers.txt`, igual que en el launcher de PC.
+#[derive(Clone, Debug, PartialEq)]
+struct ServidorMovil {
+    nombre: String,
+    host: String,
+    puerto: u16,
+}
+
 /// Estado del perfil publico en Supabase (usuarios de Rustium Mobile).
 enum EstadoPerfil {
     Cargando,
@@ -308,6 +316,12 @@ pub struct Launcher {
     /// Modo de red para la partida: "" un jugador, "host" o "join".
     red_modo: String,
     red_ip: String,
+    red_puerto: String,
+    /// Categoria de Mundos: 0 = Solo jugador, 1 = Multijugador (como PC).
+    mundos_cat: u8,
+    /// Servidores guardados (servers.txt) y aviso del ultimo guardado.
+    servidores: Vec<ServidorMovil>,
+    srv_msg: Option<(String, bool)>,
     /// Capturas y mundos encontrados en la carpeta de datos.
     capturas: Vec<CapturaMovil>,
     tex_capturas: HashMap<String, egui::TextureHandle>,
@@ -336,6 +350,24 @@ impl Launcher {
     pub fn nuevo() -> Self {
         let raiz = raiz_por_defecto();
         let recordada = leer_build();
+        // Red guardada: modo, IP y puerto, como en PC. La config vieja con
+        // `red_ip=host:puerto` se separa al leer.
+        let red_modo = leer_clave("red").unwrap_or_default();
+        let mut red_ip = leer_clave("red_ip").unwrap_or_default();
+        let mut red_puerto = leer_clave("red_puerto").unwrap_or_default();
+        if red_puerto.is_empty() && red_ip.contains(':') {
+            let partir = red_ip.rsplit_once(':').and_then(|(h, p)| {
+                if !h.trim().is_empty() && p.parse::<u16>().ok().is_some_and(|p| p >= 1) {
+                    Some((h.trim().to_string(), p.to_string()))
+                } else {
+                    None
+                }
+            });
+            if let Some((h, p)) = partir {
+                red_ip = h;
+                red_puerto = p;
+            }
+        }
         let mut l = Launcher {
             gpu: None,
             estado: Estado::Menu,
@@ -370,8 +402,15 @@ impl Launcher {
                 Some("ajustes") => Seccion::Ajustes,
                 _ => Seccion::Jugar,
             },
-            red_modo: leer_clave("red").unwrap_or_default(),
-            red_ip: leer_clave("red_ip").unwrap_or_default(),
+            red_modo,
+            red_ip,
+            red_puerto,
+            mundos_cat: match std::env::var("RD_MENU_CAT").ok().as_deref() {
+                Some("multi") | Some("multijugador") | Some("1") => 1,
+                _ => 0,
+            },
+            servidores: cargar_servers_movil(),
+            srv_msg: None,
             capturas: Vec::new(),
             tex_capturas: HashMap::new(),
             captura_abierta: None,
@@ -936,8 +975,9 @@ impl Launcher {
         if !self.nombre.trim().is_empty() {
             std::env::set_var("RD_NOMBRE", self.nombre.trim());
         }
-        // Red guardada en Ajustes: se pasa al motor por entorno igual que en
-        // escritorio (RD_RED=host|join, RD_RED_IP).
+        // Red elegida en Mundos > Multijugador: se pasa al motor por entorno
+        // igual que en escritorio (RD_RED=host|join, RD_RED_IP). Al unirse,
+        // IP y puerto viajan juntos como `host:puerto`, como en PC.
         match self.red_modo.as_str() {
             "host" => {
                 std::env::set_var("RD_RED", "host");
@@ -945,11 +985,13 @@ impl Launcher {
             }
             "join" => {
                 std::env::set_var("RD_RED", "join");
-                let ip = self.red_ip.trim();
-                if !ip.is_empty() {
-                    std::env::set_var("RD_RED_IP", ip);
-                } else {
+                let destino = parse_destino_movil(&self.red_ip, &self.red_puerto)
+                    .map(|(h, p)| format!("{h}:{p}"))
+                    .unwrap_or_else(|_| self.red_ip.trim().to_string());
+                if destino.is_empty() {
                     std::env::remove_var("RD_RED_IP");
+                } else {
+                    std::env::set_var("RD_RED_IP", destino);
                 }
             }
             _ => {
@@ -1347,7 +1389,9 @@ impl Launcher {
         self.capturas = escanear_capturas_en(&base_mundos());
     }
 
-    /// Mundos guardados: una tarjeta por build con level.dat.
+    /// Mundos: dos categorias como en PC. Solo jugador lista los mundos
+    /// guardados (una tarjeta por build con level.dat); Multijugador lleva los
+    /// modos de servidor y los servidores guardados.
     fn seccion_mundos(&mut self, ui: &mut egui::Ui) {
         let base = base_mundos();
         let n = self.mundos.len();
@@ -1369,6 +1413,37 @@ impl Launcher {
                 .color(MUTED),
         );
         ui.add_space(8.0);
+        // Categorias: Solo jugador / Multijugador, como en el launcher de PC.
+        let mut nueva_cat: Option<u8> = None;
+        ui.horizontal(|ui| {
+            let sep = 6.0;
+            let w = ((ui.available_width() - sep) / 2.0).max(90.0);
+            ui.spacing_mut().item_spacing.x = sep;
+            for (id, label) in [(0u8, "Solo jugador"), (1u8, "Multijugador")] {
+                let sel = self.mundos_cat == id;
+                let b = egui::Button::new(
+                    egui::RichText::new(label)
+                        .font(display(15.0))
+                        .color(if sel { egui::Color32::WHITE } else { TEXT }),
+                )
+                .fill(if sel { MAGENTA } else { GLASS })
+                .stroke(egui::Stroke::new(1.0, if sel { MAGENTA } else { EDGE }))
+                .corner_radius(11)
+                .min_size(egui::vec2(w, 40.0));
+                if ui.add(b).clicked() && !sel {
+                    nueva_cat = Some(id);
+                }
+            }
+        });
+        if let Some(c) = nueva_cat {
+            self.mundos_cat = c;
+            self.srv_msg = None;
+        }
+        ui.add_space(8.0);
+        if self.mundos_cat == 1 {
+            self.seccion_multijugador(ui);
+            return;
+        }
         if self.mundos.is_empty() {
             card_aviso(
                 ui,
@@ -1446,6 +1521,283 @@ impl Launcher {
         if let Some(id) = abrir_mundo {
             self.abrir_mundo_movil(&id);
         }
+    }
+
+    /// Multijugador dentro de Mundos (categoria como la de PC): modo de
+    /// juego (Un jugador / Crear servidor / Unirse a servidor), IP y puerto,
+    /// y servidores guardados en servers.txt. Se guarda en config.txt y se
+    /// aplica al pulsar JUGAR (RD_RED, RD_RED_IP).
+    fn seccion_multijugador(&mut self, ui: &mut egui::Ui) {
+        let mut red_modo = self.red_modo.clone();
+        let mut red_ip = self.red_ip.clone();
+        let mut red_puerto = self.red_puerto.clone();
+        let mut srv_msg = self.srv_msg.clone();
+        let servidores = self.servidores.clone();
+        let mut guardar_srv = false;
+        let mut usar_srv: Option<usize> = None;
+        let mut borrar_srv: Option<usize> = None;
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Elige cómo jugar. La opción se guarda y se aplica al pulsar JUGAR.",
+                    )
+                    .size(10.5)
+                    .color(MUTED),
+                );
+                ui.add_space(6.0);
+                for (valor, texto, detalle) in [
+                    ("", "Un jugador", "Juega solo, sin conexión."),
+                    (
+                        "host",
+                        "Crear servidor",
+                        "Abre este mundo para que entren otros de tu red o por IP.",
+                    ),
+                    (
+                        "join",
+                        "Unirse a servidor",
+                        "Entra al mundo de otro jugador de tu red o escribe su IP.",
+                    ),
+                ] {
+                    let activa = red_modo == valor;
+                    let b = egui::Button::new(
+                        egui::RichText::new(texto)
+                            .font(display(16.0))
+                            .color(if activa {
+                                egui::Color32::WHITE
+                            } else {
+                                TEXT
+                            }),
+                    )
+                    .fill(if activa { MAGENTA } else { GLASS })
+                    .stroke(egui::Stroke::new(1.0, if activa { MAGENTA } else { EDGE }))
+                    .corner_radius(10)
+                    .min_size(egui::vec2(ui.available_width(), 40.0));
+                    if ui.add(b).clicked() {
+                        red_modo = valor.to_owned();
+                        srv_msg = None;
+                    }
+                    ui.label(egui::RichText::new(detalle).size(10.0).color(MUTED));
+                    ui.add_space(4.0);
+                }
+
+                if red_modo == "host" {
+                    card(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("TU IP LOCAL")
+                                .size(10.0)
+                                .color(MUTED),
+                        );
+                        let addr = format!("{}:{}", ip_local_movil(), PUERTO_RED);
+                        ui.label(
+                            egui::RichText::new(&addr)
+                                .font(display(18.0))
+                                .color(TEXT),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Los demás entran con esta dirección: {addr}"
+                            ))
+                            .size(10.5)
+                            .color(MUTED),
+                        );
+                    });
+                    ui.add_space(8.0);
+                }
+
+                if red_modo == "join" {
+                    card(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("IP O HOST DEL SERVIDOR")
+                                .size(10.0)
+                                .color(MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut red_ip)
+                                .char_limit(64)
+                                .hint_text("192.168.1.10 o mi-servidor.net")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("PUERTO")
+                                .size(10.0)
+                                .color(MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut red_puerto)
+                                .char_limit(5)
+                                .hint_text("45731")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "IP vacía = buscar en la red local. Puerto por defecto 45731.",
+                            )
+                            .size(10.0)
+                            .color(MUTED),
+                        );
+                        ui.add_space(6.0);
+                        let b = egui::Button::new(
+                            egui::RichText::new("Guardar servidor")
+                                .font(display(14.0))
+                                .color(TEXT),
+                        )
+                        .fill(GLASS)
+                        .stroke(egui::Stroke::new(1.0, EDGE))
+                        .corner_radius(10)
+                        .min_size(egui::vec2(ui.available_width(), 38.0));
+                        if ui.add(b).clicked() {
+                            guardar_srv = true;
+                        }
+                        if let Some((msg, mal)) = &srv_msg {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(msg)
+                                    .size(10.5)
+                                    .color(if *mal { AMBER } else { GREEN }),
+                            );
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.label(
+                        egui::RichText::new("SERVIDORES GUARDADOS")
+                            .size(10.0)
+                            .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    if servidores.is_empty() {
+                        ui.label(
+                            egui::RichText::new(
+                                "Aún no hay servidores guardados. Escribe una dirección y pulsa Guardar servidor.",
+                            )
+                            .size(10.5)
+                            .color(MUTED),
+                        );
+                    } else {
+                        for (i, srv) in servidores.iter().enumerate() {
+                            card(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(&srv.nombre)
+                                                .font(display(15.0))
+                                                .color(TEXT),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}:{}",
+                                                srv.host, srv.puerto
+                                            ))
+                                            .size(10.5)
+                                            .color(MUTED),
+                                        );
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let borrar = egui::Button::new(
+                                                egui::RichText::new("Borrar")
+                                                    .size(12.0)
+                                                    .color(TEXT),
+                                            )
+                                            .fill(GLASS)
+                                            .stroke(egui::Stroke::new(1.0, EDGE))
+                                            .corner_radius(9)
+                                            .min_size(egui::vec2(62.0, 34.0));
+                                            if ui.add(borrar).clicked() {
+                                                borrar_srv = Some(i);
+                                            }
+                                            let usar = egui::Button::new(
+                                                egui::RichText::new("Usar")
+                                                    .font(display(13.0))
+                                                    .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(MAGENTA)
+                                            .stroke(egui::Stroke::NONE)
+                                            .corner_radius(9)
+                                            .min_size(egui::vec2(58.0, 34.0));
+                                            if ui.add(usar).clicked() {
+                                                usar_srv = Some(i);
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                            ui.add_space(6.0);
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Puerto por defecto TCP/UDP 45731. Dentro de la partida, pulsa T (o el botón de chat) para hablar.",
+                    )
+                    .size(10.0)
+                    .color(MUTED),
+                );
+            });
+
+        if guardar_srv {
+            match parse_destino_movil(&red_ip, &red_puerto) {
+                Ok((host, puerto)) => {
+                    let nombre = format!("{host}:{puerto}");
+                    self.servidores.retain(|s| {
+                        !(s.host.eq_ignore_ascii_case(&host) && s.puerto == puerto)
+                    });
+                    self.servidores.insert(
+                        0,
+                        ServidorMovil {
+                            nombre,
+                            host: host.clone(),
+                            puerto,
+                        },
+                    );
+                    self.servidores.truncate(40);
+                    guardar_servers_movil(&self.servidores);
+                    red_ip = host;
+                    red_puerto = puerto.to_string();
+                    srv_msg = Some(("Servidor guardado.".to_string(), false));
+                }
+                Err(e) => {
+                    let texto = if e == "puerto" {
+                        "El puerto debe estar entre 1 y 65535."
+                    } else {
+                        "Escribe una IP o un nombre de host (sin espacios)."
+                    };
+                    srv_msg = Some((texto.to_string(), true));
+                }
+            }
+        }
+        if let Some(i) = usar_srv {
+            if let Some(s) = self.servidores.get(i) {
+                red_modo = "join".to_string();
+                red_ip = s.host.clone();
+                red_puerto = s.puerto.to_string();
+                srv_msg = None;
+            }
+        }
+        if let Some(i) = borrar_srv {
+            if i < self.servidores.len() {
+                self.servidores.remove(i);
+                guardar_servers_movil(&self.servidores);
+            }
+        }
+        if red_modo != self.red_modo {
+            self.red_modo = red_modo;
+            guardar_clave("red", &self.red_modo);
+        }
+        if red_ip != self.red_ip {
+            self.red_ip = red_ip;
+            guardar_clave("red_ip", &self.red_ip.trim());
+        }
+        if red_puerto != self.red_puerto {
+            self.red_puerto = red_puerto;
+            guardar_clave("red_puerto", &self.red_puerto.trim());
+        }
+        self.srv_msg = srv_msg;
     }
 
     /// Instancias: copias con nombre de una build, cada una con su mundo.
@@ -1792,7 +2144,8 @@ impl Launcher {
             });
     }
 
-    /// Ajustes: nombre, sensibilidad, red y jars. Todo se guarda en config.txt.
+    /// Ajustes: nombre, sensibilidad, escala y jars. Todo se guarda en config.txt.
+    /// El multijugador vive ahora en Mundos > Multijugador, como en PC.
     fn seccion_ajustes(
         &mut self,
         ui: &mut egui::Ui,
@@ -1803,8 +2156,6 @@ impl Launcher {
         let mut sens = self.sens;
         let mut escala = self.escala_gui;
         let mut registrar_perfil = false;
-        let mut red_modo = self.red_modo.clone();
-        let mut red_ip = self.red_ip.clone();
         let mut reescanear = false;
         let cuantos = self.jars.iter().filter(|v| **v).count();
         let raiz = self.raiz_jars.clone();
@@ -1903,77 +2254,6 @@ impl Launcher {
                             "Aumenta los controles táctiles y la barra rápida para poder tocar mejor las casillas.",
                         )
                         .size(10.5)
-                        .color(MUTED),
-                    );
-                });
-                ui.add_space(8.0);
-
-                card(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new("Multijugador")
-                            .size(12.0)
-                            .color(MUTED),
-                    );
-                    ui.add_space(4.0);
-                    for (valor, texto, detalle) in [
-                        (
-                            "",
-                            "Un jugador",
-                            "Juega solo, sin conexión.",
-                        ),
-                        (
-                            "host",
-                            "Crear servidor",
-                            "Este teléfono abre el mundo para otros.",
-                        ),
-                        (
-                            "join",
-                            "Unirse a servidor",
-                            "Entra al mundo de un PC o teléfono en la misma red.",
-                        ),
-                    ] {
-                        let activa = red_modo == valor;
-                        let b = egui::Button::new(
-                            egui::RichText::new(texto)
-                                .font(display(16.0))
-                                .color(if activa {
-                                    egui::Color32::WHITE
-                                } else {
-                                    TEXT
-                                }),
-                        )
-                        .fill(if activa { MAGENTA } else { GLASS })
-                        .stroke(egui::Stroke::new(1.0, if activa { MAGENTA } else { EDGE }))
-                        .corner_radius(10)
-                        .min_size(egui::vec2(ui.available_width(), 40.0));
-                        if ui.add(b).clicked() {
-                            red_modo = valor.to_owned();
-                        }
-                        ui.label(
-                            egui::RichText::new(detalle)
-                                .size(10.0)
-                                .color(MUTED),
-                        );
-                        ui.add_space(4.0);
-                    }
-                    if red_modo == "join" {
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new("IP del servidor")
-                                .size(12.0)
-                                .color(MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut red_ip)
-                                .hint_text("192.168.1.10")
-                                .desired_width(f32::INFINITY),
-                        );
-                    }
-                    ui.label(
-                        egui::RichText::new(
-                            "Puerto UDP 45731/TCP 45731. PC: RD_RED=host; en el teléfono elige Unirse y la IP del PC.",
-                        )
-                        .size(10.0)
                         .color(MUTED),
                     );
                 });
@@ -2080,14 +2360,6 @@ impl Launcher {
         }
         if registrar_perfil && self.perfil_rx.is_none() {
             self.registrar_perfil();
-        }
-        if red_modo != self.red_modo {
-            self.red_modo = red_modo;
-            guardar_clave("red", &self.red_modo);
-        }
-        if red_ip != self.red_ip {
-            self.red_ip = red_ip;
-            guardar_clave("red_ip", &self.red_ip);
         }
         if reescanear {
             self.escanear();
@@ -3129,6 +3401,144 @@ fn imagen_png(bytes: &[u8]) -> Option<egui::ColorImage> {
 /// config.txt guarda el nombre del jugador. En Android el directorio de
 /// trabajo es de solo lectura: el archivo va junto a los jars, en la carpeta
 /// de datos de la app. En escritorio sigue en el directorio de trabajo.
+/// Puerto TCP/UDP por defecto del multijugador (el mismo que red.rs).
+const PUERTO_RED: u16 = 45731;
+
+/// Lee IP/host y puerto del multijugador, como parse_destino del launcher de
+/// PC. Admite `host:puerto` si el puerto va vacio; sin puerto usa 45731.
+fn parse_destino_movil(host: &str, puerto: &str) -> Result<(String, u16), &'static str> {
+    let mut host = host.trim().to_string();
+    let mut puerto = puerto.trim().to_string();
+    if puerto.is_empty() {
+        let partir = host.rsplit_once(':').and_then(|(h, p)| {
+            if !h.is_empty() && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+                Some((h.trim().to_string(), p.to_string()))
+            } else {
+                None
+            }
+        });
+        if let Some((h, p)) = partir {
+            host = h;
+            puerto = p;
+        }
+    }
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('.')
+        || host.starts_with('-')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err("host");
+    }
+    let puerto = if puerto.is_empty() {
+        PUERTO_RED
+    } else {
+        puerto
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p >= 1)
+            .ok_or("puerto")?
+    };
+    Ok((host, puerto))
+}
+
+/// IP local del telefono para enseñarla al crear servidor (como ip_local de PC).
+fn ip_local_movil() -> String {
+    let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+        return "127.0.0.1".to_string();
+    };
+    for destino in ["8.8.8.8:80", "192.168.1.1:80", "10.0.0.1:80"] {
+        if sock.connect(destino).is_ok() {
+            if let Ok(a) = sock.local_addr() {
+                if !a.ip().is_loopback() && !a.ip().is_unspecified() {
+                    return a.ip().to_string();
+                }
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+/// `servers.txt` junto a config.txt (datos de la app en Android o cwd en PC).
+fn servers_path_movil() -> PathBuf {
+    ruta_config().with_file_name("servers.txt")
+}
+
+/// Lee `servers.txt`: `nombre|host|puerto` por linea, como en PC. Las lineas
+/// rotas se saltan y los destinos repetidos se quedan una sola vez.
+fn parse_servers_movil(txt: &str) -> Vec<ServidorMovil> {
+    let mut out: Vec<ServidorMovil> = Vec::new();
+    for linea in txt.lines() {
+        let mut it = linea.splitn(3, '|');
+        let (Some(nombre), Some(host), Some(puerto)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        let Ok((host, puerto)) = parse_destino_movil(host, puerto) else {
+            continue;
+        };
+        if out
+            .iter()
+            .any(|s| s.host.eq_ignore_ascii_case(&host) && s.puerto == puerto)
+        {
+            continue;
+        }
+        let nombre: String = nombre
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .collect();
+        let nombre = nombre.trim().to_string();
+        let nombre = if nombre.is_empty() {
+            format!("{host}:{puerto}")
+        } else {
+            nombre
+        };
+        out.push(ServidorMovil {
+            nombre,
+            host,
+            puerto,
+        });
+    }
+    out
+}
+
+fn servers_a_texto_movil(srvs: &[ServidorMovil]) -> String {
+    let mut out = String::new();
+    for s in srvs {
+        let nombre: String = s
+            .nombre
+            .chars()
+            .map(|c| {
+                if c == '|' || c == '\n' || c == '\r' {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        out.push_str(&format!("{}|{}|{}\n", nombre.trim(), s.host, s.puerto));
+    }
+    out
+}
+
+fn cargar_servers_movil() -> Vec<ServidorMovil> {
+    std::fs::read_to_string(servers_path_movil())
+        .map(|t| parse_servers_movil(&t))
+        .unwrap_or_default()
+}
+
+fn guardar_servers_movil(srvs: &[ServidorMovil]) {
+    let ruta = servers_path_movil();
+    if let Some(dir) = ruta.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let texto = servers_a_texto_movil(srvs);
+    if std::fs::read_to_string(&ruta).ok().as_deref() != Some(texto.as_str()) {
+        let _ = std::fs::write(ruta, texto);
+    }
+}
+
 fn ruta_config() -> PathBuf {
     if let Ok(v) = std::env::var("RD_ANDROID_FILES") {
         return PathBuf::from(v).join("config.txt");
@@ -3532,5 +3942,57 @@ mod tests {
         let dir = carpeta_temporal("vacia");
         assert_eq!(skin_activa_en_carpeta(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn el_destino_del_multijugador_acepta_host_puerto_y_puerto_suelto() {
+        assert_eq!(
+            parse_destino_movil("192.168.1.20", ""),
+            Ok(("192.168.1.20".to_string(), 45731))
+        );
+        assert_eq!(
+            parse_destino_movil("mi-servidor.net:46000", ""),
+            Ok(("mi-servidor.net".to_string(), 46000))
+        );
+        assert_eq!(
+            parse_destino_movil(" 10.0.0.5 ", "5000"),
+            Ok(("10.0.0.5".to_string(), 5000))
+        );
+        assert_eq!(parse_destino_movil("", "45731"), Err("host"));
+        assert_eq!(parse_destino_movil("mal host", "45731"), Err("host"));
+        assert_eq!(parse_destino_movil("1.2.3.4", "0"), Err("puerto"));
+        assert_eq!(parse_destino_movil("1.2.3.4", "99999"), Err("puerto"));
+    }
+
+    #[test]
+    fn servers_txt_ida_y_vuelta_como_en_pc() {
+        let srvs = vec![
+            ServidorMovil {
+                nombre: "Casa de Dani".to_string(),
+                host: "192.168.1.20".to_string(),
+                puerto: 45731,
+            },
+            ServidorMovil {
+                nombre: "Online|mal".to_string(),
+                host: "mi-servidor.net".to_string(),
+                puerto: 46000,
+            },
+        ];
+        let txt = servers_a_texto_movil(&srvs);
+        assert_eq!(
+            txt,
+            "Casa de Dani|192.168.1.20|45731\nOnline mal|mi-servidor.net|46000\n"
+        );
+        let leidos = parse_servers_movil(&txt);
+        assert_eq!(leidos.len(), 2);
+        assert_eq!(leidos[0].nombre, "Casa de Dani");
+        assert_eq!(leidos[1].nombre, "Online mal");
+        assert_eq!(leidos[1].puerto, 46000);
+        // Lineas rotas, hosts malos y repetidos se limpian.
+        let raro = "rota\n|192.168.1.9|45731\n\n|mal host|45731\nRepetido|192.168.1.20|45731\nOtra|192.168.1.20|45731\n";
+        let l = parse_servers_movil(raro);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].nombre, "192.168.1.9:45731");
+        assert_eq!(l[1].nombre, "Repetido");
     }
 }

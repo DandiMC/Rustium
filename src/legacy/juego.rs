@@ -2967,6 +2967,12 @@ impl App {
             app.hotbar_sel = 0;
             app.sincronizar_barra();
         }
+        // level.dat solo trae los bloques: si el mundo venia de un guardado,
+        // el inventario y la casilla elegida salen de jugador.dat. Va despues
+        // de la paleta de 0.27 para que el guardado mande sobre ella.
+        if cargado {
+            app.cargar_jugador();
+        }
         // RD_SMOKE_HOJAS: un cubo de hojas y un sapling delante de la camara.
         // Solo existe con RD_SMOKE; sirve para ver que las hojas dibujan todas
         // sus caras y que el sapling no tapa el mundo como un bloque solido.
@@ -3729,7 +3735,7 @@ impl App {
                                     window.set_cursor_visible(true);
                                     self.grabbed = false;
                                 } else {
-                                    if let Err(e) = self.nivel.save() {
+                                    if let Err(e) = self.guardar_partida() {
                                         eprintln!("RubyDung RS: no se pudo guardar level.dat al salir: {e}");
                                     }
                                     event_loop.exit();
@@ -3763,7 +3769,7 @@ impl App {
                                     self.spawn = (self.jugador.x, self.jugador.y, self.jugador.z);
                                     self.reinicio_presionado = true;
                                 } else {
-                                    let _ = self.nivel.save();
+                                    let _ = self.guardar_partida();
                                 }
                             }
                             Key::Character(c) => {
@@ -7058,10 +7064,114 @@ impl App {
         }
     }
 
-    /// "Save level..": escribe level.dat con el mundo actual. No cierra el
-    /// menu; el aviso va a la consola del chat para que se vea al volver.
+    /// Archivo del jugador junto a level.dat: el level.dat del jar solo guarda
+    /// los bloques, asi que el inventario y la casilla elegida van aparte.
+    fn ruta_jugador(&self) -> std::path::PathBuf {
+        self.ruta_level_dat.with_file_name("jugador.dat")
+    }
+
+    /// Escribe level.dat y despues `jugador.dat`.
+    fn guardar_partida(&self) -> std::io::Result<()> {
+        self.nivel.save_at(&self.ruta_level_dat)?;
+        self.guardar_jugador()
+    }
+
+    /// Escribe `jugador.dat`: version, casilla elegida, las casillas con
+    /// bloque (`slotN=id:unidades`) y los nueve ids de la barra rapida.
+    fn guardar_jugador(&self) -> std::io::Result<()> {
+        self.guardar_jugador_en(&self.ruta_jugador())
+    }
+
+    fn guardar_jugador_en(&self, ruta: &std::path::Path) -> std::io::Result<()> {
+        let mut out =
+            String::from("# Rustium jugador: inventario, barra y casilla elegida\nversion=1\n");
+        out.push_str(&format!("sel={}\n", self.hotbar_sel.min(8)));
+        for i in 0..9 {
+            if self.inv_slots[i] > 0 && self.inv_count[i] > 0 {
+                out.push_str(&format!(
+                    "slot{i}={}:{}\n",
+                    self.inv_slots[i],
+                    self.inv_count[i].min(99)
+                ));
+            }
+        }
+        for i in 0..9 {
+            out.push_str(&format!("hotbar{i}={}\n", self.hotbar[i]));
+        }
+        std::fs::write(ruta, out)
+    }
+
+    /// Restaura inventario, barra y casilla elegida de `jugador.dat`. Sin
+    /// archivo valido devuelve false y deja lo que puso barra_inicial().
+    fn cargar_jugador(&mut self) -> bool {
+        let ruta = self.ruta_jugador();
+        self.cargar_jugador_de(&ruta)
+    }
+
+    fn cargar_jugador_de(&mut self, ruta: &std::path::Path) -> bool {
+        let Ok(texto) = std::fs::read_to_string(ruta) else {
+            return false;
+        };
+        if !texto.lines().any(|l| l.trim() == "version=1") {
+            return false;
+        }
+        let mut sel = self.hotbar_sel.min(8);
+        let mut slots = [-1i32; 9];
+        let mut counts = [0u32; 9];
+        let mut hotbar = self.hotbar;
+        let mut leido = false;
+        for linea in texto.lines() {
+            let Some((clave, valor)) = linea.trim().split_once('=') else {
+                continue;
+            };
+            let valor = valor.trim();
+            if clave == "sel" {
+                if let Ok(v) = valor.parse::<usize>() {
+                    sel = v.min(8);
+                    leido = true;
+                }
+            } else if let Some(n) = clave.strip_prefix("slot").and_then(|s| s.parse::<usize>().ok())
+            {
+                if n < 9 {
+                    if let Some((id, cnt)) = valor.split_once(':') {
+                        if let (Ok(id), Ok(cnt)) = (id.parse::<i32>(), cnt.parse::<u32>()) {
+                            if id > 0 && id < 256 && cnt > 0 {
+                                slots[n] = id;
+                                counts[n] = cnt.min(99);
+                                leido = true;
+                            }
+                        }
+                    }
+                }
+            } else if let Some(n) = clave
+                .strip_prefix("hotbar")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                if n < 9 {
+                    if let Ok(id) = valor.parse::<u8>() {
+                        hotbar[n] = id;
+                        leido = true;
+                    }
+                }
+            }
+        }
+        if !leido {
+            return false;
+        }
+        self.hotbar_sel = sel;
+        self.inv_slots = slots;
+        self.inv_count = counts;
+        self.inv_pop = [0; 9];
+        self.hotbar = hotbar;
+        self.pintura = self.hotbar[self.hotbar_sel];
+        true
+    }
+
+    /// "Save level..": escribe level.dat y `jugador.dat` con el mundo y el
+    /// jugador actuales. No cierra el menu; el aviso va a la consola del chat
+    /// para que se vea al volver.
     fn guardar_nivel(&mut self) -> bool {
-        match self.nivel.save() {
+        match self.guardar_partida() {
             Ok(()) => {
                 let aviso = "Nivel guardado en level.dat.".to_string();
                 self.aviso_pausa = Some(aviso.clone());
@@ -7137,6 +7247,9 @@ impl App {
         self.tnts.clear();
         self.romper_pos = None;
         self.barra_inicial();
+        // El level.dat del jar no guarda el inventario: se restaura el de
+        // jugador.dat si existe; si no, queda la barra de serie.
+        self.cargar_jugador();
         self.inventario_abierto = false;
         self.reiniciar_supervivencia();
         for o in self.otros.iter_mut() {
@@ -7817,6 +7930,14 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    /// Android: al pasar a segundo plano se guarda la partida (mundo y
+    /// jugador), por si el sistema cierra la app sin avisar.
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.window.is_some() && std::env::var_os("RD_SMOKE").is_none() {
+            let _ = self.guardar_partida();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let smoke = std::env::var_os("RD_SMOKE").is_some();
         // El test no depende de que el escritorio mande eventos de pintado.
@@ -7982,7 +8103,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CloseRequested => {
-                if let Err(e) = self.nivel.save() {
+                if let Err(e) = self.guardar_partida() {
                     eprintln!("RubyDung RS: no se pudo guardar level.dat al cerrar: {e}");
                 }
                 event_loop.exit();
@@ -12795,6 +12916,73 @@ mod tests_red {
         assert_eq!(app.jugador.y, app.spawn.1);
         assert!((app.jugador.z - (app.spawn.2 + 2.0)).abs() < 0.001);
         assert!(!app.muerto);
+    }
+
+    #[test]
+    fn guardar_y_cargar_conserva_el_inventario_y_la_casilla() {
+        let tmp = level_dat_temporal("inv");
+        guardar_level_dat(&tmp.path);
+        let mut app = App::new("0.30-s", Modo::Clasico);
+        app.ruta_level_dat = tmp.path.clone();
+        app.barra_inicial();
+        app.inv_add(tiles::PIEDRA);
+        app.inv_add(tiles::PIEDRA);
+        app.inv_add(tiles::LOSA_MITAD);
+        app.sincronizar_barra();
+        app.elegir_casilla(2);
+        let esperado_slots = app.inv_slots;
+        let esperado_count = app.inv_count;
+        let esperado_sel = app.hotbar_sel;
+        assert_eq!(esperado_slots[8], tiles::TNT as i32);
+        assert!(app.guardar_nivel(), "Save level.. tiene que guardar");
+        assert!(tmp.dir.join("jugador.dat").is_file());
+
+        // Volver a entrar: App nuevo con barra de serie y Load level.. deja el
+        // mismo inventario, las mismas unidades y la misma casilla elegida.
+        let mut otro = App::new("0.30-s", Modo::Clasico);
+        otro.ruta_level_dat = tmp.path.clone();
+        otro.barra_inicial();
+        assert_eq!(otro.inv_count[0], 0, "de serie la casilla 0 esta vacia");
+        assert!(otro.cargar_jugador());
+        assert_eq!(otro.inv_slots, esperado_slots);
+        assert_eq!(otro.inv_count, esperado_count);
+        assert_eq!(otro.inv_count[0], 2);
+        assert_eq!(otro.inv_count[1], 1);
+        assert_eq!(otro.inv_count[8], 10);
+        assert_eq!(otro.hotbar_sel, esperado_sel);
+        assert_eq!(otro.hotbar[1], tiles::LOSA_MITAD);
+        assert_eq!(otro.pintura, tiles::LOSA_MITAD);
+
+        // Por el mismo camino del juego: cargar_nivel() restaura el jugador.
+        let mut tercero = App::new("0.30-s", Modo::Clasico);
+        tercero.ruta_level_dat = tmp.path.clone();
+        tercero.pausa = true;
+        tercero.pausa_pagina = 0;
+        tercero.pausa_sel = 4;
+        tercero.accion_pausa();
+        assert_eq!(tercero.inv_slots, esperado_slots);
+        assert_eq!(tercero.inv_count, esperado_count);
+        assert_eq!(tercero.hotbar_sel, esperado_sel);
+    }
+
+    #[test]
+    fn cargar_nivel_restaura_la_casilla_elegida_en_creativo() {
+        let tmp = level_dat_temporal("invcre");
+        guardar_level_dat(&tmp.path);
+        let mut app = App::new("0.30_01c", Modo::Clasico);
+        app.ruta_level_dat = tmp.path.clone();
+        app.hotbar_sel = 4;
+        app.pintura = app.hotbar[4];
+        assert!(app.guardar_nivel());
+        let mut otro = App::new("0.30_01c", Modo::Clasico);
+        otro.ruta_level_dat = tmp.path.clone();
+        otro.pausa = true;
+        otro.pausa_pagina = 0;
+        otro.pausa_sel = 4;
+        otro.accion_pausa();
+        assert_eq!(otro.hotbar_sel, 4);
+        assert_eq!(otro.hotbar, hotbar_tardia());
+        assert_eq!(otro.pintura, hotbar_tardia()[4]);
     }
 
     #[test]

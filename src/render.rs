@@ -2539,11 +2539,18 @@ fn proyeccion_160052(p: [f32; 3], sw: f32, sh: f32) -> [f32; 3] {
     [2.0 * x / sw - 1.0, 1.0 - 2.0 * y / sh, 0.5 + z * 48.0 * 0.004]
 }
 
-/// La losa de media altura (id 44) usa y 0..0.5, como p.class; la textura se
-/// estira igual que en Tile.renderFace porque la UV no cambia.
-fn hud_ajusta_losa(id: u8, v: &mut [f32; 5]) {
-    if id == crate::legacy::tiles::LOSA_MITAD && v[1] > 0.5 {
-        v[1] = 0.5;
+/// La losa de media altura (id 44) usa y 0..0.5, como p.class. Ademas
+/// Tile.a(c2, x, y, z, cara, tex) del jar recorta la UV de los lados (caras
+/// 2..5) a la caja de la losa (af..ai = 0..0.5): se lee la mitad superior del
+/// tile 5, no el tile entero estirado en media altura.
+fn hud_ajusta_losa(id: u8, cara: usize, v: &mut [f32; 5]) {
+    if id == crate::legacy::tiles::LOSA_MITAD {
+        if v[1] > 0.5 {
+            v[1] = 0.5;
+        }
+        if cara >= 2 {
+            v[4] *= 0.5;
+        }
     }
 }
 
@@ -2560,7 +2567,7 @@ fn hud_cubo_160052(id: u8, width: u32, height: u32) -> Vec<Vertex> {
         let mut suma_z = 0.0f32;
         for (i, v) in vs.iter().enumerate() {
             let mut vv = *v;
-            hud_ajusta_losa(id, &mut vv);
+            hud_ajusta_losa(id, *cara, &mut vv);
             p[i] = proyeccion_160052([vv[0], vv[1], vv[2]], sw, sh);
             suma_z += p[i][2];
             uv[i] = [u0 + vv[3] * duv, v0 + vv[4] * duv];
@@ -2672,6 +2679,38 @@ mod hud_rd_tests {
         assert!((z0 - 3.998).abs() < 0.001 && (z1 - 5.022).abs() < 0.001);
     }
 
+    // La losa de media altura en la barra y en Select block (0.28-0.30) tiene
+    // que verse como en el jar: tapa y dos lados con la mitad superior del
+    // tile 5. Antes, con y recortada a 0..0.5, el centro de la tapa caia justo
+    // en el limite del descarte por z y el icono salia sin tapa (como un libro
+    // abierto); ademas los lados estiraban el tile 5 entero.
+    #[test]
+    fn la_losa_media_del_hud_conserva_la_tapa_y_recorta_la_uv() {
+        let id = crate::legacy::tiles::LOSA_MITAD;
+        let (w, h) = (1280u32, 720u32);
+        let duv = 0.0624375f32;
+        let barra = hud_icono_barra_025(id, w, h, 100.0, 200.0, None, 1.0);
+        let rejilla = hud_cubo_vertices_en(id, w, h, 300.0, 300.0, 0.625, None);
+        // Cada cara se emite en los dos sentidos: 12 vertices por cara.
+        for (nombre, vs) in [("barra", &barra), ("Select block", &rejilla)] {
+            assert_eq!(vs.len(), 3 * 12, "{nombre}: la losa tiene 3 caras visibles");
+            let mut tapa = 0;
+            let mut lados = 0;
+            for cara in vs.chunks(12) {
+                let vmin = cara.iter().map(|v| v.uv[1]).fold(f32::MAX, f32::min);
+                let vmax = cara.iter().map(|v| v.uv[1]).fold(f32::MIN, f32::max);
+                let alto = vmax - vmin;
+                if (alto - duv).abs() < 1e-5 {
+                    tapa += 1;
+                } else if (alto - 0.5 * duv).abs() < 1e-5 {
+                    lados += 1;
+                }
+            }
+            assert_eq!(tapa, 1, "{nombre}: la tapa lee el tile 6 entero");
+            assert_eq!(lados, 2, "{nombre}: los lados leen media textura");
+        }
+    }
+
     // Barra de 0.30-s: la planta (arbusto id 6, flores y setas 36..=39) tiene
     // que quedar centrada igual que un cubo y dentro de su casilla de 20.
     #[test]
@@ -2724,10 +2763,9 @@ fn hud_cubo_vertices_en(
         let v0 = (tex / 16) as f32 / 16.0;
         let mut p = [[0.0f32; 3]; 4];
         let mut uv = [[0.0f32; 2]; 4];
-        let mut suma_z = 0.0f32;
         for (i, v) in vs.iter().enumerate() {
             let mut vv = *v;
-            hud_ajusta_losa(id, &mut vv);
+            hud_ajusta_losa(id, *cara, &mut vv);
             let mut q = hud_proyecta_en([vv[0], vv[1], vv[2]], sw, sh, tx, ty, escala);
             // El pop de Hud.a va en espacio de GUI: translate(10, f4+10),
             // scale(f5, f6, 1) y translate(-10, -10) alrededor del icono.
@@ -2740,11 +2778,15 @@ fn hud_cubo_vertices_en(
                 q[1] = 1.0 - 2.0 * py / sh;
             }
             p[i] = q;
-            suma_z += q[2];
             uv[i] = [u0 + vv[3] * duv, v0 + vv[4] * duv];
         }
-        // Centro del cubo en z=0.5 de clip; solo se pinta lo que mira a camara.
-        if suma_z * 0.25 <= 0.5 + 1e-4 {
+        // Solo la cara que mira a camara: en clip (y hacia arriba) las
+        // visibles tienen area con signo negativa. Antes se comparaba el
+        // centro de la cara con z=0.5 y en la losa (y 0..0.5) la tapa caia
+        // justo en el limite y se perdia.
+        let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1])
+            - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
+        if area >= -1e-9 {
             continue;
         }
         for e in [0usize, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2] {
@@ -3020,17 +3062,20 @@ fn hud_icono_barra_025(
         let v0 = (tex / 16) as f32 / 16.0;
         let mut p = [[0.0f32; 3]; 4];
         let mut uv = [[0.0f32; 2]; 4];
-        let mut suma_gz = 0.0f32;
         for (i, v) in vs.iter().enumerate() {
             let mut vv = *v;
-            hud_ajusta_losa(id, &mut vv);
-            let (q, gz) = proyecta(&[vv[0], vv[1], vv[2]]);
+            hud_ajusta_losa(id, *cara, &mut vv);
+            let (q, _gz) = proyecta(&[vv[0], vv[1], vv[2]]);
             p[i] = q;
-            suma_gz += gz;
             uv[i] = [u0 + vv[3] * duv, v0 + vv[4] * duv];
         }
-        // Centro del cubo en gz=0; solo se pinta lo que mira a camara.
-        if suma_gz * 0.25 <= 1e-4 {
+        // Solo la cara que mira a camara: en clip (y hacia arriba) las
+        // visibles tienen area con signo positiva en esta cadena. Antes se
+        // comparaba el centro con gz=0 y la tapa de la losa (y 0..0.5) caia
+        // justo en cero y se perdia.
+        let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1])
+            - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
+        if area <= 1e-9 {
             continue;
         }
         for e in [0usize, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2] {
